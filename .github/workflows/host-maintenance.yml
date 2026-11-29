@@ -70,6 +70,9 @@ jobs:
             sh -c 'df -h /data; du -sh /data/* 2>/dev/null | sort -h | tail -n 20' 2>&1 | tail -n 30 || true
           echo '== nexus logs =='
           docker logs --tail 40 mino-production-nexus-1 2>&1 | tail -n 40 || true
+          echo '== node connection trace =='
+          docker logs --since 20m mino-production-nexus-1 2>&1 \
+            | grep -E 'NodeWS|NodeRegistry|PermissionError|Traceback|recover|Allure' | tail -n 80 || true
           REMOTE
 
       - name: Report release identity and quality catalog without starting another writer
