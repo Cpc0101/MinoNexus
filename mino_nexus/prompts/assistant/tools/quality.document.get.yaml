@@ -1,0 +1,42 @@
+id: quality.document.get
+title: 读取资料修订
+description: 分页读取不可变正文或结构化表格；按 total/complete 读完，不能用片段声称完整。
+route: GET /project/{project_id}/quality/documents/{revision_id}
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    revision_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    section:
+      type: string
+      enum:
+      - content
+      - table
+    offset:
+      type: integer
+      minimum: 0
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 20000
+  additionalProperties: false
+  required:
+  - project_id
+  - revision_id
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

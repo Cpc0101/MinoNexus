@@ -279,6 +279,22 @@ jobs:
           grep -Fx 'MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=/run/secrets/credential-master.key' /tmp/nexus-runtime-env.txt
           echo 'Verified Nexus runtime public URLs and credential key mount'
 
+      - name: Verify migrated quality schema
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "cd '$TENCENT_DEPLOY_DIR' && docker compose exec -T nexus python -" <<'PY'
+          import sqlite3
+          from mino_nexus.core.schema_migrations import SCHEMA_VERSION, QUALITY_TABLES
+          with sqlite3.connect('file:/data/mino.db?mode=ro', uri=True) as db:
+              version = db.execute('PRAGMA user_version').fetchone()[0]
+              assert version == SCHEMA_VERSION, (version, SCHEMA_VERSION)
+              tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+              assert set(QUALITY_TABLES) <= tables, set(QUALITY_TABLES) - tables
+              assert db.execute('PRAGMA quick_check').fetchall() == [('ok',)]
+          print('Verified quality schema:', version, 'tables:', len(QUALITY_TABLES), 'integrity: ok')
+          PY
+
       - name: Verify credential keyring
         run: |
           set -euo pipefail

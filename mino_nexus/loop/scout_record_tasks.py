@@ -185,6 +185,8 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
     resource_request = dict(_claim.get() or {})
     row = records.register(node_id=node.node_id, payload=payload, context={
         "resource_request": resource_request,
+        "quality_binding": {key: value for key, value in (doc.get('quality_binding') or {}).items() if key != 'case_revisions'},
+        "quality_case_revision": case.get('quality_case_revision') or {},
         "app_id": app_id, "project_id": project_id, "package": package,
         "provider_id": provider_id, "env_profile": ctx.env_profile, "env_surface": ctx.env_surface,
         "case": {key: case[key] for key in ("case_id", "account_requirements", "account_template_id", "template_id") if key in case},

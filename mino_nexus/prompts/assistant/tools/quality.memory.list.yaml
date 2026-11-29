@@ -1,0 +1,42 @@
+id: quality.memory.list
+title: 团队记忆列表
+description: 按项目、功能、需求、类型和状态读取团队记忆。pending/observation 不可作为当前规范预期。
+route: GET /project/{project_id}/quality/memories
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    feature_id:
+      type: string
+    requirement_id:
+      type: string
+    kind:
+      type: string
+    status:
+      type: string
+    q:
+      type: string
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+    offset:
+      type: integer
+      minimum: 0
+  additionalProperties: false
+  required:
+  - project_id
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

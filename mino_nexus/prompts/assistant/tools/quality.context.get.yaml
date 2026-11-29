@@ -1,0 +1,39 @@
+id: quality.context.get
+title: 读取固定上下文包
+description: 按 rules/documents/cases/memories/issues 分页读固定上下文，读完 total。后续知识变更不改写原包；包不证明测试通过。
+route: GET /project/{project_id}/quality/contexts/{context_id}
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    context_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    section:
+      type: string
+    offset:
+      type: integer
+      minimum: 0
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 100
+  additionalProperties: false
+  required:
+  - project_id
+  - context_id
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

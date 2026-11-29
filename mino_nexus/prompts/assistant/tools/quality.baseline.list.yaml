@@ -1,0 +1,36 @@
+id: quality.baseline.list
+title: 发布基线列表
+description: 查询一期二期等不可变发布基线，不把最新条目自动当成所有端当前版本。
+route: GET /project/{project_id}/quality/baselines
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    feature_id:
+      type: string
+    requirement_id:
+      type: string
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+    offset:
+      type: integer
+      minimum: 0
+  additionalProperties: false
+  required:
+  - project_id
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

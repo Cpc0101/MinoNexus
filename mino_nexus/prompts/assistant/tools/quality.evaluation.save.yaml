@@ -1,0 +1,133 @@
+id: quality.evaluation.save
+title: 记录质量对照评测
+description: 从人工标签计算直接可用率、关键规则覆盖和变更影响召回；模型/配置不一致时不归因于记忆。声明知识截止时间以检查时间泄漏，结果不是业务测试判定。
+route: POST /project/{project_id}/quality/evaluations
+risk: write
+async: false
+version: 1
+params_schema:
+  $defs:
+    Assessment:
+      additionalProperties: false
+      properties:
+        case_id:
+          maxLength: 200
+          minLength: 1
+          title: Case Id
+          type: string
+        accepted_without_edit:
+          title: Accepted Without Edit
+          type: boolean
+        source_traceable:
+          title: Source Traceable
+          type: boolean
+        wrong_historical_logic:
+          default: false
+          title: Wrong Historical Logic
+          type: boolean
+        regression_selected:
+          default: false
+          title: Regression Selected
+          type: boolean
+        covered_rule_ids:
+          items:
+            maxLength: 200
+            minLength: 1
+            type: string
+          maxItems: 1000
+          title: Covered Rule Ids
+          type: array
+      required:
+      - case_id
+      - accepted_without_edit
+      - source_traceable
+      title: Assessment
+      type: object
+  additionalProperties: false
+  properties:
+    request_id:
+      maxLength: 200
+      minLength: 1
+      title: Request Id
+      type: string
+    context_id:
+      maxLength: 200
+      minLength: 1
+      title: Context Id
+      type: string
+    model_before:
+      maxLength: 200
+      minLength: 1
+      title: Model Before
+      type: string
+    model_after:
+      maxLength: 200
+      minLength: 1
+      title: Model After
+      type: string
+    configuration_before:
+      additionalProperties: true
+      title: Configuration Before
+      type: object
+    configuration_after:
+      additionalProperties: true
+      title: Configuration After
+      type: object
+    knowledge_cutoff:
+      default: ''
+      maxLength: 80
+      title: Knowledge Cutoff
+      type: string
+    critical_rule_ids:
+      items:
+        maxLength: 200
+        minLength: 1
+        type: string
+      maxItems: 1000
+      title: Critical Rule Ids
+      type: array
+    expected_impact_case_ids:
+      items:
+        maxLength: 200
+        minLength: 1
+        type: string
+      maxItems: 10000
+      title: Expected Impact Case Ids
+      type: array
+    without_memory:
+      items:
+        $ref: '#/$defs/Assessment'
+      maxItems: 10000
+      minItems: 1
+      title: Without Memory
+      type: array
+    with_memory:
+      items:
+        $ref: '#/$defs/Assessment'
+      maxItems: 10000
+      minItems: 1
+      title: With Memory
+      type: array
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - request_id
+  - context_id
+  - model_before
+  - model_after
+  - configuration_before
+  - configuration_after
+  - without_memory
+  - with_memory
+  - project_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

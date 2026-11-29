@@ -29,6 +29,8 @@ class ImportRequirementCreateBody(BaseModel):
     requirement_id: str = ""
     source_url: str = ""
     cases_url: str = ""
+    feature_id: str | None = None
+    expected_revision: int | None = Field(default=None, ge=0)
 
 
 class RequirementUpdateBody(BaseModel):
@@ -39,6 +41,8 @@ class RequirementUpdateBody(BaseModel):
     title: str | None = None
     source_url: str | None = None
     cases_url: str | None = None
+    feature_id: str | None = None
+    expected_revision: int | None = Field(default=None, ge=1)
 
 
 class CaseImportPreviewBody(BaseModel):
@@ -106,6 +110,8 @@ class CaseUpdateBody(BaseModel):
     posttest: str | None = None
     script_platform: str = ""
     script_path: str = ""
+    business_rule_ids: list[str] = Field(default_factory=list, max_length=1000)
+    lifecycle: str = Field(default='active', pattern='^(active|deprecated)$')
     web_capabilities: list[str] = Field(default_factory=list)
 
 
@@ -370,9 +376,10 @@ def create_import_requirement(project_id: str, body: ImportRequirementCreateBody
     try:
         return ok({"requirement": cim.create_project_requirement(
             project_id, body.app_id, body.title, body.requirement_id, body.source_url,
-            app_ids=body.app_ids, cases_url=body.cases_url)})
+            app_ids=body.app_ids, cases_url=body.cases_url, feature_id=body.feature_id,
+            expected_revision=body.expected_revision)})
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _case_error(exc) from exc
 
 
 @router.put("/{project_id}/requirements/{requirement_id}")
@@ -385,10 +392,10 @@ def update_import_requirement(
     try:
         return ok({"requirement": cim.update_project_requirement(
             project_id, body.app_id, requirement_id, source_url=body.source_url, title=body.title,
-            app_ids=body.app_ids, new_requirement_id=body.new_requirement_id, cases_url=body.cases_url)})
+            app_ids=body.app_ids, new_requirement_id=body.new_requirement_id, cases_url=body.cases_url,
+            feature_id=body.feature_id, expected_revision=body.expected_revision)})
     except ValueError as exc:
-        status = 404 if str(exc) == "需求不存在" else 400
-        raise HTTPException(status_code=status, detail=str(exc)) from exc
+        raise _case_error(exc) from exc
 
 
 @router.get("/{project_id}/cases/import/sources")

@@ -219,6 +219,8 @@ def create_app() -> FastAPI:
     app.include_router(rPacks.router)
     app.include_router(rProject.router)
     app.include_router(rProjectCases.router)
+    from mino_nexus.api import rQuality
+    app.include_router(rQuality.router)
     app.include_router(rResourceView.router)
     app.include_router(rAssets.router)
     from mino_nexus.api import rApplicationUnderstanding

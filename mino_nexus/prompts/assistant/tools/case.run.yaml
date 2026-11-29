@@ -1,6 +1,8 @@
 id: case.run
 title: 跑用例
-description: 在指定设备上执行用例，返回任务 id。所有目标 Android/iOS/Web/桌面软件、浏览器页面、截图、界面结构和 UI 操作必须写进用例并经本工具交给 Mino Scout；不得用平台 Computer Use、浏览器控制、Playwright、adb、Appium 或 WDA 替代。script_targets[].case_ids 为空只表示执行 tests/<需求ID>/ 下当前已有脚本，不表示原文用例全集；用户要求“所有用例”时先核对 workflow 的 expected_units/coverage。用户说跑一下、执行、回归时用。
+description: 在指定设备上执行用例，返回任务 id。所有目标 Android/iOS/Web/桌面软件、浏览器页面、截图、界面结构和 UI 操作必须写进用例并经本工具交给
+  Mino Scout；不得用平台 Computer Use、浏览器控制、Playwright、adb、Appium 或 WDA 替代。script_targets[].case_ids
+  为空只表示执行 tests/<需求ID>/ 下当前已有脚本，不表示原文用例全集；用户要求“所有用例”时先核对 workflow 的 expected_units/coverage。用户说跑一下、执行、回归时用。
 route: POST /case-runner/run
 risk: write
 async: true
@@ -54,7 +56,9 @@ params_schema:
       description: 明确选择的用例 id，空列表不会执行全部
     script_targets:
       type: array
-      description: 按需求直接下发脚本，必须同时传 workflow_id。有此字段时不再从用例正文展开。每一项是 requirement_id 加 case_ids；case_ids 为空只执行 tests/<需求ID>/ 下当前已有的全部脚本，不等于原文 expected_units 全集。脚本路径为 tests/<需求ID>/<用例ID>.py。
+      description: 按需求直接下发脚本，必须同时传 workflow_id。有此字段时不再从用例正文展开。每一项是 requirement_id
+        加 case_ids；case_ids 为空只执行 tests/<需求ID>/ 下当前已有的全部脚本，不等于原文 expected_units 全集。脚本路径为
+        tests/<需求ID>/<用例ID>.py。
       items:
         type: object
         properties:
@@ -66,7 +70,8 @@ params_schema:
               type: string
     workflow_id:
       type: string
-      description: 正式脚本执行的 Agent workflow id。只要传了 script_targets 就必填：服务端用 case_source_read 的成功回执、锁定的 expected_units 和项目一致性做硬门禁，未绑定或 case_ids 越界直接拒绝本次下发。
+      description: 正式脚本执行的 Agent workflow id。只要传了 script_targets 就必填：服务端用 case_source_read
+        的成功回执、锁定的 expected_units 和项目一致性做硬门禁，未绑定或 case_ids 越界直接拒绝本次下发。
     case_inputs:
       type: object
       description: 按 case_id 或脚本路径传入业务对象与 account_id，禁止传凭据；每例 16KiB，总共 64KiB。
@@ -78,7 +83,9 @@ params_schema:
           type: string
         checkpoint_id:
           type: string
-      required: [session_id, checkpoint_id]
+      required:
+      - session_id
+      - checkpoint_id
       description: 引用已结束调试的路径验证检查点，须同时传完整 commit SHA 与相同 script_targets；Scout 在设备动作前核对源码版本。
     source_context:
       type: object
@@ -87,13 +94,24 @@ params_schema:
           type: string
         purpose:
           type: string
-          enum: [prepare, resume]
+          enum:
+          - prepare
+          - resume
         data_need:
           type: string
-      required: [parent_task_id, purpose]
+      required:
+      - parent_task_id
+      - purpose
     revision:
       type: string
-      description: 脚本所在的 git 提交 SHA，必须已 push 到项目仓库。Nexus 不校验，原样交给 Scout；Scout 自己拉取仓库，在该提交上读脚本，远端找不到由 Scout 返回 revision_missing，不回退到分支最新。不传则 Scout 取分支最新。
+      description: 脚本所在的 git 提交 SHA，必须已 push 到项目仓库。Nexus 不校验，原样交给 Scout；Scout 自己拉取仓库，在该提交上读脚本，远端找不到由
+        Scout 返回 revision_missing，不回退到分支最新。不传则 Scout 取分支最新。
+    quality_baseline_id:
+      type: string
+      description: 可选：明确发布的质量基线。要求端、环境、surface、脚本 commit 匹配；不验证被测构建。
+    quality_context_id:
+      type: string
+      description: 可选：同基线的固定上下文包 ID。
   required:
   - app_id
 param_resolvers:

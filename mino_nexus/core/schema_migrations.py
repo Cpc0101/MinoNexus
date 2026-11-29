@@ -9,7 +9,7 @@ from __future__ import annotations
 from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 NAV_ENTRY_TABLES = (
     "nav_page_entries",
@@ -39,9 +39,14 @@ ACCOUNT_DATA_TABLES = ("pool_account_data", "pool_account_data_requests")
 WEB_AUTH_TABLES = ("web_auth_snapshots",)
 ASSET_TABLES = ("asset_storages", "asset_blobs", "test_assets", "asset_preparations")
 
+QUALITY_TABLES = ('product_features', 'project_requirements', 'requirement_revisions',
+    'document_revisions', 'requirement_documents', 'case_revisions', 'case_source_snapshots',
+    'knowledge_revisions', 'quality_baselines', 'quality_baseline_cases',
+    'quality_context_packs', 'quality_evaluations')
+
 # Historical IM inbox tables have no registered model or current consumer. Preserve
 # them in existing databases, but do not require them when creating a current schema.
-ADDITIVE_TABLES = NAV_ENTRY_TABLES + NAV_CASE_TABLES + CASE_SCRIPT_TABLES + OAUTH_TABLES + ("scout_record_index", "project_members", "agent_workflows", "agent_tasks", "agent_task_events") + ACCOUNT_DATA_TABLES + WEB_AUTH_TABLES + ASSET_TABLES
+ADDITIVE_TABLES = NAV_ENTRY_TABLES + NAV_CASE_TABLES + CASE_SCRIPT_TABLES + OAUTH_TABLES + ("scout_record_index", "project_members", "agent_workflows", "agent_tasks", "agent_task_events") + ACCOUNT_DATA_TABLES + WEB_AUTH_TABLES + ASSET_TABLES + QUALITY_TABLES
 
 RETIRED_TABLES = (
     "m_case_run_trace",
@@ -110,9 +115,9 @@ def apply_additive_migrations(engine: Engine, metadata) -> None:
                 table.create(bind=conn, checkfirst=True)
             conn.exec_driver_sql(f"PRAGMA user_version = {SCHEMA_VERSION}")
             version = SCHEMA_VERSION
-        # Asset tables are additive at the current schema generation. Older builds
-        # tolerate extra tables, so metadata-only rollback does not need a downgrade.
-        for name in ASSET_TABLES:
+        # Same-generation databases may lack additive tables; newer generations
+        # are rejected above rather than downgraded or stripped of new data.
+        for name in ASSET_TABLES + QUALITY_TABLES:
             metadata.tables[name].create(bind=conn, checkfirst=True)
         missing = [name for name in ADDITIVE_TABLES if name not in inspect(conn).get_table_names()]
         if missing:

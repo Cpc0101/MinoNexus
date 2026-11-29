@@ -163,7 +163,13 @@ def list_feishu_sync_candidates() -> list[dict[str, Any]]:
             .order_by(DocSource.updated_at.asc())
             .all()
         )
-        return [_to_public_source(r) for r in rows]
+        from mino_nexus.models.document_revision import DocumentRevision
+        latest = {}
+        for revision in db.query(DocumentRevision).order_by(DocumentRevision.revision):
+            latest[revision.document_id] = revision.source_id
+        current = set(latest.values())
+        versioned = {r.source_id for r in db.query(DocumentRevision)}
+        return [_to_public_source(r) for r in rows if r.id not in versioned or r.id in current]
 
 
 def get_source(source_id: str) -> dict[str, Any] | None:
@@ -245,6 +251,9 @@ def delete_source(source_id: str) -> bool:
         row = db.get(DocSource, sid)
         if not row or row.owner_user_id != require_user_id():
             return False
+        from mino_nexus.models.document_revision import DocumentRevision
+        if db.query(DocumentRevision).filter_by(source_id=sid).count():
+            raise ValueError('document_revision_immutable')
         app_id = row.app_id or ""
         chunk_ids = [
             c.id for c in db.query(DocChunk).filter(DocChunk.source_id == sid).all()
@@ -319,22 +328,6 @@ def ingest_upload(
     ensure_fts()
     src_url = str(source_url or "").strip()
 
-    with session_scope() as db:
-        to_drop: list[DocSource] = []
-        if src_url:
-            to_drop.extend(
-                db.query(DocSource).filter(DocSource.app_id == aid, DocSource.source_url == src_url, DocSource.owner_user_id == require_user_id()).all()
-            )
-        to_drop.extend(
-            db.query(DocSource).filter(DocSource.app_id == aid, DocSource.content_hash == content_hash, DocSource.owner_user_id == require_user_id()).all()
-        )
-        seen: set[str] = set()
-        for row in to_drop:
-            if row.id in seen:
-                continue
-            seen.add(row.id)
-            _purge_source_id(row.id, row.app_id or aid)
-
     folder = docs_dir(aid, source_id)
     folder.mkdir(parents=True, exist_ok=True)
     ext = "pdf" if file_type == "pdf" else "md"
@@ -382,6 +375,7 @@ def ingest_upload(
 
     fts_rows: list[dict[str, str]] = []
     with session_scope() as db:
+        db.execute(text('BEGIN IMMEDIATE'))
         db.add(source)
         for i, ch in enumerate(chunks):
             cid = uuid.uuid4().hex[:12]
@@ -403,6 +397,8 @@ def ingest_upload(
                 "heading": row.heading or "",
                 "body": row.text or "",
             })
+        from mino_nexus.knowledge.document_versions import snapshot_legacy
+        snapshot_legacy(db, source, body)
         source.chunk_count = len(chunks)
         source.status = "ok"
         source.error_msg = ""
@@ -538,6 +534,9 @@ def search_documents(
         FROM doc_chunks_fts
         WHERE doc_chunks_fts MATCH :q AND app_id = :app_id
           AND source_id IN (SELECT id FROM doc_sources WHERE owner_user_id=:owner)
+          AND NOT EXISTS (SELECT 1 FROM document_revisions r JOIN document_revisions newer
+            ON newer.project_id=r.project_id AND newer.document_id=r.document_id AND newer.revision>r.revision
+            WHERE r.source_id=doc_chunks_fts.source_id)
         ORDER BY rank
         LIMIT :lim
         """
@@ -604,7 +603,8 @@ def _overlap_search_rows(
         rows = (
             db.query(DocChunk, DocSource)
             .join(DocSource, DocSource.id == DocChunk.source_id)
-            .filter(DocSource.app_id == aid, DocSource.status == "ok", DocSource.owner_user_id == require_user_id())
+            .filter(DocSource.app_id == aid, DocSource.status == "ok", DocSource.owner_user_id == require_user_id(),
+                    _current_source_clause())
             .order_by(DocSource.updated_at.desc(), DocChunk.chunk_index.asc())
             .limit(500)
             .all()
@@ -659,3 +659,13 @@ def _chunk_detail(chunk_id: str) -> dict[str, Any] | None:
         row = db.query(DocChunk).join(DocSource, DocSource.id == DocChunk.source_id).filter(
             DocChunk.id == cid, DocSource.owner_user_id == require_user_id()).first()
         return _to_public_chunk(row) if row else None
+
+
+def _current_source_clause():
+    from sqlalchemy import select, exists, and_
+    from sqlalchemy.orm import aliased
+    from mino_nexus.models.document_revision import DocumentRevision
+    revision, newer = aliased(DocumentRevision), aliased(DocumentRevision)
+    return ~exists(select(1).select_from(revision).join(newer, and_(
+        newer.project_id == revision.project_id, newer.document_id == revision.document_id,
+        newer.revision > revision.revision)).where(revision.source_id == DocSource.id))

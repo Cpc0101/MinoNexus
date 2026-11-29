@@ -1,0 +1,30 @@
+id: quality.requirement.history
+title: 需求修订历史
+description: 读取需求登记的修订历史；需求修订不等于一期二期的发布基线。
+route: GET /project/{project_id}/quality/requirements/{requirement_id}/history
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    requirement_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  additionalProperties: false
+  required:
+  - project_id
+  - requirement_id
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

@@ -1,0 +1,30 @@
+id: quality.requirement.documents
+title: 需求资料关系
+description: 查询需求的多份资料、各端范围及尚未读取的历史链接。
+route: GET /project/{project_id}/quality/requirements/{requirement_id}/documents
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    requirement_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  additionalProperties: false
+  required:
+  - project_id
+  - requirement_id
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

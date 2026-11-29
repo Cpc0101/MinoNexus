@@ -1,0 +1,76 @@
+id: quality.impact
+title: 版本与代码影响分析
+description: 对比两个同功能基线的资料、规则、用例和审核代码映射，给出回归建议。未映射的文件明确为未知，分析不替代执行。
+route: POST /project/{project_id}/quality/impact
+risk: read
+async: false
+version: 1
+params_schema:
+  $defs:
+    CodeChange:
+      additionalProperties: false
+      properties:
+        repository:
+          maxLength: 200
+          minLength: 1
+          title: Repository
+          type: string
+        base_commit:
+          pattern: ^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$
+          title: Base Commit
+          type: string
+        head_commit:
+          pattern: ^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$
+          title: Head Commit
+          type: string
+        paths:
+          items:
+            maxLength: 200
+            minLength: 1
+            type: string
+          maxItems: 1000
+          minItems: 1
+          title: Paths
+          type: array
+      required:
+      - repository
+      - base_commit
+      - head_commit
+      - paths
+      title: CodeChange
+      type: object
+  additionalProperties: false
+  properties:
+    before_id:
+      maxLength: 200
+      minLength: 1
+      title: Before Id
+      type: string
+    after_id:
+      maxLength: 200
+      minLength: 1
+      title: After Id
+      type: string
+    code_changes:
+      items:
+        $ref: '#/$defs/CodeChange'
+      maxItems: 100
+      title: Code Changes
+      type: array
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - before_id
+  - after_id
+  - project_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

@@ -105,6 +105,7 @@ def run_cases(
     debug: Optional[dict[str, Any]] = None,
     debug_origin: Optional[dict[str, Any]] = None,
     workflow_id: str = "",
+    quality_binding: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     phases: list[tuple[str, int]] = []
@@ -157,7 +158,7 @@ def run_cases(
         "requirement_id": requirement_id, "release_id": release_id, "slot_id": slot_id,
         "provider_id": provider_id, "playwright_headless": playwright_headless, "env_profile": env_profile,
         "env_surface": env_surface, "action_scheme": action_scheme, "execution_mode": execution_mode, "expected_build": expected_build,
-        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}})
+        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}})
     if client_request_id:
         from mino_nexus.core.database import session_scope
         from mino_nexus.models.run_admission import RunAdmission
@@ -283,6 +284,9 @@ def run_cases(
         cases, execution_selection = select_cases_by_tags(cases, source_revision=revision)
         if not cases:
             raise ValueError("没有可执行的脚本。")
+    if quality_binding:
+        from mino_nexus.casework.quality_baselines import validate_run_cases
+        validate_run_cases(project_id, quality_binding, cases)
     known_inputs = {str(c.get("case_id") or "") for c in cases} | {str(c.get("script_path") or "") for c in cases}
     if set(case_inputs) - known_inputs:
         raise ValueError("case_inputs_target_unknown")
@@ -331,6 +335,7 @@ def run_cases(
         "request_digest": request_digest,
         "case_inputs": case_inputs,
         "source_context": source_context,
+        "quality_binding": quality_binding or {},
         "debug_origin": debug_origin or {},
         "workflow_binding": workflow_binding,
         "derived_from": derived_from,

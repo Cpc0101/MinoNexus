@@ -1,0 +1,41 @@
+id: quality.feature.save
+title: 新增业务功能
+description: 登记跨多期需求的长期功能，不创建测试工作流。
+route: POST /project/{project_id}/quality/features
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    name:
+      maxLength: 200
+      minLength: 1
+      title: Name
+      type: string
+    description:
+      default: ''
+      maxLength: 4000
+      title: Description
+      type: string
+    expected_revision:
+      default: 0
+      minimum: 0
+      title: Expected Revision
+      type: integer
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - name
+  - project_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

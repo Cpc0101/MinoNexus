@@ -157,14 +157,15 @@ def save_testing_knowledge(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     with session_scope() as db:
         keep = {row["id"] for row in cleaned}
         for existing in db.query(KnowledgeEntry).all():
-            if existing.id not in keep:
+            if existing.id not in keep and not (existing.extra_json or {}).get('quality_project_id'):
                 db.delete(existing)
         for data in cleaned:
             row = db.get(KnowledgeEntry, data["id"])
             if row is None:
                 row = KnowledgeEntry(id=data["id"])
                 db.add(row)
-            _apply(row, data)
+            if not (row.extra_json or {}).get('quality_project_id'):
+                _apply(row, data)
     return cleaned
 
 
@@ -176,6 +177,8 @@ def upsert_knowledge_item(item: dict[str, Any], *, skip_extract: bool = False) -
 
     with session_scope() as db:
         row = db.get(KnowledgeEntry, data["id"])
+        if row is not None and (row.extra_json or {}).get('quality_project_id'):
+            raise ValueError('versioned_memory_use_quality_api')
         previous = _to_public(row) if row is not None else None
         if row is None:
             row = KnowledgeEntry(id=data["id"])

@@ -1,0 +1,41 @@
+id: quality.requirement.document.unlink
+title: 退出当前资料关系
+description: 停用当前需求的资料关系，不删除旧文档、已发布基线或历史记录。
+route: POST /project/{project_id}/quality/requirements/{requirement_id}/documents/{link_id}/unlink
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    expected_revision_id:
+      maxLength: 200
+      minLength: 1
+      title: Expected Revision Id
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    requirement_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    link_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - expected_revision_id
+  - project_id
+  - requirement_id
+  - link_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

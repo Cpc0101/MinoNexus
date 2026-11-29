@@ -1,6 +1,7 @@
 id: requirement.save
 title: 新增需求
-description: 在项目下新增需求并关联一个或多个应用，可同时保存需求文档与用例文档链接。相同需求 ID 重复保存时更新原记录，不会重复创建。
+description: 在项目下新增需求并关联一个或多个应用，可同时保存需求文档与用例文档链接。相同需求 ID 重复保存时更新原记录，不会重复创建。 可关联长期
+  feature_id，更新可传 expected_revision 防止并发覆盖。
 route: POST /project/{project_id}/requirements
 risk: write
 async: false
@@ -24,10 +25,20 @@ params_schema:
       type: string
     cases_url:
       type: string
-  required: [project_id, title]
+    feature_id:
+      type: string
+    expected_revision:
+      type: integer
+      minimum: 0
+  required:
+  - project_id
+  - title
 param_resolvers:
   project_id: project.by_name
-result_pick: [data]
+result_pick:
+- data
 card: answer
-surfaces: [im, mcp]
+surfaces:
+- im
+- mcp
 enabled: true

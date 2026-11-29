@@ -140,6 +140,8 @@ class RunRequest(BaseModel):
     workflow_id: str = Field(default="", max_length=120)
     script_targets: Optional[List["ScriptTarget"]] = None
     case_inputs: dict = Field(default_factory=dict)
+    quality_baseline_id: str = Field(default="", max_length=200)
+    quality_context_id: str = Field(default="", max_length=200)
     source_context: dict = Field(default_factory=dict)
     debug_origin: dict = Field(default_factory=dict)
 
@@ -252,6 +254,17 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
     if cov not in ("", "once", "per_device"):
         raise HTTPException(status_code=400, detail="coverage 必须是 once 或 per_device")
     revision = str(body.revision or "").strip()
+    quality_binding = {}
+    if body.quality_context_id and not body.quality_baseline_id:
+        raise HTTPException(400, detail={'reason_code': 'quality_baseline_required'})
+    if body.quality_baseline_id:
+        from mino_nexus.casework.quality_baselines import execution_binding
+        try:
+            quality_binding = execution_binding(str(app['project_id']), body.quality_baseline_id,
+                body.quality_context_id, app_id=body.app_id, platform=body.platform,
+                environment=body.env_profile, surface=body.env_surface, script_commit=revision)
+        except ValueError as exc:
+            raise HTTPException(409, detail={'reason_code': str(exc)}) from exc
     try:
         snapshot = cr.run_cases(
             app,
@@ -281,6 +294,7 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
             case_inputs=body.case_inputs,
             source_context=body.source_context,
             debug_origin=body.debug_origin,
+            quality_binding=quality_binding,
         )
         return ok(snapshot, msg="AI-led 回归任务已启动")
     except (cr.DeviceBusy, ResourceBusy) as exc:

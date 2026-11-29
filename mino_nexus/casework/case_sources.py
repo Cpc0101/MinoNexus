@@ -370,6 +370,14 @@ def finish(snapshot, result=None, *, error_code=""):
                 "content_hash": source.content_digest,
                 "rows": len(rows), "changed_case_ids": changes, "retired_candidates": retired,
                 "jobs": jobs, "complete": True, "empty_snapshot": not rows}
+        if read.status == 'succeeded':
+            from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
+            from mino_nexus.contract.quality import bounded
+            db.add(CaseSourceSnapshot(read_id=read.read_id, project_id=source.project_id,
+                source_id=source.source_id, generation=source.generation,
+                content_hash=source.content_digest, configuration=deepcopy(source.configuration),
+                rows=bounded(deepcopy(rows)), created_at=now()))
+            read.receipt = {**read.receipt, 'snapshot_id': read.read_id}
         source.last_receipt = deepcopy(read.receipt)
         return deepcopy(read.receipt)
 

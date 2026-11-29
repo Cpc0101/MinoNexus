@@ -1,0 +1,172 @@
+id: quality.baseline.publish
+title: 固定业务测试基线
+description: 固定本期完整资料、适用规则、用例修订、各端构建和脚本 commit；parent_id 可继承同功能前期基线。case_ids 省略选当前需求加继承用例，显式空数组表示无用例。基线不代表已测试。
+route: POST /project/{project_id}/quality/requirements/{requirement_id}/baselines
+risk: write
+async: false
+version: 1
+params_schema:
+  $defs:
+    CaseRuleLink:
+      additionalProperties: false
+      properties:
+        case_id:
+          maxLength: 200
+          minLength: 1
+          title: Case Id
+          type: string
+        rule_ids:
+          items:
+            maxLength: 200
+            minLength: 1
+            type: string
+          maxItems: 1000
+          title: Rule Ids
+          type: array
+      required:
+      - case_id
+      title: CaseRuleLink
+      type: object
+    Target:
+      additionalProperties: false
+      properties:
+        app_id:
+          maxLength: 200
+          minLength: 1
+          title: App Id
+          type: string
+        platform:
+          enum:
+          - web
+          - android
+          - ios
+          - mac
+          - win
+          - pc
+          title: Platform
+          type: string
+        environment:
+          maxLength: 200
+          minLength: 1
+          title: Environment
+          type: string
+        surface:
+          default: ''
+          maxLength: 200
+          title: Surface
+          type: string
+        build:
+          maxLength: 200
+          minLength: 1
+          title: Build
+          type: string
+        product_commit:
+          default: ''
+          maxLength: 64
+          pattern: ^(?:|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$
+          title: Product Commit
+          type: string
+        configuration_revision:
+          default: ''
+          maxLength: 200
+          title: Configuration Revision
+          type: string
+      required:
+      - app_id
+      - platform
+      - environment
+      - build
+      title: Target
+      type: object
+  additionalProperties: false
+  properties:
+    request_id:
+      maxLength: 200
+      minLength: 1
+      title: Request Id
+      type: string
+    name:
+      maxLength: 200
+      minLength: 1
+      title: Name
+      type: string
+    expected_requirement_revision:
+      minimum: 1
+      title: Expected Requirement Revision
+      type: integer
+    parent_id:
+      default: ''
+      maxLength: 200
+      title: Parent Id
+      type: string
+    script_commit:
+      pattern: ^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$
+      title: Script Commit
+      type: string
+    targets:
+      items:
+        $ref: '#/$defs/Target'
+      maxItems: 100
+      minItems: 1
+      title: Targets
+      type: array
+    case_ids:
+      anyOf:
+      - items:
+          maxLength: 200
+          minLength: 1
+          type: string
+        maxItems: 10000
+        type: array
+      - type: 'null'
+      default: null
+      title: Case Ids
+    excluded_case_ids:
+      items:
+        maxLength: 200
+        minLength: 1
+        type: string
+      maxItems: 10000
+      title: Excluded Case Ids
+      type: array
+    case_rule_links:
+      items:
+        $ref: '#/$defs/CaseRuleLink'
+      maxItems: 10000
+      title: Case Rule Links
+      type: array
+    sheet:
+      additionalProperties:
+        type: string
+      title: Sheet
+      type: object
+    notes:
+      default: ''
+      maxLength: 8000
+      title: Notes
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    requirement_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - request_id
+  - name
+  - expected_requirement_revision
+  - script_commit
+  - targets
+  - project_id
+  - requirement_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

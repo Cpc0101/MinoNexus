@@ -1,0 +1,85 @@
+id: quality.context.build
+title: 构建业务上下文包
+description: 按明确端、环境、构建与基线固定规则、资料、用例、适用记忆和缺口；所有关键规则加载，不做语义 Top-K 裁剪。design 与 convert_existing
+  分开，后者不能扩原文范围。
+route: POST /project/{project_id}/quality/requirements/{requirement_id}/context
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    request_id:
+      maxLength: 200
+      minLength: 1
+      title: Request Id
+      type: string
+    baseline_id:
+      default: ''
+      maxLength: 200
+      title: Baseline Id
+      type: string
+    mode:
+      default: design
+      enum:
+      - design
+      - convert_existing
+      title: Mode
+      type: string
+    app_id:
+      default: ''
+      maxLength: 200
+      title: App Id
+      type: string
+    platform:
+      default: ''
+      maxLength: 40
+      title: Platform
+      type: string
+    environment:
+      default: ''
+      maxLength: 200
+      title: Environment
+      type: string
+    surface:
+      default: ''
+      maxLength: 200
+      title: Surface
+      type: string
+    build:
+      default: ''
+      maxLength: 200
+      title: Build
+      type: string
+    query:
+      default: ''
+      maxLength: 4000
+      title: Query
+      type: string
+    memory_limit:
+      default: 30
+      maximum: 200
+      minimum: 1
+      title: Memory Limit
+      type: integer
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    requirement_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - request_id
+  - project_id
+  - requirement_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

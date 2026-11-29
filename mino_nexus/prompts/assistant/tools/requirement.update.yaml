@@ -1,6 +1,8 @@
 id: requirement.update
 title: 修改需求
-description: 修改已有需求，只更新传入字段。app_ids 为适用应用列表，new_requirement_id 用于改 ID；脚本仓 tests/<旧ID>/ 需同步改名，Nexus 不修改仓库。source_url 为需求文档，cases_url 为用例文档。无需再次确认。
+description: 修改已有需求，只更新传入字段。app_ids 为适用应用列表，new_requirement_id 用于改 ID；脚本仓 tests/<旧ID>/
+  需同步改名，Nexus 不修改仓库。source_url 为需求文档，cases_url 为用例文档。无需再次确认。 可关联长期 feature_id，更新可传
+  expected_revision 防止并发覆盖。
 route: PUT /project/{project_id}/requirements/{requirement_id}
 risk: write
 async: false
@@ -26,10 +28,20 @@ params_schema:
       type: string
     cases_url:
       type: string
-  required: [project_id, requirement_id]
+    feature_id:
+      type: string
+    expected_revision:
+      type: integer
+      minimum: 0
+  required:
+  - project_id
+  - requirement_id
 param_resolvers:
   project_id: project.by_name
-result_pick: [data]
+result_pick:
+- data
 card: answer
-surfaces: [im, mcp]
+surfaces:
+- im
+- mcp
 enabled: true

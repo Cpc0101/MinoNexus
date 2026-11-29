@@ -47,7 +47,7 @@ docker compose up -d
 
 AI 配置通过 Workbench 按账号保存，不从 `MINO_AI_API_KEY` 等旧环境变量读取共享密钥，不把密钥写进镜像或 Compose。
 
-升级：停写并备份数据卷，修改固定 tag，再 `docker compose pull && docker compose up -d`。回滚：改回原 tag 后重建容器；需要恢复数据时先确认影响。不要执行 `docker compose down -v`，它会删除业务卷。同一卷只能供单个 Nexus 进程使用，启动锁会拒绝第二个新进程。
+升级：停写并备份数据卷，修改固定 tag，再 `docker compose pull && docker compose up -d`。回滚：只有数据库 schema 未改变时可改回原 tag 后重建容器。部署脚本会拒绝跨 schema 自动回滚，停止失败的新实例、保留升级后的数据并记录前后备份；恢复匹配的数据库与文档前须核对升级后写入，不能静默覆盖。不要执行 `docker compose down -v`，它会删除业务卷。同一卷只能供单个 Nexus 进程使用，启动锁会拒绝第二个新进程。
 
 正式发布不再生成离线镜像包。腾讯云从 TCR 拉取固定且不可变的 `X.Y.Z-<full-commit-sha>` 标签；需要离线安装时应从该镜像自行执行 `docker save` 并在目标机 `docker load`。
 

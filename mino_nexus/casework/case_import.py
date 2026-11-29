@@ -35,41 +35,8 @@ def _require_project(project_id: str) -> dict[str, Any]:
 
 
 def list_project_requirements(project_id: str) -> list[dict[str, Any]]:
-    """聚合项目下各 App 的 qa_process.requirements（按 id 去重）。"""
-    from mino_nexus.resources import app_automation as aas
-
-    _require_project(project_id)
-    seen: set[str] = set()
-    out: list[dict[str, Any]] = []
-    for app in ps.list_apps(project_id):
-        app_row = ps.find_app(str(app.get("id") or ""))
-        if not app_row:
-            continue
-        qp = aas.get_automation_config(app_row, hydrate_cases=False).get("qa_process") or {}
-        for req in qp.get("requirements") or []:
-            if not isinstance(req, dict):
-                continue
-            rid = str(req.get("id") or "").strip()
-            if not rid:
-                continue
-            if rid in seen:
-                existing = next(row for row in out if row["id"] == rid)
-                if existing["app_ids"] and str(app_row.get("id") or "") not in existing["app_ids"]:
-                    existing["app_ids"].append(str(app_row.get("id") or ""))
-                existing["app_id"] = ""
-                continue
-            seen.add(rid)
-            out.append({
-                "id": rid,
-                "title": str(req.get("title") or req.get("external_id") or rid),
-                "external_id": str(req.get("external_id") or ""),
-                "source_url": str(req.get("source_url") or ""),
-                "app_id": str(app_row.get("id") or "") if len(req.get("app_ids", [app_row.get("id")])) == 1 else "",
-                "app_ids": list(req.get("app_ids", [str(app_row.get("id") or "")])),
-                "cases_url": str(req.get("cases_url") or ""),
-                "project_id": project_id,
-            })
-    return out
+    from mino_nexus.resources.requirement_store import listing
+    return listing(project_id)
 
 
 def _requirement_id_ok(value: str) -> bool:
@@ -115,178 +82,26 @@ def _load_requirements(env: dict[str, Any]) -> list:
     return requirements
 
 
-def create_project_requirement(
-    project_id: str,
-    app_id: str | None,
-    title: str,
-    requirement_id: str = "",
-    source_url: str = "",
-    *,
-    app_ids: list[str] | None = None,
-    cases_url: str = "",
-) -> dict[str, Any]:
-    import time
-    from sqlalchemy import text
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.project import App
-    from mino_nexus.platform.project_guard import owned
-
-    title = str(title or "").strip()
-    if not title or len(title) > 200 or any(ord(character) < 32 for character in title):
-        raise ValueError("请输入 1 到 200 字的需求分组名称")
-    wanted = str(requirement_id or "").strip()
-    if wanted and not _requirement_id_ok(wanted):
-        raise ValueError("需求 ID 须以字母开头，只含字母、数字、下划线或连字符，最长 64 位")
+def create_project_requirement(project_id, app_id, title, requirement_id='', source_url='', *,
+        app_ids=None, cases_url='', feature_id=None, expected_revision=None):
+    from mino_nexus.resources.requirement_store import save
     if app_ids is not None and app_id is not None:
-        raise ValueError("app_ids 与 app_id 不能同时填写")
-    links = {}
-    for key, value in (("source_url", source_url), ("cases_url", cases_url)):
-        link = str(value or "").strip()
-        if link and not _source_url_ok(link):
-            raise ValueError("文档链接须是 http 或 https 地址")
-        links[key] = link
-    with session_scope() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
-        owned(db, project_id)
-        apps = db.query(App).filter(App.project_id == project_id).all()
-        by_id = {app.id: app for app in apps}
-        targets = list(dict.fromkeys(app_ids if app_ids is not None else ([app_id] if app_id else [])))
-        if not targets:
-            raise ValueError("请选择至少一个应用")
-        if any(target not in by_id for target in targets):
-            raise ValueError("应用不属于当前项目")
-
-        matches = []
-        for app in apps:
-            for row in _iter_requirements(app.env or {}):
-                if not isinstance(row, dict) or not row.get("id") or row.get("id") == "__imported_cases__":
-                    continue
-                same = str(row.get("id")) == wanted if wanted else row.get("title") == title
-                if same:
-                    matches.append((app, row))
-
-        stamp = _now()
-        if matches:
-            existing = matches[0][1]
-            requirement = {
-                **copy.deepcopy(existing),
-                **links,
-                "id": str(existing.get("id") or wanted),
-                "title": title,
-                "app_ids": targets,
-                "updated_at": stamp,
-            }
-        else:
-            from mino_nexus.core.ids import prefixed
-            requirement = {
-                "id": wanted or prefixed("req", 16),
-                "title": title,
-                **links,
-                "app_ids": targets,
-                "created_at": stamp,
-                "updated_at": stamp,
-            }
-
-        matched_app_ids = {app.id for app, _ in matches}
-        for app in apps:
-            if app.id not in targets and app.id not in matched_app_ids:
-                continue
-            env = copy.deepcopy(app.env or {})
-            automation = env.setdefault("automation", {})
-            if not isinstance(automation, dict):
-                raise ValueError("应用需求配置异常，请先修复配置")
-            process = automation.setdefault("qa_process", {})
-            if not isinstance(process, dict):
-                raise ValueError("应用需求配置异常，请先修复配置")
-            requirements = process.setdefault("requirements", [])
-            if not isinstance(requirements, list):
-                raise ValueError("应用需求配置异常，请先修复配置")
-            requirement_id = str(requirement["id"])
-            process["requirements"] = [
-                row for row in requirements
-                if not isinstance(row, dict) or str(row.get("id") or "") != requirement_id
-            ]
-            if app.id in targets:
-                process["requirements"].append(copy.deepcopy(requirement))
-            process["updated_at"] = stamp
-            app.env, app.updated_at = env, int(time.time())
-        return {
-            **_public_requirement(requirement),
-            "app_id": targets[0] if len(targets) == 1 else "",
-            "project_id": project_id,
-        }
+        raise ValueError('app_scope_invalid')
+    return save(project_id, requirement_id=requirement_id, title=title,
+        app_ids=app_ids if app_ids is not None else ([app_id] if app_id else []),
+        source_url=source_url, cases_url=cases_url, feature_id=feature_id,
+        expected_revision=expected_revision, create=True)
 
 
-def update_project_requirement(
-    project_id: str, app_id: str | None, requirement_id: str, *,
-    source_url: str | None = None, title: str | None = None,
-    cases_url: str | None = None, app_ids: list[str] | None = None,
-    new_requirement_id: str | None = None,
-) -> dict[str, Any]:
-    import time
-    from sqlalchemy import text
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.project import App
-    from mino_nexus.models.case import ProjectCase
-    from mino_nexus.platform.project_guard import owned
-
-    rid = str(requirement_id or "").strip()
-    next_id = str(new_requirement_id if new_requirement_id is not None else rid).strip()
-    if not _requirement_id_ok(next_id):
-        raise ValueError("需求 ID 须以字母开头，只含字母、数字、下划线或连字符，最长 64 位")
+def update_project_requirement(project_id, app_id, requirement_id, *, source_url=None, title=None,
+        cases_url=None, app_ids=None, new_requirement_id=None, feature_id=None, expected_revision=None):
+    from mino_nexus.resources.requirement_store import save
     if app_ids is not None and app_id is not None:
-        raise ValueError("app_ids 与 app_id 不能同时填写")
-    patch = {}
-    for key, value in (("source_url", source_url), ("cases_url", cases_url)):
-        if value is not None:
-            link = str(value).strip()
-            if link and not _source_url_ok(link):
-                raise ValueError("文档链接须是 http 或 https 地址")
-            patch[key] = link
-    if title is not None:
-        value = str(title).strip()
-        if not value or len(value) > 200 or any(ord(c) < 32 for c in value):
-            raise ValueError("请输入 1 到 200 字的需求名称")
-        patch["title"] = value
-    with session_scope() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
-        owned(db, project_id)
-        apps = db.query(App).filter(App.project_id == project_id).all()
-        by_id = {app.id: app for app in apps}
-        matches = [(app, row) for app in apps for row in _iter_requirements(app.env or {})
-                   if isinstance(row, dict) and row.get("id") == rid]
-        if not matches:
-            raise ValueError("需求不存在")
-        if next_id != rid and any(isinstance(row, dict) and row.get("id") == next_id
-                                  for app in apps for row in _iter_requirements(app.env or {})):
-            raise ValueError("需求 ID 已在本项目使用")
-        targets = app_ids if app_ids is not None else ([app_id] if app_id else matches[0][1].get("app_ids", [app.id for app, _ in matches]))
-        targets = list(dict.fromkeys(targets))
-        scope = list(targets)
-        # An empty scope means all applications in this project.
-        if not targets:
-            targets = list(by_id)
-        if any(target not in by_id for target in targets):
-            raise ValueError("应用不属于当前项目")
-        requirement = {**copy.deepcopy(matches[0][1]), **patch, "id": next_id, "app_ids": scope, "updated_at": _now()}
-        for app in apps:
-            if app.id not in targets and not any(old.id == app.id for old, _ in matches):
-                continue
-            env = copy.deepcopy(app.env or {})
-            process = env.setdefault("automation", {}).setdefault("qa_process", {})
-            rows = process.setdefault("requirements", [])
-            if not isinstance(rows, list):
-                raise ValueError("应用需求配置异常，请先修复配置")
-            process["requirements"] = [row for row in rows if not isinstance(row, dict) or row.get("id") != rid]
-            if app.id in targets:
-                process["requirements"].append(copy.deepcopy(requirement))
-            process["updated_at"] = requirement["updated_at"]
-            app.env, app.updated_at = env, int(time.time())
-        if next_id != rid:
-            db.query(ProjectCase).filter(ProjectCase.project_id == project_id, ProjectCase.requirement_id == rid).update(
-                {ProjectCase.requirement_id: next_id}, synchronize_session=False)
-        return {**_public_requirement(requirement), "cases_url": str(requirement.get("cases_url") or ""),
-                "app_ids": scope, "app_id": scope[0] if len(scope) == 1 else "", "project_id": project_id}
+        raise ValueError('app_scope_invalid')
+    return save(project_id, requirement_id=requirement_id, title=title,
+        app_ids=app_ids if app_ids is not None else ([app_id] if app_id is not None else None),
+        source_url=source_url, cases_url=cases_url, new_requirement_id=new_requirement_id,
+        feature_id=feature_id, expected_revision=expected_revision)
 
 
 def _requirement_title(project_id: str, requirement_id: str) -> str:

@@ -1,0 +1,78 @@
+id: quality.document.save
+title: 保存资料修订
+description: 保存完整机器读取的正文或表格及 provenance。未知、部分、失败必须如实设置 completeness；飞书内容先经 cli_query
+  读取。更新文档须传 document_id 和 expected_revision，旧修订不覆盖。
+route: POST /project/{project_id}/quality/documents
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    request_id:
+      default: ''
+      maxLength: 200
+      title: Request Id
+      type: string
+    title:
+      maxLength: 200
+      minLength: 1
+      title: Title
+      type: string
+    document_id:
+      default: ''
+      maxLength: 128
+      title: Document Id
+      type: string
+    expected_revision:
+      default: 0
+      minimum: 0
+      title: Expected Revision
+      type: integer
+    source_url:
+      default: ''
+      maxLength: 2000
+      title: Source Url
+      type: string
+    content:
+      default: ''
+      maxLength: 2000000
+      title: Content
+      type: string
+    table:
+      items:
+        items: {}
+        type: array
+      maxItems: 10000
+      title: Table
+      type: array
+    completeness:
+      default: unknown
+      enum:
+      - complete
+      - partial
+      - unknown
+      - not_read
+      - failed
+      title: Completeness
+      type: string
+    provenance:
+      additionalProperties: true
+      title: Provenance
+      type: object
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - title
+  - project_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

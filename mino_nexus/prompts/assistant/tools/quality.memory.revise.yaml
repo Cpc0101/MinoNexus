@@ -1,0 +1,251 @@
+id: quality.memory.revise
+title: 修改记忆候选
+description: 对当前版本提出新修订，expected_revision 必须来自最新读取；新修订为 pending，旧修订和已固定上下文不改写。
+route: PUT /project/{project_id}/quality/memories/{memory_id}
+risk: write
+async: false
+version: 1
+params_schema:
+  $defs:
+    SourceRef:
+      additionalProperties: false
+      properties:
+        kind:
+          enum:
+          - document
+          - execution
+          - decision
+          - code
+          - case
+          title: Kind
+          type: string
+        verification:
+          anyOf:
+          - const: index_reference_only
+            type: string
+          - type: 'null'
+          default: null
+          title: Verification
+        index_updated_at:
+          default: ''
+          maxLength: 80
+          title: Index Updated At
+          type: string
+        index_summary_version:
+          anyOf:
+          - minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          title: Index Summary Version
+        revision_id:
+          default: ''
+          maxLength: 200
+          title: Revision Id
+          type: string
+        anchor:
+          default: ''
+          maxLength: 1000
+          title: Anchor
+          type: string
+        quote:
+          default: ''
+          maxLength: 8000
+          title: Quote
+          type: string
+        session_id:
+          default: ''
+          maxLength: 200
+          title: Session Id
+          type: string
+        task_id:
+          default: ''
+          maxLength: 200
+          title: Task Id
+          type: string
+        seq:
+          anyOf:
+          - minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          title: Seq
+        reference:
+          default: ''
+          maxLength: 2000
+          title: Reference
+          type: string
+        author:
+          default: ''
+          maxLength: 200
+          title: Author
+          type: string
+        decided_at:
+          default: ''
+          maxLength: 80
+          title: Decided At
+          type: string
+        repository:
+          default: ''
+          maxLength: 2000
+          title: Repository
+          type: string
+        commit:
+          default: ''
+          maxLength: 64
+          title: Commit
+          type: string
+        path:
+          default: ''
+          maxLength: 2000
+          title: Path
+          type: string
+        symbol:
+          default: ''
+          maxLength: 1000
+          title: Symbol
+          type: string
+      required:
+      - kind
+      title: SourceRef
+      type: object
+  additionalProperties: false
+  properties:
+    request_id:
+      maxLength: 200
+      minLength: 1
+      title: Request Id
+      type: string
+    expected_revision:
+      default: 0
+      minimum: 0
+      title: Expected Revision
+      type: integer
+    kind:
+      enum:
+      - business_rule
+      - implementation
+      - defect_pattern
+      - strategy
+      - fixture
+      - correction
+      - observation
+      title: Kind
+      type: string
+    title:
+      maxLength: 200
+      minLength: 1
+      title: Title
+      type: string
+    content:
+      maxLength: 32000
+      minLength: 1
+      title: Content
+      type: string
+    feature_id:
+      default: ''
+      maxLength: 200
+      title: Feature Id
+      type: string
+    requirement_id:
+      default: ''
+      maxLength: 200
+      title: Requirement Id
+      type: string
+    app_ids:
+      items:
+        maxLength: 200
+        minLength: 1
+        type: string
+      maxItems: 100
+      title: App Ids
+      type: array
+    platforms:
+      items:
+        maxLength: 200
+        minLength: 1
+        type: string
+      maxItems: 10
+      title: Platforms
+      type: array
+    environments:
+      items:
+        maxLength: 200
+        minLength: 1
+        type: string
+      maxItems: 100
+      title: Environments
+      type: array
+    builds:
+      items:
+        maxLength: 200
+        minLength: 1
+        type: string
+      maxItems: 100
+      title: Builds
+      type: array
+    baseline_ids:
+      items:
+        maxLength: 200
+        minLength: 1
+        type: string
+      maxItems: 100
+      title: Baseline Ids
+      type: array
+    valid_from:
+      default: ''
+      maxLength: 80
+      title: Valid From
+      type: string
+    valid_until:
+      default: ''
+      maxLength: 80
+      title: Valid Until
+      type: string
+    source_refs:
+      items:
+        $ref: '#/$defs/SourceRef'
+      maxItems: 100
+      title: Source Refs
+      type: array
+    binding:
+      additionalProperties: true
+      title: Binding
+      type: object
+    tags:
+      items:
+        maxLength: 200
+        minLength: 1
+        type: string
+      maxItems: 100
+      title: Tags
+      type: array
+    rationale:
+      default: ''
+      maxLength: 8000
+      title: Rationale
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    memory_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - request_id
+  - kind
+  - title
+  - content
+  - project_id
+  - memory_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

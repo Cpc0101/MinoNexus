@@ -1,0 +1,37 @@
+id: quality.case.history
+title: 用例修订历史
+description: 读取原文用例的不可变修订及删除/停用记录。
+route: GET /project/{project_id}/quality/cases/{case_id}/history
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    case_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+    offset:
+      type: integer
+      minimum: 0
+  additionalProperties: false
+  required:
+  - project_id
+  - case_id
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

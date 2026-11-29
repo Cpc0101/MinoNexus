@@ -1,0 +1,36 @@
+id: quality.document.list
+title: 资料修订列表
+description: 查询项目资料的不可变修订；同一 document_id 的 revision 是文档修订，不是业务版本。
+route: GET /project/{project_id}/quality/documents
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    document_id:
+      type: string
+    requirement_id:
+      type: string
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+    offset:
+      type: integer
+      minimum: 0
+  additionalProperties: false
+  required:
+  - project_id
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

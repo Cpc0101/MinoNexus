@@ -1,0 +1,72 @@
+id: quality.requirement.document.bind
+title: 关联需求资料
+description: 将明确资料修订关联到需求；记录 role、适用应用与 relation。重复关联更新须核对 expected_revision_id。
+route: POST /project/{project_id}/quality/requirements/{requirement_id}/documents
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    revision_id:
+      maxLength: 200
+      minLength: 1
+      title: Revision Id
+      type: string
+    expected_revision_id:
+      default: ''
+      maxLength: 200
+      title: Expected Revision Id
+      type: string
+    role:
+      enum:
+      - requirement
+      - technical
+      - api
+      - design
+      - dataset
+      - decision
+      - reference
+      - cases
+      title: Role
+      type: string
+    app_ids:
+      items:
+        maxLength: 200
+        minLength: 1
+        type: string
+      maxItems: 100
+      title: App Ids
+      type: array
+    relation:
+      default: supplements
+      enum:
+      - supplements
+      - refines
+      - depends_on
+      - supersedes
+      - conflicts
+      title: Relation
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    requirement_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - revision_id
+  - role
+  - project_id
+  - requirement_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

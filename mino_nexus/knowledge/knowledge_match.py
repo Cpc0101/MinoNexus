@@ -166,6 +166,9 @@ def _eligible(
         account_id=account_id,
         account_ident=account_ident,
     ):
+        if item.get('quality_project_id'):
+            # Versioned memories are loaded only through an explicit context pack.
+            continue
         if item.get("enabled") is False:
             continue
         if str(item.get("review_status") or "") != "approved":

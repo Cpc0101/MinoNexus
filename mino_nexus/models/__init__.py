@@ -124,6 +124,19 @@ from mino_nexus.models.scout_update import ScoutUpdate
 from mino_nexus.models.agent_workflow import AgentWorkflow
 from mino_nexus.models.agent_task import AgentTask, AgentTaskEvent
 
+from mino_nexus.models.product_feature import ProductFeature
+from mino_nexus.models.project_requirement import ProjectRequirement
+from mino_nexus.models.requirement_revision import RequirementRevision
+from mino_nexus.models.document_revision import DocumentRevision
+from mino_nexus.models.requirement_document import RequirementDocument
+from mino_nexus.models.case_revision import CaseRevision
+from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
+from mino_nexus.models.knowledge_revision import KnowledgeRevision
+from mino_nexus.models.quality_baseline import QualityBaseline
+from mino_nexus.models.baseline_case import BaselineCase
+from mino_nexus.models.quality_context import QualityContext
+from mino_nexus.models.quality_evaluation import QualityEvaluation
+
 from mino_nexus.core.database import register_model_loader as _register_model_loader  # noqa: E402
 
 

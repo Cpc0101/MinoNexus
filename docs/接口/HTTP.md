@@ -764,3 +764,41 @@ Nexus 新任务创建时间携带 UTC 偏移。旧生产镜像（python:slim 默
 ## 外部测试资产
 
 元数据、本机配额和共享准备接口详见 [测试资产](../专题/测试资产.md)。文件正文只在发布它的 Scout 本机库，不经过 Nexus。
+
+
+## 版本化测试资产
+
+前缀 `/project/{project_id}/quality`。全部接口要求 Bearer 和项目 owner/member；写入使用现有 project_maintainer（成员可写）约束，不使用请求体身份授权。跨项目/非成员返回 404，未登录 401；校验错误 400，修订/请求冲突通常 409。返回现有 `{data: ...}` 信封，original 与 export 返回认证二进制。
+
+| 方法 / 后缀 | 内容 |
+|---|---|
+| GET/POST `features`；PUT `features/{id}` | 长期功能；修改 expected_revision |
+| GET `requirements/{id}/history` | 不可变需求修订 |
+| GET/POST `documents` | 修订列表/保存正文和二维 table；更新 document_id+expected_revision；可选 request_id |
+| POST `documents/upload` | multipart file/title/completeness/source_url/request_id；Markdown/PDF，32 MiB；保留原字节 |
+| POST `documents/import` | source_id/completeness/可选 request_id；将自己的现有文档库原文件引入项目版本资产 |
+| GET `documents/{revision_id}` | section=content/table，offset/limit；返回 total/next_offset/complete；正文最多 20000 字符，table 每页最多 100 行 |
+| GET `documents/{revision_id}/original` | 权限、原文件 hash 校验后下载 |
+| GET/POST `requirements/{id}/documents` | 绑定 revision_id/role/app_ids/relation；更新 expected_revision_id；一致的重复绑定返回原结果 |
+| POST `requirements/{id}/documents/{link_id}/unlink` | expected_revision_id；解除当前绑定，不删除文档/旧基线 |
+| GET/POST `memories`；PUT `memories/{id}` | 候选/新修订；request_id、kind、title/content、来源、范围；修改 expected_revision |
+| POST `memories/{id}/decision` | request_id/expected_revision/action/reason；action=approve/reject/retire，追加记录 |
+| GET `memories/{id}/history` | 知识内容和审核历史 |
+| POST `requirements/{id}/baselines` | request_id/name/expected_requirement_revision/script_commit/targets；可选 parent_id/case_ids/excluded_case_ids/case_rule_links/sheet/notes |
+| GET `baselines`；GET `baselines/{id}` | 列表、固定 manifest 和分页用例 |
+| GET `baselines/{id}/sheet-plan` | 历史 Sheet 写入计划，external_write_performed=false |
+| POST `baselines/export` | baseline_ids（最多 50），XLSX 版本索引+每版本独立 Sheet |
+| GET `cases/{id}/history` | 用例修订、删除/停用记录，limit/offset |
+| GET `source-snapshots/{read_id}` | 成功来源读取的不可变 rows，分页及 hash |
+| POST `requirements/{id}/context` | request_id、mode=design/convert_existing、目标 app/platform/environment/surface/build、可选 baseline_id/query/memory_limit |
+| GET `contexts/{id}` | manifest；可选 section=rules/documents/cases/memories/issues 与 limit/offset；返回 section total/complete |
+| POST `impact` | before_id/after_id，可选 code_changes（repository/base_commit/head_commit/paths）；固定版本差异与回归建议 |
+| POST/GET `evaluations` | 人工对照标注、模型/配置与 knowledge_cutoff；指标不是执行判定 |
+
+列表返回 items/total/limit/offset，不得把第一页当全量。特定项目的 requirement/doc/feature ID 均执行归属校验。request_id 固定同一提交内容，不同内容复用 ID 会拒绝。文档 completeness=complete/partial/unknown/not_read/failed；非 complete 或 conflicts 资料不允许发布业务基线。
+
+memory.source_refs 支持 document、decision、code、case、execution。execution verification 元数据只允许 index_reference_only 且由服务端重新计算。文档锚点 cell:A2 可验证二维表范围，paragraph:2 按保存正文行；决定时间须带时区。业务规则不能单凭执行观察批准。
+
+`POST /case-runner/run` 可选 quality_baseline_id/quality_context_id，不传不改变旧契约。传入时核对基线 target、脚本完整 SHA 和当前用例内容 hash，任务/每例索引保留绑定。实际被测 build 尚未核验，build_verification=not_verified；此绑定不替代工作流全集准入和 Scout 断言。
+
+完整语义与边界见 [版本化测试知识](../专题/版本化测试知识.md)。MCP 真源为 `mino_nexus/prompts/assistant/tools/quality.*.yaml`，字段 schema 与 HTTP Pydantic 请求保持一致。

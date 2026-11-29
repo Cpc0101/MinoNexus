@@ -1,0 +1,15 @@
+from sqlalchemy import Column, Integer, JSON, String, UniqueConstraint
+from mino_nexus.core.database import Base
+
+
+class RequirementRevision(Base):
+    __tablename__ = 'requirement_revisions'
+    __table_args__ = (UniqueConstraint('requirement_uid', 'revision'),)
+    id = Column(String, primary_key=True)
+    project_id = Column(String, nullable=False, index=True)
+    requirement_uid = Column(String, nullable=False, index=True)
+    revision = Column(Integer, nullable=False)
+    snapshot = Column(JSON, nullable=False)
+    content_hash = Column(String, nullable=False)
+    created_by = Column(String, nullable=False)
+    created_at = Column(String, nullable=False)

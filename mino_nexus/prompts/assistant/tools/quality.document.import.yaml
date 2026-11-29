@@ -1,0 +1,44 @@
+id: quality.document.import
+title: 引用已有文档库
+description: 将本人文档库中的原文固定为项目资料修订，保留原哈希。不把 PDF 文本提取成功当成内容完整。
+route: POST /project/{project_id}/quality/documents/import
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    request_id:
+      default: ''
+      maxLength: 200
+      title: Request Id
+      type: string
+    source_id:
+      maxLength: 200
+      minLength: 1
+      title: Source Id
+      type: string
+    completeness:
+      default: unknown
+      enum:
+      - complete
+      - partial
+      - unknown
+      title: Completeness
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - source_id
+  - project_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

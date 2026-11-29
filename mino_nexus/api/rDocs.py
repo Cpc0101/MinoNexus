@@ -177,7 +177,11 @@ def get_doc_chunks(
 
 @router.delete("/{source_id}")
 def remove_doc(source_id: str, _sess: dict = Depends(current_session)):
-    if not ds.delete_source(source_id):
+    try:
+        removed = ds.delete_source(source_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not removed:
         raise HTTPException(status_code=404, detail="文档不存在")
     return ok({"id": source_id}, msg="已删除")
 

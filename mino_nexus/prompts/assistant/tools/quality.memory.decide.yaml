@@ -1,0 +1,55 @@
+id: quality.memory.decide
+title: 审核或停用记忆
+description: 按明确审核决定批准、拒绝或停用记忆，记录理由和新修订。批准不替代 Scout 断言证据，也不改变历史基线。
+route: POST /project/{project_id}/quality/memories/{memory_id}/decision
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    request_id:
+      maxLength: 200
+      minLength: 1
+      title: Request Id
+      type: string
+    expected_revision:
+      minimum: 1
+      title: Expected Revision
+      type: integer
+    action:
+      enum:
+      - approve
+      - reject
+      - retire
+      title: Action
+      type: string
+    reason:
+      maxLength: 4000
+      minLength: 1
+      title: Reason
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    memory_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - request_id
+  - expected_revision
+  - action
+  - reason
+  - project_id
+  - memory_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

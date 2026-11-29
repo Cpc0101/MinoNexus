@@ -18,13 +18,18 @@ case "$deploy_dir" in
 esac
 
 cd "$deploy_dir"
-stamp=$(date -u +%Y%m%dT%H%M%SZ)
+umask 077
+exec 9> .deploy.lock
+flock -n 9 || { echo "Another Nexus deployment is active" >&2; exit 1; }
+stamp=$(date -u +%Y%m%dT%H%M%SZ)-$$
 backup_dir="$deploy_dir/backups"
 backup_file="$backup_dir/mino-data-$stamp.tar.gz"
 previous_env=""
 previous_compose=""
 previous_version=""
 previous_image_tag=""
+previous_schema=""
+previous_image=""
 container=""
 updated=0
 trap 'test -n "${backup_file:-}" && [ -f "$backup_file" ] && echo "Data backup: $backup_file"' EXIT
@@ -142,12 +147,49 @@ wait_for_nexus() {
   return 1
 }
 
+data_schema() {
+  docker run --rm --volumes-from "$1:ro" --entrypoint python "$2" -c '
+import sqlite3
+from pathlib import Path
+path = Path("/data/mino.db")
+if not path.is_file():
+    raise SystemExit("Production database is missing")
+with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+    assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "Database integrity check failed"
+    print(db.execute("PRAGMA user_version").fetchone()[0])
+'
+}
+
 rollback() {
   status=$?
   trap - ERR
   set +e
   capture_failure_diagnostics
-  echo "Deployment failed; attempting rollback." >&2
+  # A migrated volume must not be restarted with an older schema contract.
+  current_container=$(docker compose ps -aq nexus 2>/dev/null | head -n 1)
+  if [ "$updated" -eq 1 ]; then
+    if [ -z "$current_container" ]; then
+      echo "Automatic rollback refused: upgraded data state is unknown; configuration and backups retained." >&2
+      exit "$status"
+    fi
+    docker compose stop nexus
+    current_schema=$(data_schema "$current_container" "$previous_image")
+    if [ -z "$current_schema" ] || [ -z "$previous_schema" ] || [ "$current_schema" != "$previous_schema" ]; then
+      echo "Automatic rollback refused: schema ${previous_schema:-unknown} -> ${current_schema:-unknown}." >&2
+      failed_backup="$backup_dir/mino-data-failed-$stamp.tar.gz"
+      if docker run --rm --volumes-from "$current_container:ro" --entrypoint tar "$previous_image" \
+        -czf - -C /data . > "$failed_backup.partial" && gzip -t "$failed_backup.partial" && mv "$failed_backup.partial" "$failed_backup"; then
+        echo "Post-failure data backup: $failed_backup" >&2
+      else
+        echo "Post-failure backup did not complete; original data volume and partial archive are retained." >&2
+      fi
+      echo "Nexus is stopped; upgraded data and new configuration are retained." >&2
+      echo "Pre-upgrade data: $backup_file" >&2
+      echo "Restore the matching database and documents only after reviewing post-upgrade writes." >&2
+      exit "$status"
+    fi
+  fi
+  echo "Deployment failed; attempting schema-compatible rollback." >&2
   if [ -n "$previous_compose" ] && [ -f "$previous_compose" ]; then cp "$previous_compose" docker-compose.yml; fi
   if [ -n "$previous_env" ] && [ -f "$previous_env" ]; then cp "$previous_env" .env; fi
   if [ -n "$previous_image_tag" ]; then
@@ -167,13 +209,21 @@ if [ -f docker-compose.yml ]; then
   container=$(docker compose ps -q nexus 2>/dev/null | head -n 1 || true)
 fi
 if [ -n "$container" ]; then
+  previous_image=$(docker inspect -f '{{.Config.Image}}' "$container")
+  volume_name=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$container")
+  test -n "$volume_name" || { echo "Named production data volume required for backup" >&2; false; }
+  writers=$(docker ps --no-trunc -q --filter "volume=$volume_name")
+  test "$writers" = "$container" || { echo "Production data volume has unexpected running containers; refusing upgrade" >&2; false; }
+  previous_schema=$(data_schema "$container" "$previous_image")
   docker compose stop nexus
   if docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$container" | grep -q .; then
     mkdir -p "$backup_dir"
-    docker run --rm --volumes-from "$container" --entrypoint tar "$(docker inspect -f '{{.Config.Image}}' "$container")" \
-      -czf - -C /data . > "$backup_file"
-    test -s "$backup_file"
-    gzip -t "$backup_file"
+    docker run --rm --volumes-from "$container:ro" --entrypoint tar "$(docker inspect -f '{{.Config.Image}}' "$container")" \
+      -czf - -C /data . > "$backup_file.partial"
+    test -s "$backup_file.partial"
+    gzip -t "$backup_file.partial"
+    mv "$backup_file.partial" "$backup_file"
+    printf 'previous_image=%s\nprevious_schema=%s\nnext_image=%s\n' "$previous_image" "$previous_schema" "$image" > "$backup_dir/release-$stamp.txt"
   fi
 else
   mkdir -p "$backup_dir"

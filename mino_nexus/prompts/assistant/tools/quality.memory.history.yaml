@@ -1,0 +1,30 @@
+id: quality.memory.history
+title: 记忆修订历史
+description: 读取候选、批准、拒绝与停用的历史修订。
+route: GET /project/{project_id}/quality/memories/{memory_id}/history
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    memory_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  additionalProperties: false
+  required:
+  - project_id
+  - memory_id
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

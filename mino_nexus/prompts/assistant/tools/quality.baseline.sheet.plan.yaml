@@ -1,0 +1,30 @@
+id: quality.baseline.sheet.plan
+title: 历史 Sheet 写入计划
+description: 生成历史 Sheet 的固定名称、单元格和基线哈希，不执行外部写入。飞书归档经 cli_execute 写入并回读，保存明确 sheet_id/range。
+route: GET /project/{project_id}/quality/baselines/{baseline_id}/sheet-plan
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    baseline_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  additionalProperties: false
+  required:
+  - project_id
+  - baseline_id
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true
