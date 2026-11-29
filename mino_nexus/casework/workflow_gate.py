@@ -54,6 +54,10 @@ def require_run_scope(
         for source_project in (state.get("project_id"), canonical.get("project_id")):
             if source_project and str(source_project) != str(project_id or ""):
                 raise RunScopeRejected("workflow 来源项目与本次执行应用不一致", reason_code="workflow_project_mismatch")
+        if not state.get('target_matrix'):
+            raise RunScopeRejected('workflow_target_matrix_required')
+        if set(state.get('obligation_index', {})) != set(locked):
+            raise RunScopeRejected('workflow_obligation_source_incomplete')
         requested = {str(cid) for target in targets for cid in target.get("case_ids") or []}
         unknown = sorted(requested - set(locked))
         if unknown:
@@ -61,7 +65,12 @@ def require_run_scope(
                 "本次用例不在 workflow expected_units 内：" + ", ".join(unknown),
                 reason_code="case_not_in_workflow_scope",
             )
+        if not requested:
+            raise RunScopeRejected('formal_case_ids_required')
+        if not requested <= set(state.get('verification_plans', {})):
+            raise RunScopeRejected('verification_plan_required')
         return {
+            'verification_plans': {unit: state['verification_plans'][unit] for unit in requested},
             "workflow_id": workflow_id,
             "source_read_id": read_id,
             "expected_units": locked,
@@ -95,18 +104,20 @@ def register_task(owner_user_id, task, *, db=None):
     if task.get('project_id') != state.get('project_id') or task.get('owner_user_id') != owner_user_id:
         raise RunScopeRejected('workflow_admission_scope_mismatch')
     if not state.get('target_matrix'):
-        first = task['cases'][0]['execution_contract']['target']
-        state['target_matrix'] = [{'case_ids': list(state['expected_units']), **{k: first[k] for k in ('app_id', 'platform', 'environment', 'surface', 'build')}}]
+        raise RunScopeRejected('workflow_target_matrix_required')
     executions = []
     for case in task['cases']:
         if case['case_id'] not in state['expected_units']:
             raise RunScopeRejected('case_not_in_workflow_scope')
         contract = case['execution_contract']
+        if contract.get('verification_plan') != state.get('verification_plans', {}).get(case['case_id']) or not contract.get('verification_plan'):
+            raise RunScopeRejected('verification_plan_admission_mismatch')
         declared = [t for t in state.get('target_matrix', []) if case['case_id'] in t['case_ids']]
-        if declared and not any(all(contract['target'].get(k) == target.get(k) for k in ('app_id', 'platform', 'environment', 'surface', 'build')) for target in declared):
+        from mino_nexus.contract.workflow_results import target_matches
+        if not declared or not any(target_matches(target, contract['target'], contract['inputs_hash']) for target in declared):
             raise RunScopeRejected('workflow_target_scope_mismatch')
         executions.append({'unit': case['case_id'], 'sn': case['sn'], 'target_id': case['execution_target_id'],
-                           'target': contract['target'], 'contract_hash': digest(contract), 'script_commit': contract['script_commit']})
+                           'target': contract['target'], 'inputs_hash': contract['inputs_hash'], 'contract_hash': digest(contract), 'script_commit': contract['script_commit']})
     contexts = state.setdefault('task_contexts', {})
     task_id = task['run_id']
     if task_id in contexts:
@@ -120,10 +131,10 @@ def register_task(owner_user_id, task, *, db=None):
         rows = state.setdefault('execution_receipts', {}).setdefault(execution['unit'], [])
         rows[:] = [r for r in rows if r.get('target_id') != execution['target_id']]
         rows.append({'unit': execution['unit'], 'target_id': execution['target_id'], 'task_id': task_id,
-                     'target': execution['target'], 'status': 'pending', 'disposition': 'unconfirmed',
+                     'target': execution['target'], 'inputs_hash': execution['inputs_hash'], 'status': 'pending', 'disposition': 'unconfirmed',
                      'admitted_at': task['started_at'], 'executed': False, 'judged': False})
         state.setdefault('observed_dispositions', {})[execution['unit']] = 'unconfirmed'
-    bounded(state, maximum=2_000_000)
+    bounded(state, maximum=64_000_000)
     state['delivery_status'] = 'in_progress'
     row.state, row.revision = state, row.revision + 1
     from mino_nexus.contract.quality import now

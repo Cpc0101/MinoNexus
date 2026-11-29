@@ -424,6 +424,8 @@ class NodeConnection:
             owner_user_id=owner_user_id,
             node_connection_generation=reg.get_node(assigned).node_connection_generation,
         ))
+        from mino_nexus.loop.allure_reports import recover_for_node
+        recover_for_node(assigned, owner_user_id)
 
     async def _reply_result(self, req_env: P.Envelope, payload: P.Result) -> None:
         env = P.Envelope(

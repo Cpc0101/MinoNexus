@@ -184,8 +184,10 @@ def mutate(owner, task_id, operation, args):
                     if reference["kind"] != "workflow":
                         continue
                     workflow = db.get(AgentWorkflow, (owner, reference["id"]))
-                    if workflow is None or workflow.state.get("delivery_status") not in {"delivered", "delivered_with_findings", "delivered_with_gaps"} or not any(r.get("final") for r in workflow.state.get("reports", [])):
-                        raise ValueError("Final workflow report required before ending Agent task: " + reference["id"])
+                    if workflow is None or not workflow.state.get('reports'):
+                        raise ValueError(("Final workflow report required before completing Agent task: " if status == "completed" else "Workflow phase report required before ending Agent task: ") + reference["id"])
+                    if status == 'completed' and not any(r.get('final') for r in workflow.state['reports']):
+                        raise ValueError("Final workflow report required before completing Agent task: " + reference["id"])
                     if status == "completed":
                         from mino_nexus.contract.agent_workflow import coverage
                         if not coverage(workflow.state)["testing_closed"] or workflow.state.get("unresolved_writes") or workflow.state["delivery_status"] == "delivered_with_gaps":

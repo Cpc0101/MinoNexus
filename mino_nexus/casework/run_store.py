@@ -4,7 +4,7 @@ from __future__ import annotations
 from mino_nexus.action_space.scheme import normalize_action_scheme
 
 import copy
-from mino_nexus.platform.identity import current_user_id
+from mino_nexus.platform.identity import current_user_id, require_user_id
 import json
 import re
 
@@ -203,7 +203,7 @@ def _upsert_run(doc: dict[str, Any]) -> None:
             if frozen.get("cancel_requested"):
                 doc["cancel_requested"] = True
             for field in ("owner_user_id", "plugin_user_id", "client_request_id", "request_digest", "derived_from",
-                          "workflow_binding", "quality_binding", "revision", "expected_build", "source_context", "debug_origin", "execution_kind", "workspace", "debug_app_key", "debug_node_id", "debug_start_request", "case_inputs", "requested_total", "skipped_cases", "coverage", "sns", "device_targets", "platforms_by_sn",
+                          "workflow_binding", "quality_binding", "revision", "expected_build", "source_context", "debug_origin", "execution_kind", "workspace", "debug_app_key", "debug_node_id", "debug_start_request", "case_inputs", "case_matrix", "requested_total", "skipped_cases", "coverage", "sns", "device_targets", "platforms_by_sn",
                           "environment_baseline_digest", "execution_policy", "execution_selection", "retry_contract"):
                 if field in frozen:
                     doc[field] = copy.deepcopy(frozen[field])
@@ -213,7 +213,7 @@ def _upsert_run(doc: dict[str, Any]) -> None:
                 raise ValueError("run_execution_selection_immutable")
             for case in doc.get("cases") or []:
                 original_case = before.get(case.get("execution_unit_id")) or {}
-                for field in ("execution_contract", "execution_target_id", "expected_build", "inputs", "script_path", "case_id", "sn", "execution_unit_id", "frozen_identity", "source_revision_id", "v5_publication", "retry_count", "retry_of", "retry_of_execution_unit_id", "attempt_deadline_at"):
+                for field in ("execution_contract", "execution_target_id", "expected_build", "inputs", "matrix_variant_id", "script_path", "case_id", "sn", "execution_unit_id", "frozen_identity", "source_revision_id", "v5_publication", "retry_count", "retry_of", "retry_of_execution_unit_id", "attempt_deadline_at"):
                     if field in original_case:
                         case[field] = copy.deepcopy(original_case[field])
         if previous is not None and previous.status not in _TASK_LIVE:
@@ -351,7 +351,9 @@ def seed_case(run_id: str, raw: dict[str, Any], index: int, *, sn: str = "", cov
         "title": title,
         "sn": sn,
         "status": "pending",
-        "report_run_id": report_run_id(run_id, cid, sn=sn, coverage=coverage),
+        "report_run_id": ("matrix" + uuid.uuid5(uuid.NAMESPACE_URL, f"{run_id}:{cid}:{sn}:{raw['matrix_variant_id']}").hex
+                          if raw.get("matrix_variant_id") else report_run_id(run_id, cid, sn=sn, coverage=coverage)),
+        "matrix_variant_id": str(raw.get("matrix_variant_id") or ""),
         "summary": "",
         "elapsed_ms": 0,
         "hitl": False,
@@ -510,6 +512,8 @@ def to_task_json(doc: dict[str, Any] | None, *, include_cases: bool = True) -> d
         "execution_mode": doc.get("execution_mode") or "",
         "boot_ms": int(doc.get("boot_ms") or 0),
         "boot_phases": list(doc.get("boot_phases") or []),
+        "allure_report": copy.deepcopy(doc.get("allure_report") or {}),
+        "case_matrix": copy.deepcopy(doc.get("case_matrix") or {}),
     }
     cases = [c for c in (doc.get("cases") or []) if isinstance(c, dict)]
     if any(c.get("record_source") == "scout" for c in cases):
@@ -541,7 +545,7 @@ def to_task_json(doc: dict[str, Any] | None, *, include_cases: bool = True) -> d
 
 
 _CASE_BRIEF_KEYS = (
-    "case_id", "name", "title", "sn", "status", "summary", "report_run_id",
+    "case_id", "name", "title", "sn", "status", "summary", "report_run_id", "matrix_variant_id",
     "session_id", "duration_ms", "attempt_id", "record_source", "record_node_id",
     "detail_availability", "status_sync_at", "summary_version", "assertions", "source_coverage",
     "elapsed_ms", "module", "platform", "hitl", "test_report", "run_purpose",
@@ -1128,3 +1132,50 @@ def finish(run_id: str, *, status: str = "done", error: str = "", reason_code: s
 from mino_nexus.contract.runs import register_runs  # noqa: E402
 
 register_runs(get=get, task_is_live=task_is_live, running_run_ids_for_sn=running_run_ids_for_sn)
+
+
+def begin_report_generation(run_id: str) -> int:
+    """Reserve a monotonically increasing report publication generation."""
+    from mino_nexus.models.run import AppRegressionRun
+    from mino_nexus.core.database import session_scope
+    from sqlalchemy import text
+    with _LOCK:
+        with session_scope() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            run = db.get(AppRegressionRun, run_id)
+            if run is None or run.owner_user_id != require_user_id():
+                raise KeyError(run_id)
+            payload = copy.deepcopy(run.payload)
+            generation = int(payload.get("allure_generation", 0)) + 1
+            payload["allure_generation"] = generation
+            run.payload = payload
+        _LIVE[run_id] = copy.deepcopy(payload)
+    return generation
+
+
+def patch_report_index(run_id: str, index: dict[str, Any], *, generation: int | None = None) -> dict[str, Any]:
+    """Only bounded report references may change after a task's verdict is sealed."""
+    from mino_nexus.models.run import AppRegressionRun
+    from mino_nexus.core.database import session_scope
+    allowed = {"status", "reason_code", "location", "report_id", "task_id", "kind", "allure_version", "sealed",
+               "expected_count", "missing_units", "source_count", "html_sha256", "html_size_bytes", "archive_sha256",
+               "archive_size_bytes", "node_id", "anchor_session_id", "unavailable_attempts"}
+    if not isinstance(index, dict) or set(index) - allowed or len(json.dumps(index).encode()) > 32768:
+        raise ValueError("report_index_invalid")
+    from sqlalchemy import text
+    with _LOCK:
+        with session_scope() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            run = db.get(AppRegressionRun, run_id)
+            if run is None or run.owner_user_id != require_user_id():
+                raise KeyError(run_id)
+            payload = copy.deepcopy(run.payload)
+            previous = payload.get("allure_report") or {}
+            superseded = generation is not None and generation != payload.get("allure_generation")
+            downgrade = previous.get("sealed") and (not index.get("sealed") or
+                len(index.get("missing_units", [])) > len(previous.get("missing_units", [])))
+            if not superseded and not downgrade:
+                payload["allure_report"] = copy.deepcopy(index)
+                run.payload = payload
+        _LIVE[run_id] = copy.deepcopy(payload)
+    return payload

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-_PLATFORMS = frozenset({"android", "ios", "web", "mac", "win"})
+_PLATFORMS = frozenset({"android", "ios", "web", "mac", "win", "api"})
 
 
 class ScriptPackError(Exception):

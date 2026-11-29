@@ -57,7 +57,7 @@ def main():
                 row.state = {**row.state, 'links': [{'kind': 'workflow', 'id': 'draft'}]}
             rejected({'agent_task_id': 'business'}, 'case_source_not_locked')
             assert tasks.get('fixture-owner', 'business')['presentation']['phase'] == 'case_design'
-            locked, _ = transition(None, 'init', 'draft', {'scope': 'Requirement A', 'source_read_id': 'fixture-read', 'source': {'kind': 'fixture', 'reference': 'offline'}, 'expected_units': ['A']}, tasks.now())
+            locked, _ = transition(None, 'init', 'draft', {'scope': 'Requirement A', 'source_read_id': 'fixture-read', 'source': {'kind': 'fixture', 'reference': 'offline'}, 'expected_units': ['A'], 'target_matrix': [{'case_ids': ['A'], 'app_id': 'fixture-app', 'platform': 'web', 'environment': 'pre', 'surface': 'fixture-channel', 'build': 'fixture-build'}]}, tasks.now())
             with session_scope() as db:
                 row = db.get(AgentWorkflow, ('fixture-owner', 'draft'))
                 row.state = locked

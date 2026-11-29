@@ -87,7 +87,8 @@ def _project(row: dict[str, Any]) -> bool:
                 if stopped:
                     guarded["business_baseline_pending"] = True
                 run_store.put(guarded)
-        latest = run_store.patch_case(row["task_id"], row["case_id"], target_sn=row["sn"], **fields)
+        latest = run_store.patch_case(row["task_id"], row["case_id"], target_sn=row["sn"],
+                                     execution_unit_id=str(row.get("payload", {}).get("execution_unit_id") or ""), **fields)
         if row["status"] in records.TERMINAL:
             records.settle_resources(row)
             cases = latest.get("cases") or []
@@ -174,7 +175,8 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
         budget = max(1.0, min(budget, float(case["attempt_deadline_at"]) - time.time()))
     payload = P.dump_script_run(P.load_script_run(P.dump_script_run(P.ScriptRun(
         task_id=run_id, run_id=run_id, session_id=sid, attempt_id=sid,
-        owner_user_id=require_user_id(), case_id=str(case.get("case_id") or ""), sn=sn,
+        execution_unit_id=str(case.get("execution_unit_id") or ""), matrix_variant_id=str(case.get("matrix_variant_id") or ""),
+        testing_owner_user_id=require_user_id(), owner_user_id=require_user_id(), case_id=str(case.get("case_id") or ""), sn=sn,
         platform=platform, repo_url=public_url(repo.get("url") or ""), branch=repo.get("branch") or "",
         revision=doc.get("revision") or "", script_path=case.get("script_path") or "",
         execution_kind=doc.get("execution_kind", "case"), workspace=doc.get("workspace", ""),

@@ -56,6 +56,9 @@ class WorkflowBody(BaseModel):
     help_request: dict[str, Any] | None = None
     disposition: str | None = None
     finding: dict[str, Any] | None = None
+    dependency: dict[str, Any] | None = None
+    verification_plan: dict[str, Any] | None = None
+    wake: dict[str, Any] | None = None
 
 
 def _workflow(uid: str, workflow_id: str, operation: str, args: dict):
@@ -77,13 +80,14 @@ def get_workflows(project_id: str = "", limit: int = Query(50, ge=1, le=100),
 
 
 @router.get("/workflows/{workflow_id}")
-def get_workflow(workflow_id: str, sess: dict = Depends(current_session)):
-    return _workflow(_uid(sess), workflow_id, "get", {})
+def get_workflow(workflow_id: str, section: str = '', cursor: str = '', report_id: str = '',
+                 limit: int = Query(20, ge=1, le=100), sess: dict = Depends(current_session)):
+    return _workflow(_uid(sess), workflow_id, 'get', {'section': section, 'cursor': cursor, 'limit': limit, 'report_id': report_id})
 
 
 @router.post("/workflows/{workflow_id}/{operation}")
 def update_workflow(workflow_id: str, operation: str, body: WorkflowBody, sess: dict = Depends(current_session)):
-    if operation not in {"bootstrap", "draft", "init", "start", "finish", "resolve", "answer", "context", "report", "finding"}:
+    if operation not in {"bootstrap", "draft", "init", "start", "finish", "resolve", "answer", "context", "report", "finding", "dependency", "plan", "schedule"}:
         raise HTTPException(status_code=404, detail="Unknown operation")
     uid = _uid(sess)
     args = body.model_dump(exclude_unset=True)

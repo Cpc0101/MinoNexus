@@ -42,7 +42,7 @@ ASSET_TABLES = ("asset_storages", "asset_blobs", "test_assets", "asset_preparati
 QUALITY_TABLES = ('product_features', 'project_requirements', 'requirement_revisions',
     'document_revisions', 'requirement_documents', 'case_revisions', 'case_source_snapshots',
     'knowledge_revisions', 'quality_baselines', 'quality_baseline_cases',
-    'quality_context_packs', 'quality_evaluations')
+    'quality_context_packs', 'quality_context_reads', 'quality_evaluations', 'workflow_reports', 'workflow_wakes')
 
 # Historical IM inbox tables have no registered model or current consumer. Preserve
 # them in existing databases, but do not require them when creating a current schema.

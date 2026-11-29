@@ -583,3 +583,15 @@ def save_resources(session_id: str, request: dict[str, Any]) -> None:
                 or original.get("attempt_id") != request.get("attempt_id")):
             raise PermissionError("resource_attempt_mismatch")
         row.context = {**row.context, "resource_request": deepcopy(request)}
+
+
+def sealed_task_ids_for_node(node_id: str, *, after: str = '', limit: int = 100) -> list[str]:
+    """Page only the authenticated owner's sealed source indexes for one Scout."""
+    owner = require_user_id()
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError('report_recovery_page_invalid')
+    with session_scope() as db:
+        rows = (db.query(ScoutRecord.task_id).filter(ScoutRecord.node_id == node_id,
+            ScoutRecord.owner_user_id == owner, ScoutRecord.status.in_(TERMINAL), ScoutRecord.task_id > after)
+            .distinct().order_by(ScoutRecord.task_id).limit(limit).all())
+        return [row[0] for row in rows]

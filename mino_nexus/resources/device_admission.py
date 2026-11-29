@@ -26,6 +26,10 @@ def resource_group(row: dict, *, headless=True) -> str:
         return f"desktop:{node}:console"
     if platform in {"desktop", "mac", "win"}:
         return f"desktop:{node}:console"
+    if platform == "api":
+        if sn != f"api{node}":
+            raise ValueError("api_identity_conflict")
+        return f"api:{node}"
     return f"web:{sn}" if platform == "web" else f"device:{sn}"
 
 

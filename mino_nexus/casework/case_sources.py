@@ -281,7 +281,7 @@ def normalize_table(table, configuration):
             if len(fields[key]) > 60000:
                 raise ValueError("source_cell_too_large")
         fields.setdefault("platform", configuration.get("default_platform", ""))
-        if fields["platform"] not in {"", "web", "android", "ios", "mac", "win", "linux"}:
+        if fields["platform"] not in {"", "web", "android", "ios", "mac", "win", "linux", "api"}:
             raise ValueError("source_platform_invalid")
         fields.setdefault("name", number)
         fields.update(app_id=configuration.get("app_id", ""))

@@ -15,6 +15,9 @@ def persist_run_finish(run_doc: dict[str, Any]) -> None:
         return
     try:
         run_store.put(run_doc)
+        if not run_store.task_is_live(run_doc) and run_doc.get("execution_kind") != "debug":
+            from mino_nexus.loop.allure_reports import enqueue
+            enqueue(str(run_doc["run_id"]), str(run_doc.get("owner_user_id") or ""))
         try:
             from mino_nexus.assistant.assistant_notify import on_run_finished
 

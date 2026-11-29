@@ -89,7 +89,7 @@ def validate_report_summary(summary, payload):
     if payload.get('execution_contract') and summary.get('status') == 'pass':
         from mino_nexus.contract.execution_evidence import passed
         contract = payload['execution_contract']
-        case = {**summary, 'execution_contract': contract, 'inputs': payload.get('inputs') or {}, 'platform': payload['platform'], 'sn': payload['sn']}
+        case = {**summary, 'record_source': 'scout', 'execution_contract': contract, 'inputs': payload.get('inputs') or {}, 'platform': payload['platform'], 'sn': payload['sn']}
         doc = {'task_id': payload['task_id'], 'app_id': contract['target']['app_id'], 'env_profile': contract['target']['environment']}
         if not passed(case, doc):
             raise ValueError('record_pass_without_execution_contract_evidence')

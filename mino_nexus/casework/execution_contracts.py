@@ -58,6 +58,15 @@ def freeze_contracts(doc, *, case_sources=None):
                 if critical != packed_critical:
                     raise ValueError('quality_context_refresh_required')
                 memories = [r for r in packed if not (r.get('binding') or {}).get('case_ids') or unit in r['binding']['case_ids']]
+            critical_memories = [r for r in memories if r['kind'] in {'business_rule', 'correction'}]
+            if critical_memories:
+                if not pack:
+                    raise ValueError('quality_context_read_required')
+                from mino_nexus.models.quality_context import QualityContextRead
+                for item in critical_memories:
+                    read = db.get(QualityContextRead, (doc['owner_user_id'], pack.id, item['revision_id']))
+                    if not read or read.content_hash != item['content_hash'] or read.context_hash != pack.content_hash:
+                        raise ValueError('quality_context_memory_not_read')
             source = (case_sources or {}).get(unit)
             if source is None:
                 from mino_nexus.models.case import ProjectCase
@@ -74,11 +83,41 @@ def freeze_contracts(doc, *, case_sources=None):
                          'status': 'checked', 'items': memories,
                          'required_refs': [r['revision_id'] for r in memories if r['kind'] in {'business_rule', 'correction'}]}
             binding = doc.get('workflow_binding') or {}
+            plan = binding.get('verification_plans', {}).get(unit)
+            if binding and not plan:
+                raise ValueError('verification_plan_required')
+            if plan:
+                selected_refs = {r['revision_id'] for r in memories}
+                mapped_refs = {ref for item in plan['items'] for ref in item['knowledge_refs']}
+                if not set(knowledge['required_refs']) <= mapped_refs or not mapped_refs <= selected_refs:
+                    raise ValueError('verification_plan_knowledge_missing')
+
             case['execution_contract'] = {'contract': 'case_execution.v1', 'workflow_id': binding.get('workflow_id', ''),
                 'source_read_id': binding.get('source_read_id', ''), 'source_content_hash': binding.get('source_content_hash', ''),
                 'source_text': deepcopy(source['text']), 'source_text_hash': source['text_hash'],
                 'script_commit': doc['revision'], 'target': identity,
                 'inputs_hash': digest(case.get('inputs') or {}), 'environment_hash': doc['environment_baseline_digest'], 'knowledge': knowledge}
+            if plan:
+                case['execution_contract']['verification_plan'] = deepcopy(plan)
+            if doc.get('derived_from') and doc.get('client_request_id', '').startswith('wake-'):
+                from mino_nexus.models.agent_workflow import AgentWorkflow
+                from mino_nexus.models.run import AppRegressionRun
+                workflow = db.get(AgentWorkflow, (doc['owner_user_id'], binding.get('workflow_id', '')))
+                dependencies = [d for d in (workflow.state if workflow else {}).get('dependencies', [])
+                    if d['original_task_id'] == doc['derived_from'] and d['unit'] == unit and d['status'] != 'resolved'
+                    and d['inputs_hash'] == digest(case.get('inputs') or {})]
+                original = db.get(AppRegressionRun, doc['derived_from'])
+                if len(dependencies) != 1 or not original or original.owner_user_id != doc['owner_user_id']:
+                    raise ValueError('execution_resume_dependency_required')
+                dep = dependencies[0]
+                matches = [c for c in original.payload.get('cases', []) if c['case_id'] == unit and c['sn'] == case['sn']
+                           and c.get('execution_target_id') == dep['target_id']]
+                if len(matches) != 1:
+                    raise ValueError('execution_resume_original_target_required')
+                old = matches[0]
+                case['execution_contract']['resume_origin'] = {'task_id':doc['derived_from'], 'attempt_id':old.get('attempt_id', ''),
+                    'node_id':old.get('record_node_id', ''), 'job_id':dep['original_job_id'], 'account_ref':dep['account_ref']}
+
             from mino_nexus.core.protocol import validate_case_execution_contract
             case['execution_contract'] = validate_case_execution_contract(case['execution_contract'])
             case['expected_build'] = build
@@ -87,6 +126,8 @@ def freeze_contracts(doc, *, case_sources=None):
             if doc.get('coverage') == 'per_device':
                 logical_target['sn'] = case['sn']
             logical_target['inputs_hash'] = digest(case.get('inputs') or {})
+            if case.get('matrix_variant_id'):
+                logical_target['matrix_variant_id'] = case['matrix_variant_id']
             case['execution_target_id'] = digest(logical_target)
 
 

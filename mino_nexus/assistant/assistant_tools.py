@@ -925,7 +925,7 @@ def forward_tool_specs() -> list[dict[str, Any]]:
                     "params": {"type": "object", "default": {}},
                     "sn": {"type": "string", "description": "物理 SN，或 device.list 返回的应用级逻辑 SN；设备动作必须给"},
                     "node_id": {"type": "string", "description": "目标节点；不给时按 sn 解析"},
-                    "platform": {"type": "string", "enum": ["android", "ios", "web", "mac", "win", ""]},
+                    "platform": {"type": "string", "enum": ["android", "ios", "web", "mac", "win", "api", ""]},
                     "timeout_sec": {"type": "number", "minimum": 1, "maximum": 1800, "default": 60},
                     "executor_order": {"type": "array", "items": {"type": "string"},
                                        "description": "设备动作需要恰好一个 executor；不给由 Scout 按平台定"},

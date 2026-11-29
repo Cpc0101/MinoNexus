@@ -86,11 +86,12 @@ def dispatch_script_case(
         if holder_error:
             return _outcome("blocked", "文件在发布它的本机 Scout 上，当前节点没有这份库", t0,
                             reason_code=holder_error, failure_stage="admission", started="no")
-        runtime_error = _asset_runtime_capability_error(node, case.get("inputs") or {}) or _web_runtime_capability_error(node, effective_platform, capabilities)
+        from mino_nexus.core.api_contract import runtime_error as api_runtime_error
+        runtime_error = (api_runtime_error(node, sn) if effective_platform == "api" else "") or _asset_runtime_capability_error(node, case.get("inputs") or {}) or _web_runtime_capability_error(node, effective_platform, capabilities)
         if runtime_error:
             return _outcome(
                 "blocked",
-                "目标 Scout 不支持当前 Web 执行合同",
+                "目标 Scout 不支持当前测试执行合同",
                 t0,
                 reason_code=runtime_error,
                 failure_stage="admission",

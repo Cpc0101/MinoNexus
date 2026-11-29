@@ -137,6 +137,8 @@ from mino_nexus.models.baseline_case import BaselineCase
 from mino_nexus.models.quality_context import QualityContext
 from mino_nexus.models.quality_evaluation import QualityEvaluation
 
+from mino_nexus.models.defect_creation import DefectCreation
+
 from mino_nexus.core.database import register_model_loader as _register_model_loader  # noqa: E402
 
 

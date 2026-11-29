@@ -138,6 +138,8 @@ async def lifespan(app: FastAPI):
             try:
                 await asyncio.to_thread(expire_runs)
                 await asyncio.to_thread(repair_terminal_resources)
+                from mino_nexus.loop.workflow_wakes import tick
+                await asyncio.to_thread(tick)
             except Exception as exc:
                 SLog.w(TAG, f"execution policy tick: {type(exc).__name__}")
             await asyncio.sleep(2)

@@ -24,7 +24,7 @@ _ALIASES = {
 }
 HANDLED = frozenset({
     "asset.list", "asset.begin", "asset.upload", "asset.complete", "asset.download",
-    "web_auth_get", "web_auth_save", "web_auth_invalidate",
+    "web_auth_get", "web_auth_save", "web_auth_invalidate", "defect.coordinate",
     "case.account", "case.note", "case.step", "case.fail",
     "account", "note", "step", "fail", STEP_CAP, SESSION_CAP, LEASE_CAP, "record.sync",
 })
@@ -77,6 +77,13 @@ def handle(node_id: str, req: P.Execute) -> P.Result:
     from mino_nexus.core.callback_scope import require_callback_current
     try:
         require_callback_current()
+        if cap == "defect.coordinate":
+            from mino_nexus.resources.defect_creation import coordinate
+            # Coordination survives the business admission being retired at task end.
+            params.pop('run_id', None)
+            data = coordinate(node_id, params)
+            return P.Result(run_id=req.run_id, step_idx=req.step_idx, status=P.EventStatus.PASS,
+                summary='defect creation coordinated', executor_used='nexus', data=data)
         if cap == "record.sync":
             from mino_nexus.loop.scout_record_tasks import receive
             row = receive(node_id, params)

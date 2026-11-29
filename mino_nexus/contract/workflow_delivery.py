@@ -6,27 +6,28 @@ import json
 
 def seal_report(state, now, *, final=False):
     from mino_nexus.contract.agent_workflow import summary
+    from mino_nexus.contract.workflow_results import conclusion, closeout_text
     view = summary(state)
+    if final and (not view['coverage']['testing_closed'] or view['unresolved_writes']):
+        raise ValueError('workflow_final_requires_all_targets_judged')
+    result = conclusion(view)
+    state['closeout'] = closeout_text(result, view['findings'])
+    view['closeout'] = state['closeout']
     snapshot = {key: deepcopy(view[key]) for key in (
         "scope", "source", "source_read_id", "expected_units", "coverage", "units",
-        "attempts", "help_requests", "contexts", "unresolved_writes", "task_contexts", "draft_actions", "decisions", "findings", "closeout", "target_matrix", "execution_receipts")}
+        "attempts", "help_requests", "contexts", "unresolved_writes", "task_contexts", "draft_actions", "decisions", "findings", "closeout", "target_matrix", "execution_receipts", "review_note", "dependencies")}
+    snapshot['structured_conclusion'] = {k: deepcopy(v) for k, v in result.items() if k not in {'items', 'obligations', 'remaining'}}
+    snapshot['structured_conclusion']['obligation_counts'] = deepcopy(result['obligations']['counts'])
+    snapshot['verification_plans'] = deepcopy(state.get('verification_plans', {}))
     digest = sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     reports = state.setdefault("reports", [])
     if not any(r["content_hash"] == digest and r["final"] == final for r in reports):
         reports.append({"report_id": digest[:24] + ("-final" if final else "-stage"),
-                        "template_version": 2, "created_at": now, "content_hash": digest,
+                        "template_version": 3, "created_at": now, "content_hash": digest,
                         "final": final, "snapshot": snapshot})
-    if not final:
-        # Only the newest stage snapshot is kept; sealed final deliveries remain immutable.
-        state["reports"] = [r for r in reports if r["final"] or r is reports[-1]]
     if final:
-        closed = view["coverage"].get("testing_closed") and not view["unresolved_writes"]
-        if view["coverage"]["all_verified"] and not view["unresolved_writes"]:
-            state["delivery_status"] = "delivered"
-        elif closed:
-            state["delivery_status"] = "delivered_with_findings"
-        else:
-            state["delivery_status"] = "delivered_with_gaps"
+        state['delivery_status'] = 'delivered' if view['coverage']['all_verified'] else 'delivered_with_findings'
+
 
 
 def update_delivery(state, operation, args, now):
@@ -92,13 +93,8 @@ def update_delivery(state, operation, args, now):
             raise ValueError("Invalid final")
         if final and any(not a["outcome"] for a in state["attempts"]):
             raise ValueError("Reconcile active investigations before final delivery")
-        if final:
-            closeout = text(args.get("closeout", ""), "closeout", 8000)
-            for heading in ("通过", "可接受差异", "缺陷草稿", "仍未测"):
-                if heading not in closeout:
-                    raise ValueError("Final report must list 通过, 可接受差异, 缺陷草稿, and 仍未测")
-            import re
-            if re.search(r"(?i)\b(pass|fail)\b\s*[:：|]?\s*\d+", closeout) or "需要我接着" in closeout:
-                raise ValueError("Final report cannot be a PASS/FAIL count or a next-step menu")
-            state["closeout"] = closeout
+        if 'closeout' in args:
+            state['review_note'] = text(args['closeout'], 'closeout', 8000, required=False)
         seal_report(state, now, final=final)
+        if not final:
+            state['delivery_status'] = 'in_progress'

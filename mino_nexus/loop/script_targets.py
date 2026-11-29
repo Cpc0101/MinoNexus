@@ -11,7 +11,7 @@ _WALL_BUDGET_SEC = 600
 # what a scripted UI run needs to open pages, read state through JS, copy evidence
 # and upload fixture files through the page's own file input.
 DEFAULT_WEB_CAPABILITIES = ("navigation", "javascript_execution", "clipboard",
-                            "network_observation", "browser_errors", "file_upload")
+                            "network_observation", "network_conditions", "browser_errors", "file_upload")
 
 
 def normalize_script_targets(raw: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:

@@ -286,6 +286,7 @@ def find_control_in_text(project_id: str, text: str) -> dict[str, Any] | None:
 def locator_cell(scheme: str, platform: str) -> str:
     from mino_nexus.core.platform_contract import target_platform
     plat = target_platform(platform)
+    if plat == "api": raise ValueError("api_ui_forbidden")
     if scheme == "visual": return "vlm_text"
     if scheme not in {"dom","dom_preferred"}: raise ValueError("locator_scheme_invalid")
     return {"android": "uiautomator", "ios": "xcuitest", "web": "playwright", "mac": "ax", "win": "uia"}[plat]

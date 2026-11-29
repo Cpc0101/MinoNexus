@@ -37,7 +37,7 @@ def configuration(config, *, operation="read"):
         result.pop("session_id", None)
     if not isinstance(result.get("app_id", ""), str) or len(result.get("app_id", "")) > 200:
         raise ValueError("source_api_configuration_invalid")
-    if not isinstance(result.get("default_platform", ""), str) or result.get("default_platform", "") not in {"", "web", "android", "ios", "mac", "win", "linux"}:
+    if not isinstance(result.get("default_platform", ""), str) or result.get("default_platform", "") not in {"", "web", "android", "ios", "mac", "win", "linux", "api"}:
         raise ValueError("source_platform_invalid")
     return result
 

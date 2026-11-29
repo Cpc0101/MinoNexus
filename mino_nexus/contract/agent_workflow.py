@@ -274,10 +274,20 @@ def coverage(state: dict) -> dict:
     observed = state.get("observed_dispositions") or {}
     states = {unit: _unit_state(attempts, unit) for unit in expected}
     kinds = {unit: _effective(attempts, unit, observed, state.get("execution_receipts")) for unit in expected}
-    receipts = state.get("execution_receipts") or {}
-    verified = {unit: kinds[unit] == "verified" and bool(receipts.get(unit)) and all(
+    from mino_nexus.contract.workflow_results import obligation_progress, receipt_index
+    receipts = receipt_index(state)
+    obligations = obligation_progress(state)
+    pending_dependencies = [d for d in state.get('dependencies', []) if d['status'] != 'resolved']
+    pending_units = {d['unit'] for d in pending_dependencies}
+    pending_by_unit, dependencies_by_unit = {}, {}
+    for atom in obligations['pending']:
+        pending_by_unit.setdefault(atom['unit'], []).append(atom)
+    for dependency in pending_dependencies:
+        dependencies_by_unit.setdefault(dependency['unit'], []).append(dependency)
+    atom_pending = set(pending_by_unit) if state.get('obligation_index') else set()
+    verified = {unit: unit not in pending_units | atom_pending and kinds[unit] == "verified" and bool(receipts.get(unit)) and all(
         row.get("status") == "passed" and row.get("disposition") == "verified" for row in receipts[unit]) for unit in expected}
-    closed = {unit: bool(receipts.get(unit)) and all(row.get("judged") for row in receipts[unit])
+    closed = {unit: unit not in pending_units | atom_pending and bool(receipts.get(unit)) and all(row.get("judged") for row in receipts[unit])
               and not any(r.get("resource_isolated") or r.get("execution_started") == "unknown"
                           or r.get("business_baseline_pending") for r in receipts[unit]) and (verified[unit] or kinds[unit] in _CLOSED) for unit in expected}
     for unit in expected:
@@ -307,11 +317,15 @@ def coverage(state: dict) -> dict:
         unknown = [a["task_id"] for a in attempts if a["unit"] == unit and a.get("write_outcome") == "unknown" and a["attempt_id"] not in state.get("resolutions", {})]
         unknown += [r['task_id'] for r in receipts.get(unit, []) if r.get('resource_isolated') or r.get('execution_started') == 'unknown' or r.get('business_baseline_pending')]
         unknown = sorted(set(unknown))
+        dependencies = dependencies_by_unit.get(unit, [])
+        if dependencies:
+            stage, action = "preparation", "resume_dependency" if all(d["status"] in {"ready", "resuming", "cleanup"} for d in dependencies) else "wait_dependency"
         if unknown:
             stage, action = "preparation", "reconcile_original_attempt"
         next_actions.append({"unit": unit, "stage": stage, "action": action, "reason": kinds[unit] or "pending",
-                             "dependencies": unknown, "targets": receipts.get(unit, [])})
-    next_units = [row["unit"] for row in next_actions[:10]]
+                             "dependencies": unknown, "dependency_records": deepcopy(dependencies), "pending_obligations": pending_by_unit.get(unit, []), "targets": receipts.get(unit, [])})
+    next_actions.sort(key=lambda row: row["action"] == "wait_dependency")
+    next_units = [row["unit"] for row in next_actions if row["action"] != "wait_dependency"][:10]
     implemented = sum(states[unit]["implemented"] for unit in expected)
     formal_verified = sum(verified[unit] for unit in expected)
     disposition_counts = {name: len(units) for name, units in groups.items()}
@@ -319,6 +333,8 @@ def coverage(state: dict) -> dict:
     testing_closed = bool(expected) and all(closed.values()) and not any(not a.get("outcome") for a in attempts) and not any(
         a.get("write_outcome") == "unknown" and a["attempt_id"] not in state.get("resolutions", {}) for a in attempts)
     return {
+        "obligations": obligations,
+        "pending_dependencies": deepcopy(pending_dependencies),
         "expected": len(expected),
         "declared": sum(unit in declared for unit in expected),
         "implemented": implemented,
@@ -358,6 +374,7 @@ def coverage(state: dict) -> dict:
 
 
 def summary(state: dict, now: str | None = None) -> dict:
+    from mino_nexus.contract.workflow_results import receipt_index
     attempts = state["attempts"]
     stages = {stage: {status: 0 for status in ("pending", "in_progress", *OUTCOMES)} for stage in STAGES}
     rows, independent = [], []
@@ -393,7 +410,8 @@ def summary(state: dict, now: str | None = None) -> dict:
     draft = state.get("draft_actions", [])
     if draft and draft[-1].get("help_request"):
         requests.append({"unit": "source-drafting", "attempt_id": draft[-1]["attempt_id"], **deepcopy(draft[-1]["help_request"])})
-    return {"workflow_id": state["workflow_id"], "scope": state["scope"],
+    progress = coverage(state)
+    result = {"workflow_id": state["workflow_id"], "scope": state["scope"],
             "draft_actions": deepcopy(draft),
             "decisions": [{"attempt_id": key, **deepcopy(value),
                            "question": next((a.get("help_request", {}).get("question", "")
@@ -402,17 +420,23 @@ def summary(state: dict, now: str | None = None) -> dict:
             "help_requests": [{**r, "answer": state.get("answers", {}).get(r["attempt_id"])} for r in requests],
             "task_contexts": deepcopy(state.get("task_contexts", {})),
             "contexts": deepcopy(state.get("contexts", [])), "reports": deepcopy(state.get("reports", [])),
-            "target_matrix": deepcopy(state.get("target_matrix", [])), "execution_receipts": deepcopy(state.get("execution_receipts", {})),
+            "target_matrix": deepcopy(state.get("target_matrix", [])), "execution_receipts": receipt_index(state),
             "findings": deepcopy(state.get("findings", [])),
             "closeout": state.get("closeout", ""),
+            "review_note": state.get("review_note", ""),
+            "dependencies": deepcopy(state.get("dependencies", [])),
             "delivery_status": state.get("delivery_status", "in_progress"),
             "source_status": "locked" if state.get("source_read_id") else "drafting",
             **({"time_budget": time_budget(state, now)} if now else {}),
             "source_read_id": state.get("source_read_id", ""), "project_id": state.get("project_id", ""),
-            "expected_units": expected, "coverage": coverage(state), "stages": stages, "units": rows,
+            "expected_units": expected, "coverage": progress, "stages": stages, "units": rows,
             "attempts_used": len(attempts), "total_remaining": max(0, state["total_budget"] - len(attempts)),
-            "unresolved_writes": unknown, "independent_units": [r["unit"] for r in coverage(state)["next_actions"] if not r["dependencies"]],
+            "unresolved_writes": unknown, "independent_units": [r["unit"] for r in progress["next_actions"] if not r["dependencies"] and not r["dependency_records"]],
             "attempts": deepcopy(attempts), "resolutions": deepcopy(state["resolutions"]), "verification_note": VERIFICATION_NOTE}
+    if state.get('reports'):
+        from mino_nexus.contract.workflow_results import conclusion, closeout_text
+        result['closeout'] = closeout_text(conclusion(result), result['findings'])
+    return result
 
 
 def transition(old: dict | None, operation: str, workflow_id: str, args: dict, now: str) -> tuple[dict, dict]:
@@ -502,26 +526,44 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             if state.get("project_id") and state["project_id"] != project_id:
                 raise ValueError("Existing workflow project differs")
             state["project_id"] = project_id
+        if args.get('case_sources'):
+            from mino_nexus.contract.workflow_results import source_index
+            index = source_index(args['case_sources'])
+            if set(index) != set(expected_units):
+                raise ValueError('workflow_obligation_source_incomplete')
+            if state.get('obligation_index') and state['obligation_index'] != index:
+                raise ValueError('workflow_obligation_source_locked')
+            state['obligation_index'] = index
         state.pop('case_sources', None)
+        if 'target_matrix' not in args:
+            raise ValueError('workflow_target_matrix_required')
         if "target_matrix" in args:
             matrix = args["target_matrix"]
             if not isinstance(matrix, list) or len(matrix) > 128:
                 raise ValueError("workflow_target_matrix_invalid")
             seen = set()
             for target in matrix:
-                if not isinstance(target, dict) or set(target) != {'case_ids', 'app_id', 'platform', 'environment', 'surface', 'build'}:
+                if not isinstance(target, dict) or not {'case_ids', 'app_id', 'platform', 'environment', 'surface', 'build'} <= set(target) or set(target) - {'case_ids', 'app_id', 'platform', 'environment', 'surface', 'build', 'inputs_hash'}:
                     raise ValueError('workflow_target_matrix_invalid')
                 ids = unit_list(target['case_ids'], 'target_matrix.case_ids')
                 if not set(ids) <= set(expected_units) or any(not isinstance(target[k], str) or len(target[k]) > 200
                         for k in ('app_id', 'platform', 'environment', 'surface', 'build')):
                     raise ValueError('workflow_target_matrix_invalid')
-                if not target['app_id'].strip() or not target['environment'].strip() or target['platform'] not in {'android', 'ios', 'web', 'mac', 'win'}:
+                if not target['app_id'].strip() or not target['environment'].strip() or target['platform'] not in {'android', 'ios', 'web', 'mac', 'win', 'api'}:
                     raise ValueError('workflow_target_matrix_invalid')
-                key = tuple(target[k] for k in ('app_id', 'platform', 'environment', 'surface', 'build'))
+                if 'inputs_hash' in target:
+                    import re
+                    if not isinstance(target['inputs_hash'], str) or not re.fullmatch(r'[0-9a-f]{64}', target['inputs_hash']):
+                        raise ValueError('workflow_target_inputs_hash_invalid')
+                key = tuple(target.get(k, '') for k in ('app_id', 'platform', 'environment', 'surface', 'build', 'inputs_hash'))
                 for unit in ids:
                     if (unit, key) in seen:
                         raise ValueError('workflow_target_matrix_duplicate')
+                    if any(u == unit and prior[:5] == key[:5] and (not prior[5] or not key[5]) for u, prior in seen):
+                        raise ValueError('workflow_target_matrix_ambiguous')
                     seen.add((unit, key))
+            if expected_units and not matrix:
+                raise ValueError('workflow_target_matrix_incomplete')
             if matrix and {unit for unit, _ in seen} != set(expected_units):
                 raise ValueError('workflow_target_matrix_incomplete')
             if state.get("target_matrix") and state["target_matrix"] != matrix:
@@ -534,6 +576,22 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         raise ValueError("Unknown workflow")
     if operation == "get":
         return state, summary(state, now)
+    if operation == 'plan':
+        from mino_nexus.core.protocol import validate_verification_plan, execution_digest
+        unit = args.get('unit')
+        source = args.get('_canonical_source')
+        if unit not in state.get('expected_units', []) or not source:
+            raise ValueError('verification_plan_scope_invalid')
+        plan = validate_verification_plan(args.get('verification_plan'), source['text'])
+        previous = state.setdefault('verification_plans', {}).get(unit)
+        if any(e['unit'] == unit for ctx in state.get('task_contexts', {}).values() for e in ctx['executions']) and previous != plan:
+            raise ValueError('verification_plan_locked_after_admission')
+        state['verification_plans'][unit] = plan
+        return state, {'unit': unit, 'verification_plan': plan, 'plan_hash': execution_digest(plan)}
+    if operation == 'dependency':
+        from mino_nexus.contract.workflow_dependencies import update
+        result = update(state, args, now)
+        return state, {'dependency': result, 'coverage': coverage(state)}
     if operation in {"draft", "answer", "context", "report"}:
         from mino_nexus.contract.workflow_delivery import update_delivery
         update_delivery(state, operation, args, now)
@@ -648,7 +706,7 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         if isinstance(args.get("finding"), dict):
             _store_finding(state, args["finding"], now)
         from mino_nexus.contract.workflow_delivery import seal_report
-        seal_report(state, now, final=not coverage(state)["verification_missing"] and not any(not a["outcome"] for a in state["attempts"]))
+        seal_report(state, now, final=coverage(state)["testing_closed"])
         return state, {**deepcopy(attempt), "coverage": coverage(state), "time_budget": time_budget(state, now),
                        "requires_visible_receipt": True, "report_id": state["reports"][-1]["report_id"],
                        "delivery_status": state.get("delivery_status", "in_progress"),

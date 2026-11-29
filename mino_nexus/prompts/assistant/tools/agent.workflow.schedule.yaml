@@ -1,0 +1,91 @@
+id: agent.workflow.schedule
+title: 安排原任务恢复
+description: 持久安排已声明固定脚本，绑定依赖、原任务、原 job、输入和提交。到期仅通过原 runner 准入；未知派发只核对同一 admission，不盲目重投，不唤醒外部聊天。
+route: POST /assistant/workflows/{workflow_id}/schedule
+risk: write
+async: false
+version: 1
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    wake:
+      type: object
+      additionalProperties: false
+      properties:
+        wake_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        dependency_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        due_at:
+          type: string
+          maxLength: 80
+        run:
+          type: object
+          additionalProperties: false
+          properties:
+            app_id:
+              type: string
+            sn:
+              type: string
+            sns:
+              type: array
+              items:
+                type: string
+            coverage:
+              type: string
+              enum:
+              - once
+              - per_device
+            revision:
+              type: string
+            script_targets:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  requirement_id:
+                    type: string
+                  case_ids:
+                    type: array
+                    items:
+                      type: string
+                required:
+                - requirement_id
+                - case_ids
+            case_inputs:
+              type: object
+            quality_binding:
+              type: object
+            env_profile:
+              type: string
+            expected_build:
+              type: string
+          required:
+          - app_id
+          - revision
+          - script_targets
+          - env_profile
+      required:
+      - wake_id
+      - dependency_id
+      - due_at
+      - run
+  required:
+  - workflow_id
+  - wake

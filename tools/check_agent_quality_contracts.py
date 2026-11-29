@@ -31,7 +31,7 @@ def rejects(action, message):
 
 
 def workflow():
-    return transition(None, "init", "quality", {
+    return transition(None, "init", "quality", {'target_matrix': [{'case_ids': ["A", "B"], 'app_id':'fixture-app', 'platform':'android', 'environment':'test', 'surface':'', 'build':''}],
         "scope": "fixture only", "source_read_id": "fixture-read",
         "source": {"kind": "fixture", "reference": "offline"}, "expected_units": ["A", "B"],
         "stage_time_budget_sec": 10, "total_time_budget_sec": 30}, at(0))[0]
@@ -158,10 +158,10 @@ def check_workflow():
     assert total["allowed"] and total["budget_warning"] == "reference_time_exceeded"
     assert total["time_budget"]["policy"] == "advisory"
     assert total["time_budget"]["used_sec"] == 31
-    rejects(lambda: transition(state, "init", "quality", {"scope": "fixture only", "source_read_id": "fixture-read",
+    rejects(lambda: transition(state, "init", "quality", {'target_matrix': [{'case_ids': ["A", "B"], 'app_id':'fixture-app', 'platform':'android', 'environment':'test', 'surface':'', 'build':''}], "scope": "fixture only", "source_read_id": "fixture-read",
         "source": {"kind": "fixture", "reference": "offline"}, "expected_units": ["A", "B"],
         "stage_time_budget_sec": 100}, at(1023)), "time budget differs")
-    rejects(lambda: transition(None, "init", "quality", {"stage_time_budget_sec": True, "scope": "fixture only",
+    rejects(lambda: transition(None, "init", "quality", {'target_matrix': [{'case_ids': ["A"], 'app_id':'fixture-app', 'platform':'android', 'environment':'test', 'surface':'', 'build':''}], "stage_time_budget_sec": True, "scope": "fixture only",
         "expected_units": ["A"], "source_read_id": "fixture", "source": {"kind": "fixture", "reference": "offline"}}, at(0)), "Invalid time budgets")
     rejects(lambda: transition(state, "get", "quality", {}, "2026-11-24T00:00:00"), "timestamp")
     from mino_nexus.contract.step_pointer import compute_case_wall_budget_sec
@@ -185,11 +185,12 @@ def check_workflow():
     view = coverage(observed)
     assert view["script_repair"] == ["A"] and view["formal_verified"] == 1 and "A" in view["next_units"] and "B" not in view["next_units"]
     report = workflow()
-    rejects(lambda: transition(report, "report", "quality", {"final": True, "closeout": "通过：无"}, at(1)), "仍未测")
+    rejects(lambda: transition(report, "report", "quality", {"final": True, "closeout": "通过：无"}, at(1)), "all_targets_judged")
     closeout = "通过：无\n可接受差异：SM-05 · Best Sellers · Bestsellers · 连写 · 已改用例\n缺陷草稿：无\n仍未测：无"
-    _, sealed = transition(report, "report", "quality", {"final": True, "closeout": closeout}, at(1))
-    assert "Bestsellers" in sealed["closeout"]
-    rejects(lambda: transition(workflow(), "report", "quality", {"final": True, "closeout": closeout + "\nFAIL 12"}, at(1)), "PASS/FAIL")
+    _, sealed = transition(report, "report", "quality", {"final": False, "closeout": closeout}, at(1))
+    assert "Bestsellers" in sealed["review_note"] and "Bestsellers" not in sealed["closeout"]
+    assert sealed["reports"][-1]["snapshot"]["structured_conclusion"]["testing_closed"] is False
+    rejects(lambda: transition(workflow(), "report", "quality", {"final": True, "closeout": closeout + "\nFAIL 12"}, at(1)), "all_targets_judged")
     wording = task()
     wording["cases"][0].update(status="blocked", reason_code="accepted_difference")
     wording["cases"][0]["accepted_differences"] = [{"expected": "Best Sellers", "actual": "Bestsellers"}]

@@ -16,10 +16,14 @@ def project(db, row):
         if ref['kind'] == 'workflow':
             workflow = db.get(AgentWorkflow, (row.owner_user_id, ref['id']))
             if workflow:
-                facts = summary(workflow.state)
+                from mino_nexus.contract.workflow_paging import compact
+                full = summary(workflow.state)
+                facts = compact(full, preview_limit=3, maximum=15000)
                 workflows.append({'workflow_id': ref['id'], **{k: facts[k] for k in
-                    ('scope', 'source_status', 'coverage', 'units', 'help_requests', 'delivery_status', 'draft_actions', 'findings', 'closeout')},
-                    'active_attempts': [a for a in facts['attempts'] if not a['outcome']]})
+                    ('scope', 'source_status', 'coverage', 'units', 'help_requests', 'delivery_status', 'draft_actions', 'findings', 'closeout', 'dependencies')},
+                    'pages': facts['pages'], 'response_complete': facts['response_complete'],
+                    'pending_questions': sum(not q.get('answer') for q in full['help_requests']),
+                    'active_attempts': [a for a in full['attempts'] if not a['outcome']][-10:]})
         elif ref['kind'] == 'execution' and execution is None:
             run = db.get(AppRegressionRun, ref['id'])
             if run and run.owner_user_id == row.owner_user_id:
@@ -46,8 +50,8 @@ def project(db, row):
     next_action = state.get('next_action', '')
     if state['status'] in {'completed', 'failed', 'cancelled'}:
         next_action = '任务已结束；沟通记录仅作历史保留，未读取不代表仍需回答。'
-    elif questions or workflow_questions:
-        next_action = f"请回答下方 {len(questions) + len(workflow_questions)} 个问题；答案提交后等待 Agent 读取并核验"
+    elif questions or any(flow['pending_questions'] for flow in workflows):
+        next_action = f"请回答下方 {len(questions) + sum(flow['pending_questions'] for flow in workflows)} 个问题；答案提交后等待 Agent 读取并核验"
     elif any(internal_question(q.get('missing')) and q['status'] != 'acknowledged' for q in state.get('questions', [])):
         next_action = '内部工具参数由 Agent 查询配置并修正，无需用户补充。'
     elif any(q['status'] == 'answered' for q in actionable):

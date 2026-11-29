@@ -21,6 +21,13 @@ from mino_nexus.resources import scout_record_store
 MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 _CHUNK_BYTES = 512 * 1024
 _ERRORS = {
+    "report_source_execution_identity_missing": (409, "旧执行记录缺少实例身份，保留旧报告，不推断或补造通过"),
+    "report_source_integrity_failed": (502, "Scout 封存报告源完整性校验失败"),
+    "report_integrity_failed": (502, "Scout 封存报告完整性校验失败"),
+    "allure_renderer_missing": (409, "Scout 尚未安装 Allure 渲染器"),
+    "allure_render_failed": (502, "Scout Allure 渲染失败"),
+    "allure_render_timeout": (504, "Scout Allure 渲染超时"),
+    "report_not_found": (404, "Scout 本地报告不存在"),
     "record_not_found": (404, "执行记录不存在"),
     "artifact_not_found": (404, "执行证据不存在"),
     "artifact_expired": (410, "执行证据已过期"),

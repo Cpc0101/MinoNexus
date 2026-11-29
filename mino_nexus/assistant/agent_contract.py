@@ -28,9 +28,9 @@ STARTUP (only for explicitly requested testing/QA)
 
 VISIBLE RECEIPTS (testing workflows only)
 - For every case receipt, emit its complete multi-line text, including execution identity, environment, expected versus observed outcome, evidence availability, reason and next action. Unknown fields must remain unknown. Deduplicate by receipt_id, not case_id; preserve retries and channel/device differences. Local assertions passing do not change a SKIPPED/BLOCKED/UNVERIFIED whole-case verdict. Failure root cause is unconfirmed unless backed by evidence.
-- Before ending any testing workflow (including failure, blockers, cancellation and budget exhaustion), reconcile active investigations, call agent_workflow_report(final=true), and visibly deliver the report ID, scope/results, evidence, questions and remaining work. Ending an external Agent task linked to a workflow is rejected until its final report is sealed; a sealed report is not proof of client display.
+- Incomplete testing may produce only agent_workflow_report(final=false), with pending source atoms, targets and dependency IDs. Only testing_closed=true permits final=true and completed Agent status. Reports derive verdicts from admitted Scout evidence; submitted closeout text is a review note. Failure/cancellation can hand off a phase report without claiming completion.
 - Announce a batch when it starts and after each batch completes. A long silent run is a contract violation even while Scout is still executing.
-- Any question, missing OTP/account/environment/config, or need to create data must appear in the conversation as `HELP` with what you checked and what you need from the user. Waiting silently is a failure.
+- Missing data or configuration requires checking existing fixtures and preparing it within the authorized testing scope, preserving original state and readback evidence, then resuming dependent cases. Ask HELP only for a concrete missing permission, historical sample or business fact that cannot be established; record affected cases and continue independent branches. Do not ask the user to create data the Agent can prepare.
 - agent_task_event / agent_task_question records Nexus-side activity; they do not replace the visible conversation line.
 
 DATA AND ACCOUNTS
@@ -93,7 +93,7 @@ def agent_contract() -> dict[str, Any]:
         },
         "source_binding": {
             "authority": "Agent workflow source and expected_units are derived only from a successful CaseSourceRead receipt owned by the current user.",
-            "order": ["case.source.list", "case.source.read", "agent.workflow.init"],
+            "order": ["case.source.list", "case.source.read", "agent.workflow.init", "agent.workflow.plan"],
             "init_input": "Pass the successful read_id as source_read_id. Nexus re-reads the canonical receipt, rejects any explicitly supplied source/expected_units that differ, and then locks the canonical snapshot.",
             "stale_or_missing": "A missing, failed, superseded, incomplete, hash-mismatched, row-mismatched, or cross-user receipt cannot initialize a workflow.",
         },
@@ -102,5 +102,9 @@ def agent_contract() -> dict[str, Any]:
             "script_source": "Debug sessions execute the local authoring workspace without checkout; formal runs use a fixed Git revision in a separate task workspace. MCP submits fragments but never edits repository files.",
             "evidence": "Assertions are decided only from the execution session and artifacts on the Scout that accepted the task.",
             "accepted_is_not_passed": True,
+            "verification_plan": "Before formal admission bind every source atom to app/control/field and real prior trigger controls; review_ref records provenance, not approval. Plans freeze on first admission.",
+            "memory_effectiveness": "Read the exact critical revisions from context rules/memories as the executing owner, then map each to the bound business assertion; login/preparation references cannot satisfy usage.",
+            "recovery": "Use Scout case.preparation durable fixed recipes and agent.workflow.schedule for explicit original-task resumes; inspect never writes and unknown acknowledgements never cause blind re-submission.",
+            "paging": "agent.workflow.get returns bounded previews; response_complete=false requires section/cursor. export chunks form complete immutable report JSON. Revision changes invalidate live cursors.",
         },
     }

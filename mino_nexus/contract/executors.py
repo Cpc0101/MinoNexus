@@ -32,6 +32,8 @@ def cap_uses_wda(capability_id: str) -> bool:
 def executors_for_platform(platform: str) -> tuple[str, ...]:
     """这台设备类型允许的通道。家族互斥：Web 没有 adb，安卓/iOS 没有 playwright。"""
     plat = str(platform or "").strip().lower()
+    if plat == "api":
+        return ("api",)
     if plat in ("web", "browser", "playwright"):
         return ("playwright",)
     if plat in ("ios",):

@@ -130,7 +130,7 @@ def _run_case_list(
             continue
         if run_store.cancel_requested(run_id):
             run_store.patch_case(run_id, str(case.get("case_id") or ""), target_sn=str(case.get("sn") or ""),
-                                 status="cancelled", reason_code="task_cancelled", execution_started="no")
+                                 status="cancelled", reason_code="task_cancelled", execution_started="no", execution_unit_id=str(case.get("execution_unit_id") or ""))
             continue
         if protected(run_id, sn=str(case.get("sn") or doc.get("sn") or "")):
             for untouched in cases[case_seq:]:
@@ -139,7 +139,7 @@ def _run_case_list(
                 run_store.patch_case(run_id, str(untouched.get("case_id") or ""),
                     target_sn=str(untouched.get("sn") or ""), status="blocked",
                     summary="前序动作停止未确认，本条未执行；设备与账号资源仍隔离",
-                    reason_code="resource_isolated", execution_started="no", resource_isolated=True)
+                    reason_code="resource_isolated", execution_started="no", resource_isolated=True, execution_unit_id=str(untouched.get("execution_unit_id") or ""))
             break
         cid = str(case.get("case_id") or "")
         sn = str(case.get("sn") or doc.get("sn") or "")
@@ -149,7 +149,7 @@ def _run_case_list(
         from mino_nexus.platform.llm import dispatch_log
         dispatch_log.bind(task_id=run_id, case_id=cid, case_step_index=0,
                           session_id=str(case.get("report_run_id") or run_store.report_run_id(run_id, cid, sn=sn, coverage=str(case.get("coverage") or ""))))
-        run_store.patch_case(run_id, cid, target_sn=sn, status="running")
+        run_store.patch_case(run_id, cid, target_sn=sn, status="running", execution_unit_id=str(case.get("execution_unit_id") or ""))
         emit_testing_task({
             "event": "case_running",
             "run_id": run_id,
@@ -189,7 +189,7 @@ def _run_case_list(
                 run_id=run_id, case=case, reason=reason, app_id=app_id, sn=sn,
                 provider_id=str(doc.get("provider_id") or ""), reason_code=reason.split(":", 1)[0],
             )
-            run_store.patch_case(run_id, cid, target_sn=sn, status="blocked", execution_started="no", failure_stage="admission", summary=reason, error=reason, **_case_trace_fields(run_id, case))
+            run_store.patch_case(run_id, cid, target_sn=sn, status="blocked", execution_started="no", failure_stage="admission", summary=reason, error=reason, **_case_trace_fields(run_id, case), execution_unit_id=str(case.get("execution_unit_id") or ""))
             emit_testing_task({"event": "case_finished", "run_id": run_id, "task_id": run_id, "case_id": cid, "status": "blocked", "app_id": app_id})
             continue
         rk = case.get("resource_key") if isinstance(case.get("resource_key"), dict) else None
@@ -209,7 +209,7 @@ def _run_case_list(
                 sn=sn,
                 provider_id=str(doc.get("provider_id") or ""),
             )
-            run_store.patch_case(run_id, cid, target_sn=sn, status="blocked", execution_started="no", failure_stage="admission", summary=reason, error=reason, **_case_trace_fields(run_id, case))
+            run_store.patch_case(run_id, cid, target_sn=sn, status="blocked", execution_started="no", failure_stage="admission", summary=reason, error=reason, **_case_trace_fields(run_id, case), execution_unit_id=str(case.get("execution_unit_id") or ""))
             emit_testing_task({
                 "event": "case_finished",
                 "run_id": run_id,
@@ -239,7 +239,7 @@ def _run_case_list(
                 sn=sn,
                 provider_id=str(doc.get("provider_id") or ""),
             )
-            run_store.patch_case(run_id, cid, target_sn=sn, status="blocked", execution_started="no", failure_stage="admission", summary=reason, error=reason, **_case_trace_fields(run_id, case))
+            run_store.patch_case(run_id, cid, target_sn=sn, status="blocked", execution_started="no", failure_stage="admission", summary=reason, error=reason, **_case_trace_fields(run_id, case), execution_unit_id=str(case.get("execution_unit_id") or ""))
             emit_testing_task({
                 "event": "case_finished",
                 "run_id": run_id,
@@ -297,7 +297,7 @@ def _run_case_list(
                     reason_detail=detail or None,
                 )
                 run_store.patch_case(run_id, cid, target_sn=sn, status="blocked", execution_started="no", failure_stage="admission", summary=reason, error=reason,
-                    reason_code=code, reason_detail=detail or None, **_case_trace_fields(run_id, case))
+                    reason_code=code, reason_detail=detail or None, **_case_trace_fields(run_id, case), execution_unit_id=str(case.get("execution_unit_id") or ""))
                 emit_testing_task({
                     "event": "case_finished",
                     "run_id": run_id,
@@ -338,7 +338,7 @@ def _run_case_list(
                 preflight_gaps=gaps,
                 account_lease=lease_snap,
             )
-            run_store.patch_case(run_id, cid, target_sn=sn, resource_card=resource_card)
+            run_store.patch_case(run_id, cid, target_sn=sn, resource_card=resource_card, execution_unit_id=str(case.get("execution_unit_id") or ""))
             emit_testing_task({
                 "event": "case_resource",
                 "run_id": run_id,
@@ -378,6 +378,7 @@ def _run_case_list(
                 case_step=int(result.get("case_step") or 0),
                 **{key: result[key] for key in ("run_purpose", "test_report", "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "execution_evidence", "case_body_started", "tested_build", "accepted_differences", "started_at", "finished_at", "sealed", "last_event_seq") if key in result},
                 **_case_trace_fields(run_id, case),
+                execution_unit_id=str(case.get("execution_unit_id") or ""),
             )
             emit_testing_task({
                 "event": "case_finished",
@@ -406,6 +407,7 @@ def _run_case_list(
             run_store.patch_case(
                 run_id, cid, target_sn=sn, status="fail", summary=reason, error=reason,
                 **_case_trace_fields(run_id, case),
+                execution_unit_id=str(case.get("execution_unit_id") or ""),
             )
             emit_testing_task({
                 "event": "case_finished",

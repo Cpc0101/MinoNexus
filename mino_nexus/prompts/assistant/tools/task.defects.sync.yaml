@@ -1,0 +1,17 @@
+id: task.defects.sync
+title: 缺陷回写同步
+description: 读取原Scout的Jira/Meego回执。同步只处理真实失败断言，未知写结果只读核验，不盲目重建；凭据、失败正文和附件不进Nexus。
+route: POST /case-runner/tasks/{task_id}/defects/sync
+risk: write
+async: false
+params_schema:
+  type: object
+  properties:
+    task_id:
+      type: string
+  required: [task_id]
+param_resolvers: {}
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

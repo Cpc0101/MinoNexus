@@ -26,7 +26,19 @@ def _workbench() -> dict[str, str]:
 
 
 def agent_guide() -> dict[str, Any]:
+    from mino_nexus.assistant.assistant_tools import all_tools
+    from mino_nexus.contract.quality import digest
+    catalog = {t['id'].replace('.', '_'): t for t in all_tools() if 'mcp' in (t.get('surfaces') or ['mcp'])}
+    knowledge_tools = ('quality_memory_list', 'quality_memory_propose', 'quality_memory_revise',
+                       'quality_memory_decide', 'quality_memory_history', 'quality_context_build', 'quality_context_get')
     guide = {
+        "knowledge_capabilities": {
+            "scope": "server_mcp_catalog_not_client_installation",
+            "available": [name for name in knowledge_tools if name in catalog],
+            "missing": [name for name in knowledge_tools if name not in catalog],
+            "schema_hashes": {name: digest(catalog[name]['params_schema']) for name in knowledge_tools if name in catalog},
+            "workflow_dependency_available": 'agent_workflow_dependency' in catalog,
+        },
         "channel": "Mino MCP。工具名里的点写成下划线，例如 agent.guide 调用为 agent_guide。",
         "first_call": "明确测试/QA意图时先 agent_guide；普通研发和只读诊断不强制测试启动",
         "trigger": "Agent按用户明确测试/QA意图判断。普通产品研发、代码审查、部署、域名/TLS运维或仅提到Mino，不启动测试工作流、不锁定用例、不要求业务看板。控制面查询仍走MCP；只读诊断可省略agent_task_id。",
@@ -46,10 +58,10 @@ def agent_guide() -> dict[str, Any]:
         "agent_workflow": {
             "owner": "agent",
             "applies_when": "用户明确要求测试用例编写、执行或验证；不用于普通研发、运维或只读诊断",
-            "tools": ["case_source_list", "case_source_read", "agent_workflow_init", "agent_workflow_start", "agent_workflow_finish", "agent_workflow_resolve", "agent_workflow_get", "agent_workflow_bootstrap", "agent_workflow_draft", "agent_workflow_list", "agent_workflow_answer", "agent_workflow_context", "agent_workflow_report", "agent_workflow_finding"],
+            "tools": ["case_source_list", "case_source_read", "agent_workflow_init", "agent_workflow_start", "agent_workflow_finish", "agent_workflow_resolve", "agent_workflow_get", "agent_workflow_bootstrap", "agent_workflow_draft", "agent_workflow_list", "agent_workflow_answer", "agent_workflow_context", "agent_workflow_report", "agent_workflow_finding", "agent_workflow_dependency", "quality_memory_list", "quality_memory_propose", "quality_memory_decide", "quality_context_build"],
             "storage": "Nexus 当前部署数据库，按登录用户与 workflow_id 隔离；使用 Python SQLite，不使用 Agent 本地数据库",
             "source_drafting": "来源确实为空时先 bootstrap 登记目标，读取需求、补写人工用例并发布回读，再 init 锁定。读取失败不能当空表。人工业务歧义立即求助，其余继续。",
-            "delivery": "每次 finish 自动保存阶段报告；所有终止路径调用 report(final=true) 并输出报告。get 读取 help_requests.answer 和 contexts；人工答案需要查证后恢复，不等于问题已解决。",
+            "delivery": "每次 finish 自动保存报告；未完成仅 report(final=false)，testing_closed=true 才可 final=true 或结束为 completed。结论由原文校验点和登记 Scout 回执生成，closeout 仅为审核附注。get 读取 help_requests.answer 和 contexts；人工答案需要查证后恢复，不等于问题已解决。",
             "stages": ["analysis", "authoring", "preparation", "verification"],
             "contract": "init 前必须先用 case_source_list 取得来源 generation，再用 case_source_read 读取并取得成功快照的 read_id；init 只传 source_read_id，Nexus 从成功 CaseSourceRead 回执绑定 source 并锁定 expected_units；显式自报的来源或全集不一致时拒绝。units 只是首批 delivery hint，默认预算至少为 expected_units × 4。coverage.missing 是未实现条目，verification_missing 是没有可信完整判定的条目；next_actions 分阶段安排实现、修复、准备、复核和正式执行，next_units 仅为其前十项 ID。blocked/failed/deferred 不关闭工作流；testing_closed 需要全部目标实际正文执行和完整原文判定、无活跃调查或未知写。只有 all_implemented=true 才能说脚本全集写齐，只有 all_verified=true 才能说正式全集通过。complete 仅为 implementation_complete 的兼容别名。每轮调查 start 占用预算、finish 保存事实，allowed=false 按原因改变方案或交付阶段。重复阻塞须有新事实或明确不同方案；写结果未知先核对原任务并 resolve。普通状态轮询不算新调查。进度不是测试判定。 正式 case_run 只要带 script_targets 就必须传 workflow_id，服务端会核对成功 source_read 回执、expected_units 与项目一致性，缺失或不一致直接拒绝（reason_code 见错误返回）。",
         },
@@ -58,7 +70,7 @@ def agent_guide() -> dict[str, Any]:
             "编写“所有用例”前必须通过 case_source_list → case_source_read 取得成功 read_id 并由 Nexus 回执锁定 expected_units；不得用 tests/ 当前文件反推全集，也不得把 Agent 扫描或手抄结果当作全集。coverage.missing 或 verification_missing 非空时只能报告 X/Y 和剩余 ID，不能报告需求已全部完成；存在 blocked_units 时必须逐条列出，不能用 implementation_complete=true 掩盖。只有 all_implemented=true 才表示脚本全集写齐，只有 all_verified=true 才表示正式全集通过；二者都必须结合原 Scout task_id/断言证据。",
             "case_run 的 script_targets[].case_ids=[] 只表示 tests/<需求ID>/ 下当前已有脚本全集，不表示原文 expected_units 全集；用户要求执行“所有用例”前必须先用 agent_workflow_get.coverage 对账。带 script_targets 的正式执行必须同时传 agent_workflow_get 返回的 workflow_id；Nexus 用成功 case_source_read 回执、锁定的 expected_units 和项目一致性做硬门禁。"
             "脚本不得硬编码账号、邮箱、手机号或密码；业务测试账号只能来自 Nexus 号池并经 case.nexus.account(...) 租用。账号、商品、模板、订单等业务对象缺失时按 Nexus 资产记忆 → 飞书 CLI → Scout 事实的阶梯查证；阶梯走完仍缺就停下向用户发结构化 help_request（question/missing/checked_sources/affected_units），不得编造，也不得用截图或手抄代替正文。",
-            "执行中必须有可观察回执：每 60 秒（或拿到新证据时）读 task_get.observability.active_cases，并在对话里输出固定格式心跳 [i/N 执行单元] case_id | active_cases.status（真实状态） | 已耗时 | step: 当前步骤 | waiting: 等待对象 | evidence: 最近证据；没有新证据就明说没有。每条用例终态（PASS/FAIL/BLOCKED/SKIPPED/UNVERIFIED/OBSERVED/CANCELLED）完整输出 case_receipts[].text，包含 receipt_id、被测构建和 disposition；证据不足用 UNVERIFIED。script_repair 先改脚本并完成 authoring，再只正式跑 coverage.script_rerun。用例表的预期结果、状态列和备注里的「需求为…」都不是需求正文。非 strict 的空白/大小写差异只能记录待复核差异；原文严格逐字/格式要求必须精确核验，价格符号、小数点、正负号、百分号不能折掉。可接受差异不计完整正式通过，不能改原文掩盖失败。只有需求或设计稿正文写出了不同的词，或界面位置被正文要求、或功能错误，才记 bug。对话收口只写：通过、可接受差异、缺陷草稿（编辑中）、仍未测。不要用 PASS/FAIL 数量当结论，也不要问用户接着补测、配数据还是封存。final=true 的 agent_workflow_report 必须带 closeout，并包含这四段。用例输入有 package_url（https）或 package_path 且版本不符时，version() 会安装后再读版本。precondition_historical 与 build_mismatch 仍停止并保留证据。需求收口看 testing_closed 和 disposition_counts，all_verified 只表示全部正式通过。case_run 在需求指定构建时传 expected_build。正式脚本先 app.version()。界面外预期先用 case.nexus.observed(result, path=...) 提取本次真实观察，再 fact(signal, expected)；不接受自造 actual，不用 on_page 代替。正式脚本声明 CASE_ACTIONS/CASE_KNOWLEDGE，复合预期分 obligation，执行 Scout 强制静态准入。冻结原文、代码 SHA、目标、输入和审核知识；只有同一登记上下文的全部目标回执才能贡献正式通过。",
+            "执行中必须有可观察回执：每 60 秒（或拿到新证据时）读 task_get.observability.active_cases，并在对话里输出固定格式心跳 [i/N 执行单元] case_id | active_cases.status（真实状态） | 已耗时 | step: 当前步骤 | waiting: 等待对象 | evidence: 最近证据；没有新证据就明说没有。每条用例终态（PASS/FAIL/BLOCKED/SKIPPED/UNVERIFIED/OBSERVED/CANCELLED）完整输出 case_receipts[].text，包含 receipt_id、被测构建和 disposition；证据不足用 UNVERIFIED。script_repair 先改脚本并完成 authoring，再只正式跑 coverage.script_rerun。用例表的预期结果、状态列和备注里的「需求为…」都不是需求正文。非 strict 的空白/大小写差异只能记录待复核差异；原文严格逐字/格式要求必须精确核验，价格符号、小数点、正负号、百分号不能折掉。可接受差异不计完整正式通过，不能改原文掩盖失败。只有需求或设计稿正文写出了不同的词，或界面位置被正文要求、或功能错误，才记 bug。对话收口只写：通过、可接受差异、缺陷草稿（编辑中）、仍未测。不要用 PASS/FAIL 数量当结论，也不要问用户接着补测、配数据还是封存。未完成禁止 final=true；按 coverage.next_actions.pending_obligations 和 dependency_records 继续，准备/等待保存 agent_workflow_dependency，异步任务固定 original_job_id，resolved 必须绑定恢复后的真实 Scout 回执。用例输入有 package_url（https）或 package_path 且版本不符时，version() 会安装后再读版本。precondition_historical 与 build_mismatch 仍停止并保留证据。需求收口看 testing_closed 和 disposition_counts，all_verified 只表示全部正式通过。case_run 在需求指定构建时传 expected_build。正式脚本先 app.version()。界面外预期先用 case.nexus.observed(result, path=...) 提取本次真实观察，再 fact(signal, expected)；不接受自造 actual，不用 on_page 代替。正式脚本声明 CASE_ACTIONS/CASE_KNOWLEDGE，复合预期分 obligation，执行 Scout 强制静态准入。冻结原文、代码 SHA、目标、输入和审核知识；只有同一登记上下文的全部目标回执才能贡献正式通过。",
             "新账号 0→1 与老账号历史基线验证必须分开：新账号只验证注册/首登/初始态，老账号历史数据必须先有明确的历史订单/商品/模板输入或可查来源；缺少基线就 blocked 并在 help_request 里写清需要哪个对象、已查哪些来源，不得假设历史数据存在，也不得为了推进而新建替代数据。",
             "缺数据后的查找、构造、替代和重试决策只属于 Agent；脚本仓不内置 get_or_create、缺数据自动补数或自动换号。flows 只执行明确业务操作、识别阶段、等待、定位指定对象和复用验证方法。",
             "账号业务标签与资产记忆是选号线索，缺省、未知或未命中不得单独阻塞执行。申请账号时用 case.nexus.account(data_need=描述) 留存所需数据；resource_account_data_list/save/delete 管理独立对象引用记忆，不创建被测业务数据、不进行全量盘点。",
@@ -152,6 +164,15 @@ def agent_guide() -> dict[str, Any]:
                 "then": "正常任务结束后自动结算资源。用户要求恢复历史隔离时调用 task_resource_reconcile(task_id)，由原 Scout 核验进程及浏览器停止，再原子释放槽位和账号；历史写结果未知时，不重复尝试 reconcile 或换节点绕过。用户明确要求复核并恢复该资源时调用 task_write_safety_baseline：Web 必须由原 Scout 证明旧代际已退役，或提供同代际 terminated_attempt 的准确执行进程树停止证明；均须无活动 worker、浏览器已关闭，并完整审计封存记录；复核只释放执行资源，保留历史未知结论，不核验业务复位、不自动重放原写动作。停止或身份证据不足继续隔离，租约到期不代表自动恢复。无需登录 Workbench。",
             },
         ],
+    }
+    guide["testing_extensions"] = {
+        "mobile_network": "Android/iOS 测试构建SDK通过原客户端只读取证。Agent用本机 mino-scout mobile-network-sdk export 导出并自己接入应用测试源码/构建，Android保留原OkHttp配置，iOS保留原URLSession及认证delegate；不要求人工点UI或维护资产。expect_response/expect_failure在动作前注册，response.expect.status/json_field/failure/latency/conditions绑定冻结观察。未接入或真机尚未验证明确blocked，不宣称任意App HTTPS已支持。",
+        "network_conditions": "移动 app.network.conditions(offline,latency_ms,download_bps,upload_bps)是instrumented HTTP client作用域，不是全设备无线电。新配置及续租读回ACK；真实请求字节/时长/结束时租约另做断言，ACK不是PASS。finally核验恢复，丢worker后SDK最长10秒自动到期；缺恢复证据保留隔离。失败日志自动本地artifact并进入Allure/缺陷附件。Web用同接口、单独network_conditions grant，在原Chromium page target生效；offline读回navigator.onLine，限速读取真实request.sizes/timing作断言。Web配置归worker-owned context，取消/崩溃由既有进程树/context退役核验，不套用移动10秒租约。",
+        "api": "脚本使用 case.api.get/post/request 和 response.expect.status/json_field/header/latency/schema；profile 为本账号 Scout 的本地配置引用，不把令牌写到脚本或 case_inputs。独立 API 执行目标的准入仍待接入，不能宣称已支持无浏览器节点。",
+        "matrix": "case_run.case_matrix 按源 case_id 或脚本路径声明 [{id,inputs}]；每行保持源 ID 并独立 execution_unit/session/attempt 和冻结输入。不得把一次通过复用于其他输入行。",
+        "pages": "编写时 case.assets.capture_page(app,page_key) 从真实 Scout 完整观察生成定位，逐个回读唯一性后发布本地页面资产；正式用例 case.assets.use_page 固定版本并回读。失效时 Agent 重新探索生成，禁止人工点一遍或坐标降级。准备输出通过既有 resource_asset_prepare/prepared 和 data_outputs 传回原用例。",
+        "allure": "结束任务自动生成 Allure 源数据，task_report 汇总并由 Scout 本地渲染。所有文件和本地附件归资产库 reports，不进 Nexus 或脚本仓。Workbench Allure 为报告主入口；缺实例证据为 broken/skipped，不用摘要补 PASS。渲染器需本节点具备受支持运行时，源码隔离验证不代表节点已安装。",
+        "defects": "Scout 对封存的正式业务失败自动排队 Jira/Meego 写回，task_defects_status 读回执，task_defects_sync 核验队列。准备、编写、基础设施故障不建产品缺陷。未知建单/评论/附件结果只读核验，不能盲重发；附件与队列在本机资产库。不同账号节点凭据不共享。",
     }
     guide.update(agent_contract())
     return guide

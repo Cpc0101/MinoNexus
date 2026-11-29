@@ -141,6 +141,7 @@ class RunRequest(BaseModel):
     workflow_id: str = Field(default="", max_length=120)
     script_targets: Optional[List["ScriptTarget"]] = None
     case_inputs: dict = Field(default_factory=dict)
+    case_matrix: dict = Field(default_factory=dict)
     quality_baseline_id: str = Field(default="", max_length=200)
     quality_context_id: str = Field(default="", max_length=200)
     source_context: dict = Field(default_factory=dict)
@@ -283,6 +284,7 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
             workflow_id=str(body.workflow_id or "").strip(),
             script_targets=[item.model_dump() for item in body.script_targets] if body.script_targets else None,
             case_inputs=body.case_inputs,
+            case_matrix=body.case_matrix,
             source_context=body.source_context,
             debug_origin=body.debug_origin,
             quality_baseline_id=body.quality_baseline_id,
@@ -596,3 +598,90 @@ async def baseline_write_safety(task_id: str, _sess: dict = Depends(current_sess
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404 if str(exc) == "task_not_found" else 409, detail={"reason_code": str(exc), "message": str(exc)}) from exc
+
+
+class TestingSettingsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    settings: dict
+
+
+@router.get("/testing/nodes/{node_id}/settings")
+def get_testing_settings(node_id: str, _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.testing_configuration import call
+    try:
+        return ok(call(node_id))
+    except PermissionError as exc:
+        raise HTTPException(403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.put("/testing/nodes/{node_id}/settings")
+def configure_testing_settings(node_id: str, body: TestingSettingsBody, _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.testing_configuration import call
+    try:
+        return ok(call(node_id, body.settings))
+    except PermissionError as exc:
+        raise HTTPException(403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.post("/tasks/{task_id}/allure")
+def generate_allure_report(task_id: str, _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.allure_reports import generate
+    from mino_nexus.loop.scout_record_proxy import RecordReadError
+    try:
+        return ok(generate(task_id))
+    except KeyError as exc:
+        raise HTTPException(404, detail="task_not_found") from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except RecordReadError as exc:
+        raise HTTPException(exc.status_code, detail=exc.detail) from exc
+
+
+@router.get("/tasks/{task_id}/allure/{filename}")
+def download_allure_report(task_id: str, filename: str, report_id: str = "", _sess: dict = Depends(current_session)):
+    from fastapi.responses import StreamingResponse
+    from mino_nexus.loop.allure_reports import read
+    from mino_nexus.loop.scout_record_proxy import RecordReadError
+    try:
+        index, chunks = read(task_id, filename, report_id or None)
+        # Read the first chunk before sending HTTP headers so offline nodes return an error.
+        first = next(chunks)
+    except KeyError as exc:
+        raise HTTPException(404, detail="task_not_found") from exc
+    except (ValueError, StopIteration) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except RecordReadError as exc:
+        raise HTTPException(exc.status_code, detail=exc.detail) from exc
+    def stream():
+        yield first
+        yield from chunks
+    return StreamingResponse(stream(), media_type="text/html" if filename == "index.html" else "application/zip",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                 "Content-Disposition": 'attachment; filename="' + filename + '"',
+                 "ETag": '"' + index["html_sha256" if filename == "index.html" else "archive_sha256"] + '"'})
+
+
+@router.get("/tasks/{task_id}/defects")
+def task_defects(task_id: str, _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.defect_writeback import status
+    try:
+        return ok(status(task_id))
+    except KeyError as exc:
+        raise HTTPException(404, detail="task_not_found") from exc
+    except ValueError as exc:
+        raise HTTPException(502, detail=str(exc)) from exc
+
+
+@router.post("/tasks/{task_id}/defects/sync")
+def synchronize_task_defects(task_id: str, _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.defect_writeback import status
+    try:
+        return ok(status(task_id, synchronize=True))
+    except KeyError as exc:
+        raise HTTPException(404, detail="task_not_found") from exc
+    except ValueError as exc:
+        raise HTTPException(502, detail=str(exc)) from exc

@@ -19,8 +19,8 @@ ENV_PROFILE_LABELS = {
     "prod": "正式",
 }
 
-CHANNEL_KINDS = ("app", "web", "server")
-CHANNEL_PLATFORMS = ("mac", "win", "android", "ios", "web")
+CHANNEL_KINDS = ("app", "web", "api", "server")
+CHANNEL_PLATFORMS = ("mac", "win", "android", "ios", "web", "api")
 
 DEFAULT_CHANNELS = [
     {"id": "android", "kind": "app", "platform": "android", "alias": "", "third_party": False, "label": "安卓", "field": "package", "placeholder": "com.example.app"},
@@ -28,6 +28,7 @@ DEFAULT_CHANNELS = [
     {"id": "web", "kind": "web", "platform": "web", "alias": "", "third_party": False, "label": "Web", "field": "base_url", "placeholder": "https://test.example.com"},
     {"id": "win", "kind": "app", "platform": "win", "alias": "", "third_party": False, "label": "Windows", "field": "path", "placeholder": "完整 EXE 路径或 AUMID"},
     {"id": "mac", "kind": "app", "platform": "mac", "alias": "", "third_party": False, "label": "Mac", "field": "bundle", "placeholder": "com.example.desktop"},
+    {"id": "api", "kind": "api", "platform": "api", "alias": "", "third_party": False, "label": "API", "field": "base_url", "placeholder": "https://api.example.com"},
     {"id": "server", "kind": "server", "alias": "", "third_party": False, "label": "Server", "field": "base_url", "placeholder": "https://api.example.com"},
 ]
 
@@ -1067,7 +1068,7 @@ def profile_snapshot(env_doc: dict, env_profile: Optional[str] = None) -> dict:
 def target_id_from_snapshot(snap: dict, platform: str = "android", surface: str = "") -> str:
     from mino_nexus.core.platform_contract import target_platform
     plat = target_platform(platform)
-    field = {"android": "package", "ios": "bundle", "web": "base_url", "mac": "bundle", "win": "path"}[plat]
+    field = {"android": "package", "ios": "bundle", "web": "base_url", "mac": "bundle", "win": "path", "api": "base_url"}[plat]
     return _profile_value(snap.get(surface or plat),field)
 
 

@@ -101,6 +101,7 @@ def run_cases(
     revision: str = "",
     script_targets: Optional[list[dict[str, Any]]] = None,
     case_inputs: Optional[dict[str, Any]] = None,
+    case_matrix: Optional[dict[str, Any]] = None,
     source_context: Optional[dict[str, Any]] = None,
     debug: Optional[dict[str, Any]] = None,
     debug_origin: Optional[dict[str, Any]] = None,
@@ -144,6 +145,10 @@ def run_cases(
         raise ValueError("tag_filters_require_case_library")
     from mino_nexus.core.protocol import validate_case_inputs, validate_source_context
     case_inputs = validate_case_inputs(case_inputs)
+    from mino_nexus.casework.data_matrix import validate as validate_matrix, expand as expand_matrix
+    case_matrix = validate_matrix(case_matrix)
+    if debug and case_matrix:
+        raise ValueError("debug_matrix_not_supported")
     source_context = validate_source_context(source_context)
     if client_request_id and (len(client_request_id) > 160 or not all(character.isalnum() or character in "_.:-" for character in client_request_id)):
         raise ValueError("run_request_id_invalid")
@@ -164,7 +169,7 @@ def run_cases(
         "requirement_id": requirement_id, "release_id": release_id, "slot_id": slot_id,
         "provider_id": provider_id, "playwright_headless": playwright_headless, "env_profile": env_profile,
         "env_surface": env_surface, "action_scheme": action_scheme, "execution_mode": execution_mode, "expected_build": expected_build,
-        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
+        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "case_matrix": case_matrix, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
     if client_request_id:
         from mino_nexus.core.database import session_scope
         from mino_nexus.models.run_admission import RunAdmission
@@ -325,6 +330,7 @@ def run_cases(
             raise ValueError("source_context_scope_mismatch")
     for c in cases:
         c["inputs"] = case_inputs.get(str(c.get("script_path") or ""), case_inputs.get(str(c.get("case_id") or ""), {}))
+    cases = expand_matrix(cases, case_matrix)
     seeded = [
         run_store.seed_case(
             run_id,
@@ -358,6 +364,7 @@ def run_cases(
         "client_request_id": client_request_id,
         "request_digest": request_digest,
         "case_inputs": case_inputs,
+        "case_matrix": case_matrix,
         "source_context": source_context,
         "quality_binding": quality_binding or {},
         "debug_origin": debug_origin or {},

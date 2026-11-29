@@ -1,12 +1,31 @@
 id: agent.workflow.report
 title: 封存测试报告
-description: 生成统一结构化报告快照，阶段报告 final=false，结束、阻塞、取消或预算耗尽交付 final=true。活跃调查必须先核对并 finish。交付有缺口不等于测试通过。
+description: final=false 保存未完成的阶段报告；仅 testing_closed=true 且无未知写入允许 final=true。服务端按冻结原文和真实回执生成结论，closeout
+  仅保存审核附注。
 route: POST /assistant/workflows/{workflow_id}/report
 risk: write
 async: false
 version: 1
-params_schema: {"type": "object", "additionalProperties": false, "properties": {"workflow_id": {"type": "string", "minLength": 1, "maxLength": 128}, "final": {"type": "boolean"}, "closeout": {"type": "string", "minLength": 1, "maxLength": 8000}}, "required": ["workflow_id"]}
-result_pick: [data]
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    final:
+      type: boolean
+    closeout:
+      type: string
+      minLength: 1
+      maxLength: 8000
+      description: 可选审核附注，不是测试结论，不影响通过数量
+  required:
+  - workflow_id
+result_pick:
+- data
 card: answer
-surfaces: [mcp]
+surfaces:
+- mcp
 enabled: true

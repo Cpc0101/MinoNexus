@@ -172,6 +172,12 @@ def target_channel(app: dict, row: dict, *, surface="", profile="", env_doc=None
             aumid = identifier.count("!") == 1 and all(part and all(c.isalnum() or c in "._-" for c in part) for part in identifier.split("!"))
             if not executable and not aumid:
                 raise ValueError("Windows 应用必须配置完整 EXE 路径或 AUMID")
+    if platform == "api":
+        from urllib.parse import urlsplit
+        identifier = str(((env.get("profiles") or {}).get(resolved) or {}).get(channel.get("id"), {}).get(channel.get("field") or "value") or "").strip()
+        parsed = urlsplit(identifier)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("请配置无内嵌凭据、查询参数和片段的 API 基础地址")
     return {**channel, "env_profile": resolved}
 
 
@@ -212,6 +218,13 @@ def evaluate(row: dict, *, app: dict | None = None, surface="", profile="", head
             code, reason = "channel_offline", "Desktop 执行通道未连接"
         elif action_scheme not in ("visual", "dom", "dom_preferred"):
             code, reason = "scheme_unsupported", "未知执行策略"
+    elif platform == "api":
+        from mino_nexus.core.api_contract import runtime_error
+        from mino_nexus.resources.node_registry import get_registry
+        node, _ = get_registry().resolve(str(row.get("sn") or ""))
+        code = runtime_error(node, str(row.get("sn") or ""))
+        if code:
+            reason = "API 执行合同未上报或执行通道不可用"
     elif platform not in ("android", "ios", "web"):
         code, reason = "platform_unsupported", "设备平台没有对应执行通道"
     elif row.get("status") != "online":

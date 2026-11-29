@@ -16,3 +16,13 @@ class QualityContext(Base):
     sections = Column(JSON, nullable=False)
     created_by = Column(String, nullable=False)
     created_at = Column(String, nullable=False)
+
+
+class QualityContextRead(Base):
+    __tablename__ = 'quality_context_reads'
+    owner_user_id = Column(String, primary_key=True)
+    context_id = Column(String, primary_key=True)
+    revision_id = Column(String, primary_key=True)
+    content_hash = Column(String, nullable=False)
+    context_hash = Column(String, nullable=False)
+    read_at = Column(String, nullable=False)

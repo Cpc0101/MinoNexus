@@ -1,5 +1,6 @@
 """Frozen authoring context and baseline impact; no LLM or device execution."""
 from copy import deepcopy
+import json
 from sqlalchemy import text
 from mino_nexus.contract.quality import bounded, digest, now
 from mino_nexus.core.database import session_scope
@@ -142,7 +143,10 @@ def build(project_id, requirement_id, body):
 
 def detail(project_id, context_id, *, section='', offset=0, limit=20):
     with session_scope() as db:
-        project_actor(db, project_id)
+        db.execute(text('BEGIN IMMEDIATE'))
+        actor = project_actor(db, project_id)
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError('context_page_invalid')
         row = db.get(QualityContext, context_id)
         if row is None or row.project_id != project_id:
             raise ValueError('context_missing')
@@ -151,8 +155,25 @@ def detail(project_id, context_id, *, section='', offset=0, limit=20):
             if section not in row.sections:
                 raise ValueError('context_section_invalid')
             values = row.sections[section]
-            result.update(section=section, items=values[offset:offset+limit], total=len(values),
-                offset=offset, limit=limit, complete=offset+limit >= len(values))
+            if 'requirement_snapshot' in result:
+                result.pop('requirement_snapshot')
+                result['manifest_omitted'] = ['requirement_snapshot']
+            selected = values[offset:offset+limit]
+            while selected and len(json.dumps({**result, 'items':selected}, ensure_ascii=False).encode()) > 220000:
+                selected = selected[:-1]
+            if not selected and offset < len(values):
+                raise ValueError('quality_context_item_too_large')
+            actual_limit = len(selected)
+            from mino_nexus.models.quality_context import QualityContextRead
+            for item in selected if section in {'rules', 'memories'} else []:
+                key = (actor, context_id, item['revision_id'])
+                read = db.get(QualityContextRead, key)
+                if read is None:
+                    read = QualityContextRead(owner_user_id=actor, context_id=context_id, revision_id=item['revision_id'])
+                    db.add(read)
+                read.content_hash, read.context_hash, read.read_at = item['content_hash'], row.content_hash, now()
+            result.update(section=section, items=selected, total=len(values), offset=offset, limit=actual_limit,
+                next_offset=offset+actual_limit, complete=offset+actual_limit >= len(values))
         return result
 
 

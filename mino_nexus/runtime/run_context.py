@@ -336,12 +336,15 @@ def from_node(
     ctx.desktop_capabilities = list(getattr(dev, "capabilities", None) or [])
     ctx.session_generation = str(getattr(dev, "session_generation", "") or "")
 
-    if platform == "web":
+    if platform in {"web", "api"}:
         ctx.remote = _channel("not_applicable", reason="web slot")
         ctx.adb = _channel("not_applicable", reason="web slot")
         ctx.ios = _channel("not_applicable", reason="web slot")
+        if platform == "api":
+            ctx.playwright = _channel("not_applicable", reason="API target has no browser")
+            ctx.desktop = _channel("not_applicable", reason="API target has no desktop")
         if not ctx.model:
-            ctx.model = "本机浏览器"
+            ctx.model = "API runner" if platform == "api" else "本机浏览器"
 
     # vlm / hitl 是 Nexus 自己的能力，本仓直接知道，不用问 Scout
     ctx.vlm = _probe_vlm(provider_id, model_name)
@@ -459,6 +462,8 @@ def device_platform_kind(device_type: str = "", channels: Any = None, sn: str = 
     if is_web_slot(sn, device_type):
         return "web"
     dt = str(device_type or "").lower()
+    if dt == "api":
+        return "api"
     if dt in ("web", "browser", "playwright"):
         return "web"
     if dt in {"desktop", "mac", "win"}:

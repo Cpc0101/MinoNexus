@@ -1,0 +1,16 @@
+id: scout.testing.settings
+title: Scout测试配置
+description: 读取本账号Scout的API凭据引用、缺陷连接和Allure运行时配置，不返回密钥。
+route: GET /case-runner/testing/nodes/{node_id}/settings
+risk: read
+async: false
+params_schema:
+  type: object
+  properties:
+    node_id: {type: string}
+  required: [node_id]
+param_resolvers: {}
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

@@ -465,7 +465,7 @@ Workbench 入口：项目配置 → 「项目维护者」。
 | POST | `/assistant/workflows/{workflow_id}/draft` | 来源锁定前登记 attempt_id/action/note/help_request；affected_units=[]，写入人工用例并回读后仍须 init |
 | POST | `/assistant/workflows/{workflow_id}/answer` | attempt_id/answer；不可变人工答案，不改变阻塞或测试判定；纠正答案用 context 追加 |
 | POST | `/assistant/workflows/{workflow_id}/context` | context_id/category/content/reference/affected_units/evidence；分类 requirement/configuration/environment/data/hardcoding/product/decision |
-| POST | `/assistant/workflows/{workflow_id}/report` | final=false 阶段报告；final=true 封存当前交付，活跃调查须先结束；有缺口返回 delivered_with_gaps，不等于通过 |
+| POST | `/assistant/workflows/{workflow_id}/report` | final=false 阶段报告；final=true 仅在 testing_closed=true 且无未知写入时封存完整判定；缺口返回422。closeout 是可选审核附注，不覆盖执行结论 |
 | GET | `/assistant/workflows/{workflow_id}` | MCP agent_workflow_get；当前登录用户的四阶段进度、预算、尝试历史与原任务引用 |
 | POST | `/assistant/workflows/{workflow_id}/init` | MCP agent_workflow_init；scope、units、stage_budget（默认6）、total_budget（默认24）。重复初始化不修改范围或预算 |
 | POST | `/assistant/workflows/{workflow_id}/start` | MCP agent_workflow_start；attempt_id/unit/stage/action、evidence/blocker/writes，原子消耗调查预算，返回 allowed/reason/next |
@@ -719,10 +719,22 @@ MCP 对应 `resource_account_data_list/save/delete`。业务标签仅在脚本�
 ## 需求测试工作流交付
 
 `get` 增加 source_status、delivery_status、draft_actions、contexts、decisions、help_requests[].answer、task_contexts、reports。
-每次 finish 自动保存最新阶段报告；收敛到无剩余正式验证项且无活跃调查时自动保存交付报告。其他终止路径由 Agent 调用 report(final=true)。报告写入与阶段结果同一事务，失败不会标记交付成功。
-报告 template_version=1，固定 scope/source/source_read_id/expected_units/coverage/units/attempts/help_requests/contexts/decisions/task_contexts/unresolved_writes/draft_actions 快照；报告正文固定六节：结论摘要、测试基线、覆盖与结果、问题与证据、人工确认与上下文、剩余工作。正式判定仍以 Scout 封存证据为准；空范围绝不 all_verified。
+每次 finish 自动保存报告；testing_closed=true 时才自动保存完整判定报告。未完成、失败或取消只能 report(final=false) 阶段交接；Agent completed 要求真实完整判定和最终报告。报告写入与阶段结果同一事务，失败不会标记交付成功。
+新报告 template_version=3（旧快照不重写），固定 scope/source/source_read_id/expected_units/coverage/units/attempts/help_requests/contexts/decisions/task_contexts/unresolved_writes/draft_actions 快照；报告正文固定六节：结论摘要、测试基线、覆盖与结果、问题与证据、人工确认与上下文、剩余工作。正式判定仍以 Scout 封存证据为准；空范围绝不 all_verified。
 调试终态 status 只读，不进入活跃会话控制门禁；节点在线时读取历史检查点与请求，节点离线显示已保存摘要和 detail_availability=unavailable。checkpoint_get 为只读历史查询，仍校验原节点账户；execute/reset/checkpoint 不放开终态门禁。
 
+
+### 校验点与可恢复依赖
+
+成功 source_read_id 生成不可变 obligation_index，coverage.obligations 按原文校验点 × 目标展示 pass/fail/unknown/not_run 和 pending；next_actions 附 pending_obligations、dependency_records。等待依赖不占据 next_units 首批，独立范围优先继续。报告 structured_conclusion/closeout 由真实登记回执生成，提交的 closeout 只保存为 review_note；历史报告快照不重写。
+
+init 的 target_matrix 每行包括 case_ids/app_id/platform/environment/surface/build，可选完整 inputs_hash 区分语言/输入变体。派单、pending 和实际回执均核对输入哈希，同设备同用例多实例按目标/契约/session/attempt 匹配，不能取第一个结果抵消其他实例。
+
+POST `/assistant/workflows/{workflow_id}/dependency`（MCP agent_workflow_dependency）接收 dependency 对象：dependency_id、request_id、expected_revision、unit、kind（preparation/async/external/historical）、status（waiting/ready/resuming/cleanup/resolved/failed/unknown），可附 target_id/account_ref/inputs_hash/original_job_id/original_task_id/resume_task_id/resume_after/note/evidence。首次 waiting/revision=0，后续 CAS；重复 request_id 同内容幂等。原 job/账号/目标不可变，原 task 必须是同工作流同范围准入；resolved 必须提供创建后恢复的真实 Scout receipt_id。ready 或 resolved 不产生业务 PASS；未知写入隔离仍由原执行账本核对。
+
+Scout execution_evidence 的 obligation_results 保留完整原文原子索引及有界预期/实际、观察ID和断言ID；展示报告超过50行截断也不丢失判定。Nexus核对数量、来源、状态、观察和摘要一致性；旧截断报告无完整索引不计完整判定，旧未截断合法回执保留兼容并注明 legacy_clause_evidence。
+
+现有质量记忆/context MCP 接口继续复用原权限和审核规则。agent_guide.knowledge_capabilities 返回实际服务端 MCP 目录的可用/缺失工具及 schema_hashes；它不证明客户端/本地技能已刷新，也不等于候选记忆已入库或审批生效。
 
 ## Agent 任务运行看板
 
@@ -749,7 +761,7 @@ Nexus内置Agent由 handle_utterance / continue_request / run_tool 的真实执�
 
 记录不保存完整参数、模型私密思维链或Scout图片。工具回执保存起止、耗时、状态码、reason_code、已核实对象引用；调用返回成功不代表测试通过。外部客户端本地分析、写文件和其他工具必须显式上报，不由workflow记录推断。服务端不能擅自唤醒外部Agent。
 
-外部 Agent 关联工作流时，终态事件先要求封存最终报告。`completed` 另要求每个关联工作流 `coverage.testing_closed=true`、无未知写入且交付不是 `delivered_with_gaps`；待执行、待修脚本和可建立前置不能标完成。`delivered_with_findings` 可完成整项处理但不表示全通过，`all_verified` 仍单独核对。`failed` / `cancelled` 可保留有缺口的最终报告。门禁仅约束服务端状态，不证明外部聊天已显示报告，也不能拦截客户端自行输出的收尾文字。
+外部 Agent 关联工作流时，failed/cancelled 终态先要求阶段报告，completed 要求封存最终报告。`completed` 另要求每个关联工作流 `coverage.testing_closed=true`、无未知写入且交付不是 `delivered_with_gaps`；待执行、待修脚本和可建立前置不能标完成。`delivered_with_findings` 可完成整项处理但不表示全通过，`all_verified` 仍单独核对。`failed` / `cancelled` 可保留有缺口的阶段报告，不能封存为完整判定。门禁仅约束服务端状态，不证明外部聊天已显示报告，也不能拦截客户端自行输出的收尾文字。
 
 
 Agent 任务 start/get/list 返回 board_url（账号配置或 MINO_WORKBENCH_PUBLIC_URL，支持 HTTPS 域名）与 startup_message；固定入口 /testing/agents?agentTask=… 不依赖项目选择，仍校验账号归属。客户端必须在业务动作前展示启动消息；空地址明确未配置。case_receipts 模板2包含完整身份/环境/预期/实际/证据/下一步，未知字段不推断，错误摘要不能充当证据引用。保存报告与返回消息不证明外部客户端已展示。
@@ -804,3 +816,14 @@ memory.source_refs 支持 document、decision、code、case、execution。execut
 `POST /case-runner/run` 可选 quality_baseline_id/quality_context_id，不传不改变旧契约。传入时核对基线 target、脚本完整 SHA 和当前用例内容 hash，任务/每例索引保留绑定。实际被测 build 尚未核验，build_verification=not_verified；此绑定不替代工作流全集准入和 Scout 断言。
 
 完整语义与边界见 [版本化测试知识](../专题/版本化测试知识.md)。MCP 真源为 `mino_nexus/prompts/assistant/tools/quality.*.yaml`，字段 schema 与 HTTP Pydantic 请求保持一致。
+
+### 工作流完整性接口
+
+- `init`：HTTP/MCP 均必须提交非空、覆盖原文全集的 target_matrix。同一用例同目标不能混合宽泛输入和精确输入哈希。旧工作流只读兼容；开跑前显式 init 升级，禁止猜首设备目标。
+- `POST /assistant/workflows/{id}/plan`：`unit,verification_plan`，精确覆盖该用例原文 atom；准入后不可改。
+- `POST /assistant/workflows/{id}/schedule`：`wake={wake_id,dependency_id,due_at,run}`，固定原任务恢复请求。定时器只派发已声明脚本，不决策 UI，不自动恢复 Agent 对话。
+- `GET /assistant/workflows/{id}?section=...&cursor=...&limit=20&report_id=...`：默认有界预览，`pages` 给完整 totals；sections 包含 units/atoms/receipts/remaining/plans/dependencies/wakes/reports 等。游标绑定当前 owner、revision/content_hash；失效明确拒绝，重新第一页读取。
+- `section=export`：每页一个 JSON 字符串分片，按 next_cursor 顺序拼接；先验 content_hash 一致再 JSON.parse。report_id 指向 SQL 不可变快照，历史阶段报告保留。单项大于页上限明确提示读 export，不截断后谎报 complete。
+- 关键记忆读取回执按账号和上下文 hash 保存，仅冻结并实际断言使用才可形成有效验证；GET context 的元信息不算读取正文。
+
+Quality context 正文页按字节限额缩小返回条数，`limit` 为实际条数，续页使用 `next_offset`，不按原请求步长跳页。只对返回的规则／记忆记录执行账号读取回执。

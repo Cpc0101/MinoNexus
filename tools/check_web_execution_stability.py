@@ -349,7 +349,7 @@ def check_agent_workflow_units() -> None:
     source = {"kind": "file", "reference": "fixture.csv", "revision": "1", "content_hash": "hash"}
     args = {
         "scope": "empty fixture", "expected_units": [], "units": [],
-        "source_read_id": "read-empty", "source": source,
+        "source_read_id": "read-empty", "source": source, "target_matrix": [],
     }
     state, summary = transition(None, "init", "workflow-empty", args, "2026-01-01T00:00:00Z")
     assert state["expected_units"] == [] and summary["expected_units"] == []

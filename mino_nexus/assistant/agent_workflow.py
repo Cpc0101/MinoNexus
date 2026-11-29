@@ -5,16 +5,34 @@ import json
 from sqlalchemy import text as sql
 from mino_nexus.contract.agent_workflow import text, transition, unit_list, workflow_source
 from mino_nexus.core.database import session_scope
-from mino_nexus.models.agent_workflow import AgentWorkflow
+from mino_nexus.models.agent_workflow import AgentWorkflow, WorkflowReport, WorkflowWake
 
 
 def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) -> dict:
     owner = text(owner_user_id, "owner_user_id", 128)
     workflow_id = text(workflow_id, "workflow_id", 128)
+    if operation == 'schedule':
+        from mino_nexus.casework.workflow_wakes import register
+        return {'wake': register(owner, workflow_id, args.get('wake'))}
     with session_scope() as db:
         db.execute(sql("BEGIN IMMEDIATE"))
         row = db.get(AgentWorkflow, (owner, workflow_id))
-        old = row.state if row else None
+        from copy import deepcopy
+        old = deepcopy(row.state) if row else None
+        def archive(state):
+            for report in (state or {}).get('reports', []):
+                snapshot = report.pop('snapshot', None)
+                if snapshot is None:
+                    continue
+                key = (owner, workflow_id, report['report_id'])
+                prior = db.get(WorkflowReport, key)
+                if prior and prior.snapshot != snapshot:
+                    raise ValueError('workflow_report_immutable')
+                if not prior:
+                    db.add(WorkflowReport(owner_user_id=owner, workflow_id=workflow_id,
+                        report_id=report['report_id'], metadata_json=deepcopy(report), snapshot=snapshot))
+            db.flush()
+        archive(old)
         if operation == "init":
             source_read_id = text(args.get("source_read_id", ""), "source_read_id", 128, required=False)
             if not source_read_id:
@@ -40,6 +58,12 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
             args = {**args, "source_read_id": canonical["read_id"],
                     "expected_units": expected_units, "source": canonical["source"], "project_id": canonical["project_id"],
                     "case_sources": canonical.get("case_sources", {})}
+        if operation == 'plan':
+            if not old:
+                raise ValueError('Unknown workflow')
+            from mino_nexus.casework.case_sources import resolve_successful_read
+            canonical = resolve_successful_read(old.get('source_read_id'), owner, db=db)
+            args = {**args, '_canonical_source': canonical.get('case_sources', {}).get(args.get('unit'))}
         if old:
             from copy import deepcopy
             from mino_nexus.casework import run_store
@@ -73,31 +97,68 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
                         raise ValueError("formal_verification_requires_task_id")
         now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         state, result = transition(old, operation, workflow_id, args, now)
+        archive(state)
         stored = row.state if row else None
         synced = stored is not None and state != stored
         if (row is None or state != row.state) and (operation != "get" or synced):
-            if len(json.dumps(state, ensure_ascii=False).encode()) > 2_000_000:
-                raise ValueError("Workflow record limit reached; deliver this scope and start a new workflow")
+            if len(json.dumps(state, ensure_ascii=False).encode()) > 64_000_000:
+                raise ValueError("Workflow storage limit reached; pending scope remains open")
             if row:
                 row.state, row.revision, row.updated_at = state, row.revision + 1, now
             else:
                 row = AgentWorkflow(owner_user_id=owner, workflow_id=workflow_id, state=state, revision=1, updated_at=now)
                 db.add(row)
-        return {**result, "revision": row.revision, "updated_at": row.updated_at}
+        from mino_nexus.contract.workflow_paging import compact, page
+        result = {**result, 'revision': row.revision, 'updated_at': row.updated_at}
+        report_id = args.get('report_id', '')
+        if report_id:
+            sealed = db.get(WorkflowReport, (owner, workflow_id, report_id))
+            if sealed is None:
+                raise ValueError('workflow_report_missing')
+            result = {**deepcopy(sealed.snapshot), 'reports': [], **deepcopy(sealed.metadata_json)}
+        else:
+            result['reports'] = deepcopy(state.get('reports', []))
+        if operation == 'get' and args.get('section') and not report_id:
+            from mino_nexus.contract.agent_workflow import summary
+            result = {**summary(state), 'revision': row.revision, 'updated_at': row.updated_at}
+        if operation == 'get':
+            result['verification_plans'] = deepcopy(state.get('verification_plans', {})) if not report_id else result.get('verification_plans', {})
+            result['wakes'] = [] if report_id else [dict(wake_id=w.wake_id, dependency_id=w.dependency_id, status=w.status, due_at=w.due_at,
+                updated_at=w.updated_at, task_id=w.task_id, error=w.error) for w in db.query(WorkflowWake).filter_by(owner_user_id=owner, workflow_id=workflow_id)]
+        if operation == 'get' and args.get('section'):
+            identity = {'workflow_id': workflow_id, 'report_id': report_id,
+                        'revision': 0 if report_id else row.revision,
+                        'content_hash': result.get('content_hash') if report_id else __import__('hashlib').sha256(json.dumps(result, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
+                        'owner': owner}
+            return page(result, section=args['section'], cursor=args.get('cursor', ''),
+                        limit=args.get('limit', 20), identity=identity)
+        projected = compact(result)
+        if report_id:
+            return {**deepcopy(sealed.metadata_json), 'snapshot': projected}
+        return projected
 
 
 def list_workflows(owner_user_id: str, project_id: str, limit: int = 50, offset: int = 0) -> dict:
     from sqlalchemy import func
     from mino_nexus.contract.agent_workflow import coverage
+    if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
+        raise ValueError('workflow_list_page_invalid')
     with session_scope() as db:
         query = db.query(AgentWorkflow).filter(AgentWorkflow.owner_user_id == owner_user_id)
         if project_id:
             query = query.filter(AgentWorkflow.state["project_id"].as_string() == project_id)
         total = query.with_entities(func.count()).scalar()
         rows = query.order_by(AgentWorkflow.updated_at.desc(), AgentWorkflow.workflow_id).offset(offset).limit(limit).all()
-        return {"total": total, "items": [{"workflow_id": row.workflow_id,
-                "scope": row.state["scope"], "project_id": row.state.get("project_id", ""),
-                "source_status": "locked" if row.state.get("source_read_id") else "drafting",
-                "delivery_status": row.state.get("delivery_status", "in_progress"),
-                "coverage": coverage(row.state), "revision": row.revision,
-                "updated_at": row.updated_at} for row in rows]}
+        items = []
+        for row in rows:
+            progress = coverage(row.state)
+            item = {'workflow_id':row.workflow_id, 'scope':row.state['scope'],
+                'project_id':row.state.get('project_id', ''), 'source_status':'locked' if row.state.get('source_read_id') else 'drafting',
+                'delivery_status':row.state.get('delivery_status', 'in_progress'),
+                'coverage':{k:v for k,v in progress.items() if isinstance(v, (bool,int))},
+                'revision':row.revision, 'updated_at':row.updated_at}
+            if len(json.dumps(items + [item], ensure_ascii=False).encode()) > 120000:
+                break
+            items.append(item)
+        return {'total':total, 'items':items, 'offset':offset, 'next_offset':offset+len(items),
+                'complete':offset+len(items) >= total}

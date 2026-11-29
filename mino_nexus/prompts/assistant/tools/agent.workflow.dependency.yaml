@@ -1,0 +1,90 @@
+id: agent.workflow.dependency
+title: 记录可恢复测试依赖
+description: 保存准备、异步、外部和历史数据依赖。首次 waiting/revision=0，后续 CAS；原始任务/生成job/账号/目标不可改。resolved
+  需恢复后的真实 Scout 回执，准备不算通过。
+route: POST /assistant/workflows/{workflow_id}/dependency
+risk: write
+async: false
+version: 1
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id: &id001
+      type: string
+      minLength: 1
+      maxLength: 128
+    dependency:
+      type: object
+      additionalProperties: false
+      properties:
+        unit:
+          type: string
+          maxLength: 200
+        target_id:
+          type: string
+          maxLength: 200
+        account_ref:
+          type: string
+          maxLength: 200
+        inputs_hash:
+          type: string
+          maxLength: 200
+        original_job_id:
+          type: string
+          maxLength: 200
+        original_task_id:
+          type: string
+          maxLength: 200
+        dependency_id: *id001
+        request_id: *id001
+        expected_revision:
+          type: integer
+          minimum: 0
+        kind:
+          type: string
+          enum:
+          - preparation
+          - async
+          - external
+          - historical
+        status:
+          type: string
+          enum:
+          - waiting
+          - ready
+          - resuming
+          - cleanup
+          - resolved
+          - failed
+          - unknown
+        resume_task_id: *id001
+        resume_after:
+          type: string
+          maxLength: 80
+        note:
+          type: string
+          maxLength: 2000
+        evidence:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 2000
+      required:
+      - dependency_id
+      - request_id
+      - expected_revision
+      - unit
+      - kind
+      - status
+  required:
+  - workflow_id
+  - dependency
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

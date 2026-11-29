@@ -1,0 +1,17 @@
+id: task.report
+title: Allure报告
+description: 汇总已结束任务的原Scout证据并生成本地Allure报告。Nexus仅保存索引，文件不进服务端或脚本仓；缺证据明确标记，生成报告不等于测试通过。
+route: POST /case-runner/tasks/{task_id}/allure
+risk: write
+async: false
+params_schema:
+  type: object
+  properties:
+    task_id:
+      type: string
+  required: [task_id]
+param_resolvers: {}
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

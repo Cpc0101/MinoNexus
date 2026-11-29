@@ -27,7 +27,7 @@ params_schema:
       description: 本次运行环境，例如 test/pre/prod
     sn:
       type: string
-      description: 设备目标；优先传 device.list 返回的应用级逻辑 SN，也可传 physical_sn。不要自行拼接应用名和渠道。
+      description: 执行目标；纯API选择device.list返回的api节点（不需要浏览器/手机），需要api.testing合同；UI优先传 device.list 返回的应用级逻辑 SN，也可传 physical_sn。不要自行拼接应用名和渠道。
     modules:
       type: array
       items:
@@ -72,6 +72,9 @@ params_schema:
       type: string
       description: 正式脚本执行的 Agent workflow id。只要传了 script_targets 就必填：服务端用 case_source_read
         的成功回执、锁定的 expected_units 和项目一致性做硬门禁，未绑定或 case_ids 越界直接拒绝本次下发。
+    case_matrix:
+      type: object
+      description: 显式数据矩阵，按用例ID或脚本路径映射到[{id, inputs}]。每行独立执行和报告，不默认展开全部维度组合。
     case_inputs:
       type: object
       description: 按 case_id 或脚本路径传入业务对象与 account_id，禁止传凭据；每例 16KiB，总共 64KiB。

@@ -11,7 +11,7 @@ from typing import Any
 
 _KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
 _APP_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,120}$")
-_PLATFORMS = frozenset({"android", "ios", "web", "mac", "win"})
+_PLATFORMS = frozenset({"android", "ios", "web", "mac", "win", "api"})
 _IDENTITY = ("package", "bundle_id", "url")
 _SECRET_WORDS = ("password", "passwd", "token", "otp", "secret", "key", "credential")
 _MAX_APPS = 32

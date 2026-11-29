@@ -32,7 +32,7 @@ def reduce_receipts(state, tasks, *, owner):
         if unit not in state.get('expected_units', []):
             continue
         row = {'unit': unit, 'target_id': target_id, 'task_id': task_id,
-               'admitted_at': (state['task_contexts'][task_id]).get('admitted_at', ''), 'target': deepcopy(execution['target']), 'status': 'pending', 'disposition': 'unconfirmed'}
+               'admitted_at': (state['task_contexts'][task_id]).get('admitted_at', ''), 'target': deepcopy(execution['target']), 'inputs_hash': execution.get('inputs_hash', ''), 'status': 'pending', 'disposition': 'unconfirmed'}
         task = tasks.get(task_id)
         if task:
             try:
@@ -41,7 +41,9 @@ def reduce_receipts(state, tasks, *, owner):
                 row['reason_code'] = 'formal_verification_context_mismatch'
             else:
                 matches = [case for case in task.get('cases') or [] if case.get('case_id') == unit
-                           and case.get('sn') == execution['sn']]
+                           and case.get('sn') == execution['sn']
+                           and case.get('execution_target_id', target_id) == target_id
+                           and digest(case.get('execution_contract') or {}) == execution.get('contract_hash', digest(execution.get('contract', {})))]
                 if len(matches) == 1:
                     case = matches[0]
                     contract = case.get('execution_contract') or {}
@@ -50,7 +52,9 @@ def reduce_receipts(state, tasks, *, owner):
                     if valid:
                         row['status'] = result(case, task)
                         receipt = next((r for r in project(task)['case_receipts']
-                                        if r['case_id'] == unit and r['sn'] == execution['sn']), {})
+                                        if r['case_id'] == unit and r['sn'] == execution['sn']
+                                        and r.get('session_id') == case.get('session_id')
+                                        and r.get('attempt_id') == case.get('attempt_id')), {})
                         row.update(disposition=receipt.get('disposition', 'unconfirmed'),
                                    receipt_id=receipt.get('receipt_id', ''),
                                    reason_code=receipt.get('reason_code', ''),
@@ -61,6 +65,17 @@ def reduce_receipts(state, tasks, *, owner):
                         row['executed'] = bool(case.get('case_body_started') is True and case.get('record_source') == 'scout')
                         from mino_nexus.contract.execution_evidence import bound
                         row['implemented'] = bound(case, task)
+                        row['evidence_bound'] = row['implemented']
+                        row['inputs_hash'] = contract.get('inputs_hash', '')
+                        if row['evidence_bound']:
+                            row['obligation_results'] = deepcopy((case.get('execution_evidence') or {}).get('obligation_results', []))
+                            if not row['obligation_results'] and not (case.get('test_report') or {}).get('items_truncated'):
+                                index = {p['id']: p for p in state.get('obligation_index', {}).get(unit, [])}
+                                for item in (case.get('test_report') or {}).get('items', []):
+                                    for part in item.get('obligations', []):
+                                        if part['id'] in index:
+                                            row['obligation_results'].append({**deepcopy(index[part['id']]), 'status': part['status'],
+                                                'observation_id': item.get('observation_id', ''), 'checker': 'legacy_clause_evidence'})
                         from mino_nexus.contract.execution_evidence import judged
                         row['judged'] = judged(case, task)
                         row['finished_at'] = case.get('finished_at', '')
@@ -73,9 +88,10 @@ def reduce_receipts(state, tasks, *, owner):
     for target in state.get('target_matrix', []):
         for unit in target['case_ids']:
             rows = by_unit.setdefault(unit, [])
-            if not any(all(r['target'].get(k) == target.get(k) for k in ('app_id', 'platform', 'environment', 'surface', 'build')) for r in rows):
+            from mino_nexus.contract.workflow_results import target_matches
+            if not any(target_matches(target, r['target'], r.get('inputs_hash', '')) for r in rows):
                 rows.append({'unit': unit, 'target_id': '', 'task_id': '', 'target': deepcopy(target),
-                             'status': 'pending', 'disposition': 'unconfirmed', 'reason_code': 'target_not_admitted'})
+                             'inputs_hash': target.get('inputs_hash', ''), 'status': 'pending', 'disposition': 'unconfirmed', 'reason_code': 'target_not_admitted'})
     dispositions = {}
     priority = ('product_mismatch', 'bug', 'script_repair', 'source_repair', 'build_mismatch',
                 'precondition_creatable', 'precondition_historical', 'accepted_difference', 'unconfirmed')

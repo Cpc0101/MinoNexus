@@ -11,7 +11,7 @@ def application_channels(document, apps):
     doc = deepcopy(document)
     channels = doc.setdefault("channels", [])
     presets = {"android": ("package", "com.example.app"), "ios": ("bundle", "com.example.ios"),
-               "web": ("base_url", "https://"),
+               "web": ("base_url", "https://"), "api": ("base_url", "https://api.example.com"),
                "mac": ("bundle", "com.example.desktop"), "win": ("path", "完整 EXE 路径或 AUMID")}
     for app in apps:
         aid = str(app["id"])
@@ -28,7 +28,7 @@ def application_channels(document, apps):
             while any(c.get("id") == cid for c in channels):
                 cid = f"{stem}_{n}"
                 n += 1
-            channels.append({"id": cid, "app_id": aid, "kind": "web" if platform == "web" else "app",
+            channels.append({"id": cid, "app_id": aid, "kind": {"web": "web", "api": "api"}.get(platform, "app"),
                              "platform": platform, "alias": "", "app_identifier": cid.split('.', 1)[1],
                              "third_party": False, "label": app.get("name") or aid,
                              "field": field, "placeholder": placeholder})
