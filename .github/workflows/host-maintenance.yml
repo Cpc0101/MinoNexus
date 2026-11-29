@@ -66,11 +66,32 @@ jobs:
           echo '== backups =='
           ls -lhS "$TENCENT_DEPLOY_DIR/backups" 2>/dev/null | head -n 20 || true
           echo '== data volume contents =='
-          docker run --rm -v mino-production_mino-data:/data alpine:3.20 \
+          docker exec mino-production-nexus-1 \
             sh -c 'df -h /data; du -sh /data/* 2>/dev/null | sort -h | tail -n 20' 2>&1 | tail -n 30 || true
           echo '== nexus logs =='
           docker logs --tail 40 mino-production-nexus-1 2>&1 | tail -n 40 || true
           REMOTE
+
+      - name: Report release identity and quality catalog without starting another writer
+        if: inputs.task == 'report'
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/maintenance -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "cd '$TENCENT_DEPLOY_DIR' && docker compose exec -T nexus python -" <<'PY'
+          import json, sqlite3
+          from mino_nexus.core.build_info import BUILD
+          from mino_nexus.core.schema_migrations import SCHEMA_VERSION, QUALITY_TABLES
+          from mino_nexus.api.rMcp import _tools_payload
+          tools = _tools_payload()
+          quality = [row['name'] for row in tools if row['name'].startswith('quality_')]
+          with sqlite3.connect('file:/data/mino.db?mode=ro', uri=True) as db:
+              version = db.execute('PRAGMA user_version').fetchone()[0]
+              integrity = db.execute('PRAGMA quick_check').fetchall()
+              assert version == SCHEMA_VERSION and integrity == [('ok',)]
+              counts = {name: db.execute('SELECT COUNT(*) FROM "' + name + '"').fetchone()[0] for name in QUALITY_TABLES}
+          assert len(quality) == 26 and len(set(quality)) == 26
+          print(json.dumps({'build': BUILD, 'schema': version, 'integrity': 'ok', 'quality_tables': counts, 'quality_mcp_tools': quality}, sort_keys=True))
+          PY
 
       - name: Reclaim unused container images older than two days
         if: inputs.task == 'deep-disk'
