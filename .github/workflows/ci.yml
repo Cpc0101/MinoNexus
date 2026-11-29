@@ -36,7 +36,9 @@ jobs:
       - name: Check agent quality contracts
         run: python -B tools/check_agent_quality_contracts.py
       - name: Check versioned quality assets and schema migration
-        run: python -B tools/check_versioned_quality.py
+        run: |
+          python -B tools/check_versioned_quality.py
+          python -B tools/check_schema_migrations.py
       - name: Check Agent task board contracts
         run: python -B tools/check_agent_task_board.py
       - name: Check requirement progress contracts

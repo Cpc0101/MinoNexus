@@ -287,12 +287,12 @@ def main():
         migrated = subprocess.run([sys.executable, '-c', '''
 import mino_nexus.startup
 from mino_nexus.core.database import ensure_db, engine
-from mino_nexus.core.schema_migrations import QUALITY_TABLES
+from mino_nexus.core.schema_migrations import QUALITY_TABLES, SCHEMA_VERSION
 from sqlalchemy import inspect, text
 ensure_db()
 assert set(QUALITY_TABLES) <= set(inspect(engine).get_table_names())
 with engine.connect() as db:
-    assert db.exec_driver_sql('PRAGMA user_version').scalar() == 16
+    assert db.exec_driver_sql('PRAGMA user_version').scalar() == SCHEMA_VERSION
     assert db.exec_driver_sql('SELECT count(*) FROM projects').scalar() == 1
     assert db.execute(text("SELECT expected_raw FROM project_cases WHERE case_id='C1'")).scalar() == 'M2 allowed'
 print('PASS: additive version-15 migration preserves old-domain rows')
