@@ -10,7 +10,7 @@ STAGES = ("analysis", "authoring", "preparation", "verification")
 OUTCOMES = ("progress", "blocked", "complete", "failed", "deferred")
 VERIFICATION_NOTE = "Agent progress is not a test verdict; verify assertions in the original Scout task."
 DONE_STATUSES = {"implemented", "path_validated", "formal_verified"}
-TERMINAL_STATUSES = {"blocked", "failed", "deferred"}
+TERMINAL_STATUSES = set()
 DISPOSITIONS = {"verified", "product_mismatch", "bug", "accepted_difference", "script_repair", "source_repair",
                 "precondition_creatable", "precondition_historical", "build_mismatch", "unconfirmed"}
 FINDING_FIELDS = ("finding_id", "kind", "strict", "case_id", "title", "steps", "case_text", "expected", "actual", "evidence")
@@ -92,7 +92,7 @@ def time_budget(state: dict, now: str) -> dict:
 
 
 def _fold_wording(value: str) -> str:
-    return "".join(ch for ch in str(value).casefold() if ch.isalnum())
+    return "".join(ch for ch in str(value).casefold() if not ch.isspace())
 
 
 def _wording_parts(value: str) -> list[str]:
@@ -113,7 +113,7 @@ def wording_only_difference(expected: str, actual: str) -> bool:
             folded = _fold_wording(part)
             if len(folded) < 8:
                 continue
-            if folded == other_fold or folded in other_fold:
+            if folded == other_fold:
                 folds.append(folded)
     return bool(folds)
 
@@ -129,7 +129,7 @@ def normalize_finding(value: Any, expected: list[str]) -> dict:
         raise ValueError("Invalid finding kind")
     if value["strict"] and kind != "bug":
         raise ValueError("Required copy or UI position cannot be recorded as an accepted difference")
-    if kind == "bug" and any(wording_only_difference(value.get(key, ""), value.get("actual", "")) for key in ("expected", "case_text")):
+    if kind == "bug" and not value["strict"] and any(wording_only_difference(value.get(key, ""), value.get("actual", "")) for key in ("expected", "case_text")):
         raise ValueError("Spacing, case, or joined words are an accepted difference, not a defect")
     case_id = text(value["case_id"], "case_id", 128)
     if case_id not in expected:
@@ -248,21 +248,22 @@ def _classified(attempts: list[dict], unit: str) -> str:
     return disposition
 
 
-_CLOSED = {"bug", "product_mismatch", "build_mismatch", "precondition_historical", "precondition_creatable",
-           "script_repair", "accepted_difference", "source_repair"}
+_CLOSED = {"bug", "product_mismatch"}
 
 
-def _effective(attempts: list[dict], unit: str, observed: dict) -> str:
-    kind = _classified(attempts, unit)
-    if kind:
-        return kind
-    raw = str(observed.get(unit) or "")
-    if raw in {"script_repair", "accepted_difference"} and any(
-            item.get("unit") == unit and item.get("stage") == "authoring" and item.get("outcome") == "complete" for item in attempts):
-        return "script_rerun"
-    if raw == "precondition_creatable" and any(
-            item.get("unit") == unit and item.get("stage") == "preparation" and item.get("outcome") == "complete" for item in attempts):
-        return "ready_to_verify"
+def _effective(attempts: list[dict], unit: str, observed: dict, receipts=None) -> str:
+    raw = str(observed.get(unit) or '')
+    if not raw:
+        return _classified(attempts, unit)
+    rows = (receipts or {}).get(unit, [])
+    timestamps = [r.get('finished_at') or r.get('admitted_at') for r in rows]
+    watermark = max((_time(t) for t in timestamps if t), default=float('inf'))
+    later = [a for a in attempts if a.get('unit') == unit and a.get('outcome') == 'complete'
+             and a.get('finished_at') and _time(a['finished_at']) > watermark]
+    if raw in {'script_repair', 'accepted_difference', 'verified', 'product_mismatch', 'bug'} and any(a['stage'] == 'authoring' for a in later):
+        return 'script_rerun'
+    if raw in {'precondition_creatable', 'build_mismatch'} and any(a['stage'] == 'preparation' for a in later):
+        return 'ready_to_verify'
     return raw
 
 
@@ -272,24 +273,51 @@ def coverage(state: dict) -> dict:
     attempts = state["attempts"]
     observed = state.get("observed_dispositions") or {}
     states = {unit: _unit_state(attempts, unit) for unit in expected}
-    kinds = {unit: _effective(attempts, unit, observed) for unit in expected}
-    closed = {unit: states[unit]["terminal"] or kinds[unit] in _CLOSED for unit in expected}
-    verified = {unit: states[unit]["formal_verified"] or kinds[unit] == "verified" for unit in expected}
+    kinds = {unit: _effective(attempts, unit, observed, state.get("execution_receipts")) for unit in expected}
+    receipts = state.get("execution_receipts") or {}
+    verified = {unit: kinds[unit] == "verified" and bool(receipts.get(unit)) and all(
+        row.get("status") == "passed" and row.get("disposition") == "verified" for row in receipts[unit]) for unit in expected}
+    closed = {unit: bool(receipts.get(unit)) and all(row.get("judged") for row in receipts[unit])
+              and not any(r.get("resource_isolated") or r.get("execution_started") == "unknown"
+                          or r.get("business_baseline_pending") for r in receipts[unit]) and (verified[unit] or kinds[unit] in _CLOSED) for unit in expected}
+    for unit in expected:
+        if receipts.get(unit) and all(r.get('implemented') for r in receipts[unit]):
+            states[unit]['implemented'] = True
     missing = [unit for unit in expected if not states[unit]["implemented"] and not closed[unit] and not verified[unit]]
     verification_missing = [unit for unit in expected if not verified[unit] and not closed[unit]]
-    blocked = [unit for unit in expected if closed[unit]]
+    blocked = [unit for unit in expected if not verified[unit] and (
+        kinds[unit] not in {"", "unconfirmed"} or any(a["unit"] == unit and a.get("outcome") in {"blocked", "failed", "deferred"} for a in attempts))]
     groups = {name: [unit for unit in expected if kinds[unit] == name] for name in (
         "product_mismatch", "bug", "accepted_difference", "script_repair", "source_repair", "precondition_creatable",
         "precondition_historical", "build_mismatch", "script_rerun", "ready_to_verify", "unconfirmed")}
     implementation_complete = not missing
     verification_complete = not verification_missing
     # Unfixed scripts and creatable prerequisites are not formal reruns. Repaired scripts are.
-    next_units = missing[:10] if missing else verification_missing[:10]
+    next_actions = []
+    active_units = {a["unit"] for a in attempts if not a.get("outcome")}
+    action_kinds = {"script_repair": ("authoring", "repair_script"), "source_repair": ("analysis", "repair_source"),
+                    "accepted_difference": ("analysis", "review_difference"), "precondition_creatable": ("preparation", "prepare_data"),
+                    "precondition_historical": ("preparation", "request_historical_sample"), "build_mismatch": ("preparation", "prepare_build"),
+                    "product_mismatch": ("analysis", "review_remaining_assertions"),
+                    "bug": ("analysis", "review_remaining_assertions")}
+    for unit in expected:
+        if closed[unit] or unit in active_units:
+            continue
+        stage, action = action_kinds.get(kinds[unit], ("authoring", "implement") if unit in missing else ("verification", "run_formal"))
+        unknown = [a["task_id"] for a in attempts if a["unit"] == unit and a.get("write_outcome") == "unknown" and a["attempt_id"] not in state.get("resolutions", {})]
+        unknown += [r['task_id'] for r in receipts.get(unit, []) if r.get('resource_isolated') or r.get('execution_started') == 'unknown' or r.get('business_baseline_pending')]
+        unknown = sorted(set(unknown))
+        if unknown:
+            stage, action = "preparation", "reconcile_original_attempt"
+        next_actions.append({"unit": unit, "stage": stage, "action": action, "reason": kinds[unit] or "pending",
+                             "dependencies": unknown, "targets": receipts.get(unit, [])})
+    next_units = [row["unit"] for row in next_actions[:10]]
     implemented = sum(states[unit]["implemented"] for unit in expected)
     formal_verified = sum(verified[unit] for unit in expected)
     disposition_counts = {name: len(units) for name, units in groups.items()}
     disposition_counts["verified"] = formal_verified
-    testing_closed = bool(expected) and not missing and not verification_missing and not groups["script_repair"] and not groups["accepted_difference"] and not groups["precondition_creatable"]
+    testing_closed = bool(expected) and all(closed.values()) and not any(not a.get("outcome") for a in attempts) and not any(
+        a.get("write_outcome") == "unknown" and a["attempt_id"] not in state.get("resolutions", {}) for a in attempts)
     return {
         "expected": len(expected),
         "declared": sum(unit in declared for unit in expected),
@@ -319,6 +347,13 @@ def coverage(state: dict) -> dict:
         "complete": implementation_complete,
         "accounted": not missing,
         "next_units": next_units,
+        "next_actions": next_actions,
+        "executed": sum(bool(receipts.get(u)) and all(r.get("executed") for r in receipts[u]) for u in expected),
+        "fully_judged": sum(bool(receipts.get(u)) and all(r.get("judged") for r in receipts[u]) for u in expected),
+        "deferred_units": [u for u in expected if any(a["unit"] == u and a.get("outcome") == "deferred" for a in attempts) and not closed[u]],
+        "execution_total": sum(len(v) for v in receipts.values()),
+        "execution_executed": sum(bool(r.get("executed")) for v in receipts.values() for r in v),
+        "execution_judged": sum(bool(r.get("judged")) for v in receipts.values() for r in v),
     }
 
 
@@ -330,6 +365,13 @@ def summary(state: dict, now: str | None = None) -> dict:
     declared = set(state["units"])
     unknown = [{k: a[k] for k in ("unit", "attempt_id", "task_id")}
                for a in attempts if a["write_outcome"] == "unknown" and a["attempt_id"] not in state["resolutions"]]
+    for unit, receipts in (state.get('execution_receipts') or {}).items():
+        for receipt in receipts:
+            if (receipt.get('resource_isolated') or receipt.get('execution_started') == 'unknown'
+                    or receipt.get('business_baseline_pending')):
+                item = {'unit':unit, 'attempt_id':receipt.get('attempt_id', ''), 'task_id':receipt['task_id']}
+                if item not in unknown:
+                    unknown.append(item)
     for unit in expected:
         progress = {}
         for stage in STAGES:
@@ -360,6 +402,7 @@ def summary(state: dict, now: str | None = None) -> dict:
             "help_requests": [{**r, "answer": state.get("answers", {}).get(r["attempt_id"])} for r in requests],
             "task_contexts": deepcopy(state.get("task_contexts", {})),
             "contexts": deepcopy(state.get("contexts", [])), "reports": deepcopy(state.get("reports", [])),
+            "target_matrix": deepcopy(state.get("target_matrix", [])), "execution_receipts": deepcopy(state.get("execution_receipts", {})),
             "findings": deepcopy(state.get("findings", [])),
             "closeout": state.get("closeout", ""),
             "delivery_status": state.get("delivery_status", "in_progress"),
@@ -368,7 +411,7 @@ def summary(state: dict, now: str | None = None) -> dict:
             "source_read_id": state.get("source_read_id", ""), "project_id": state.get("project_id", ""),
             "expected_units": expected, "coverage": coverage(state), "stages": stages, "units": rows,
             "attempts_used": len(attempts), "total_remaining": max(0, state["total_budget"] - len(attempts)),
-            "unresolved_writes": unknown, "independent_units": [u for u in independent if u not in {a["unit"] for a in unknown}],
+            "unresolved_writes": unknown, "independent_units": [r["unit"] for r in coverage(state)["next_actions"] if not r["dependencies"]],
             "attempts": deepcopy(attempts), "resolutions": deepcopy(state["resolutions"]), "verification_note": VERIFICATION_NOTE}
 
 
@@ -459,6 +502,31 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             if state.get("project_id") and state["project_id"] != project_id:
                 raise ValueError("Existing workflow project differs")
             state["project_id"] = project_id
+        state.pop('case_sources', None)
+        if "target_matrix" in args:
+            matrix = args["target_matrix"]
+            if not isinstance(matrix, list) or len(matrix) > 128:
+                raise ValueError("workflow_target_matrix_invalid")
+            seen = set()
+            for target in matrix:
+                if not isinstance(target, dict) or set(target) != {'case_ids', 'app_id', 'platform', 'environment', 'surface', 'build'}:
+                    raise ValueError('workflow_target_matrix_invalid')
+                ids = unit_list(target['case_ids'], 'target_matrix.case_ids')
+                if not set(ids) <= set(expected_units) or any(not isinstance(target[k], str) or len(target[k]) > 200
+                        for k in ('app_id', 'platform', 'environment', 'surface', 'build')):
+                    raise ValueError('workflow_target_matrix_invalid')
+                if not target['app_id'].strip() or not target['environment'].strip() or target['platform'] not in {'android', 'ios', 'web', 'mac', 'win'}:
+                    raise ValueError('workflow_target_matrix_invalid')
+                key = tuple(target[k] for k in ('app_id', 'platform', 'environment', 'surface', 'build'))
+                for unit in ids:
+                    if (unit, key) in seen:
+                        raise ValueError('workflow_target_matrix_duplicate')
+                    seen.add((unit, key))
+            if matrix and {unit for unit, _ in seen} != set(expected_units):
+                raise ValueError('workflow_target_matrix_incomplete')
+            if state.get("target_matrix") and state["target_matrix"] != matrix:
+                raise ValueError("workflow_target_matrix_locked")
+            state["target_matrix"] = deepcopy(matrix)
         state.update(time_limits)
         state["units"] = sorted(set(state["units"]) | set(units))
         return state, summary(state, now)
@@ -545,7 +613,7 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         note = text(args.get("note", ""), "note", required=False)
         if outcome not in OUTCOMES or write_outcome not in {"known", "unknown"}:
             raise ValueError("Unsupported outcome")
-        if outcome in {"blocked", "failed"} and not blocker:
+        if outcome in {"blocked", "failed", "deferred"} and (not blocker or not evidence and not attempt.get("evidence")):
             raise ValueError("Blocked/failed investigation must name its concrete blocker")
         disposition = text(args.get("disposition", ""), "disposition", 64, required=False)
         if disposition and disposition not in DISPOSITIONS:

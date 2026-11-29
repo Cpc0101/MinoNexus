@@ -193,6 +193,19 @@ def _resolve_successful_read(db, read_id, owner_user_id):
         or sorted(receipt_units) != expected_units
     ):
         raise ValueError("source_read_units_mismatch")
+    from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
+    snapshot = db.get(CaseSourceSnapshot, read_id)
+    case_sources = {}
+    if snapshot is None or snapshot.content_hash != content_hash or snapshot.source_id != source.source_id or snapshot.project_id != source.project_id:
+        raise ValueError('source_read_snapshot_required')
+    if snapshot is not None:
+        for item in snapshot.rows:
+            fields = item['fields']
+            source_text = {'case_id': item['number'], 'preconditions': str(fields.get('precondition') or '').strip(),
+                           'steps': str(fields.get('steps_raw') or '').strip(), 'expectations': str(fields.get('expected_raw') or '').strip()}
+            case_sources[item['number']] = {'text': source_text, 'text_hash': digest(source_text)}
+    if set(case_sources) != set(expected_units):
+        raise ValueError('source_read_snapshot_units_mismatch')
     return {
         "project_id": source.project_id,
         "source_id": source.source_id,
@@ -203,6 +216,7 @@ def _resolve_successful_read(db, read_id, owner_user_id):
         "source": _canonical_source(source),
         "expected_units": expected_units,
         "receipt": receipt,
+        "case_sources": case_sources,
     }
 
 

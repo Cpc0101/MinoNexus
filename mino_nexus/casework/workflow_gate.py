@@ -66,4 +66,65 @@ def require_run_scope(
             "source_read_id": read_id,
             "expected_units": locked,
             "requested_units": sorted(requested),
+            "source_content_hash": canonical["content_hash"],
+            "case_sources": canonical.get("case_sources", {}),
         }
+
+
+def register_task(owner_user_id, task, *, db=None):
+    """Persist immutable target admissions; no execution results are inferred here."""
+    from copy import deepcopy
+    from mino_nexus.contract.quality import digest, bounded
+    from sqlalchemy import text
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.agent_workflow import AgentWorkflow
+    binding = task.get('workflow_binding') or {}
+    if not binding:
+        return
+    if db is None:
+        with session_scope() as transaction:
+            transaction.execute(text('BEGIN IMMEDIATE'))
+            return register_task(owner_user_id, task, db=transaction)
+    row = db.get(AgentWorkflow, (owner_user_id, binding['workflow_id']))
+    if row is None:
+        raise RunScopeRejected('workflow_not_found')
+    state = deepcopy(row.state)
+    if (binding.get('source_read_id') != state.get('source_read_id') or
+            binding.get('source_content_hash') != (state.get('source') or {}).get('content_hash')):
+        raise RunScopeRejected('workflow_source_changed')
+    if task.get('project_id') != state.get('project_id') or task.get('owner_user_id') != owner_user_id:
+        raise RunScopeRejected('workflow_admission_scope_mismatch')
+    if not state.get('target_matrix'):
+        first = task['cases'][0]['execution_contract']['target']
+        state['target_matrix'] = [{'case_ids': list(state['expected_units']), **{k: first[k] for k in ('app_id', 'platform', 'environment', 'surface', 'build')}}]
+    executions = []
+    for case in task['cases']:
+        if case['case_id'] not in state['expected_units']:
+            raise RunScopeRejected('case_not_in_workflow_scope')
+        contract = case['execution_contract']
+        declared = [t for t in state.get('target_matrix', []) if case['case_id'] in t['case_ids']]
+        if declared and not any(all(contract['target'].get(k) == target.get(k) for k in ('app_id', 'platform', 'environment', 'surface', 'build')) for target in declared):
+            raise RunScopeRejected('workflow_target_scope_mismatch')
+        executions.append({'unit': case['case_id'], 'sn': case['sn'], 'target_id': case['execution_target_id'],
+                           'target': contract['target'], 'contract_hash': digest(contract), 'script_commit': contract['script_commit']})
+    contexts = state.setdefault('task_contexts', {})
+    task_id = task['run_id']
+    if task_id in contexts:
+        if contexts[task_id]['executions'] != executions:
+            raise RunScopeRejected('workflow_admission_conflict')
+        return
+    contexts[task_id] = {'sequence': max((c.get('sequence', 0) for c in contexts.values()), default=0) + 1,
+                        'executions': executions, 'revision': task['revision'], 'app_id': task['app_id'],
+                        'env_profile': task['env_profile'], 'admitted_at': task['started_at']}
+    for execution in executions:
+        rows = state.setdefault('execution_receipts', {}).setdefault(execution['unit'], [])
+        rows[:] = [r for r in rows if r.get('target_id') != execution['target_id']]
+        rows.append({'unit': execution['unit'], 'target_id': execution['target_id'], 'task_id': task_id,
+                     'target': execution['target'], 'status': 'pending', 'disposition': 'unconfirmed',
+                     'admitted_at': task['started_at'], 'executed': False, 'judged': False})
+        state.setdefault('observed_dispositions', {})[execution['unit']] = 'unconfirmed'
+    bounded(state, maximum=2_000_000)
+    state['delivery_status'] = 'in_progress'
+    row.state, row.revision = state, row.revision + 1
+    from mino_nexus.contract.quality import now
+    row.updated_at = now()

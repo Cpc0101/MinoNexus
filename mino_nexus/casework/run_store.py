@@ -203,7 +203,7 @@ def _upsert_run(doc: dict[str, Any]) -> None:
             if frozen.get("cancel_requested"):
                 doc["cancel_requested"] = True
             for field in ("owner_user_id", "plugin_user_id", "client_request_id", "request_digest", "derived_from",
-                          "source_context", "debug_origin", "execution_kind", "workspace", "debug_app_key", "debug_node_id", "debug_start_request", "case_inputs", "requested_total", "skipped_cases", "coverage", "sns", "device_targets", "platforms_by_sn",
+                          "workflow_binding", "quality_binding", "revision", "expected_build", "source_context", "debug_origin", "execution_kind", "workspace", "debug_app_key", "debug_node_id", "debug_start_request", "case_inputs", "requested_total", "skipped_cases", "coverage", "sns", "device_targets", "platforms_by_sn",
                           "environment_baseline_digest", "execution_policy", "execution_selection", "retry_contract"):
                 if field in frozen:
                     doc[field] = copy.deepcopy(frozen[field])
@@ -213,7 +213,7 @@ def _upsert_run(doc: dict[str, Any]) -> None:
                 raise ValueError("run_execution_selection_immutable")
             for case in doc.get("cases") or []:
                 original_case = before.get(case.get("execution_unit_id")) or {}
-                for field in ("case_id", "sn", "execution_unit_id", "frozen_identity", "source_revision_id", "v5_publication", "retry_count", "retry_of", "retry_of_execution_unit_id", "attempt_deadline_at"):
+                for field in ("execution_contract", "execution_target_id", "expected_build", "inputs", "script_path", "case_id", "sn", "execution_unit_id", "frozen_identity", "source_revision_id", "v5_publication", "retry_count", "retry_of", "retry_of_execution_unit_id", "attempt_deadline_at"):
                     if field in original_case:
                         case[field] = copy.deepcopy(original_case[field])
         if previous is not None and previous.status not in _TASK_LIVE:
@@ -225,6 +225,9 @@ def _upsert_run(doc: dict[str, Any]) -> None:
         if reconciliations:
             doc["write_reconciliation"] = reconciliations
         admit_in_transaction(db, doc)
+        if doc.get('workflow_binding'):
+            from mino_nexus.casework.workflow_gate import register_task
+            register_task(doc['owner_user_id'], doc, db=db)
         db.merge(_run_row(doc))
 
 
@@ -246,6 +249,7 @@ def _trim_runs(keep: int = _KEEP_RUNS) -> None:
         from mino_nexus.casework.run_write_safety import unresolved
         referenced = {str(row[0]) for row in conn.execute(text("SELECT run_id FROM run_admissions"))}
         referenced.update(str(row[0]) for row in conn.execute(text("SELECT json_extract(payload, '$.derived_from') FROM app_regression_runs WHERE json_extract(payload, '$.derived_from') IS NOT NULL")))
+        referenced.update(str(row[0]) for row in conn.execute(text("SELECT tasks.key FROM agent_workflows, json_each(state, '$.task_contexts') AS tasks")))
         ids = [str(r[0]) for r in old if r and r[0] and str(r[0]) not in referenced and not unresolved(_parse_payload(r[1]))]
         if not ids:
             return
@@ -541,7 +545,7 @@ _CASE_BRIEF_KEYS = (
     "session_id", "duration_ms", "attempt_id", "record_source", "record_node_id",
     "detail_availability", "status_sync_at", "summary_version", "assertions", "source_coverage",
     "elapsed_ms", "module", "platform", "hitl", "test_report", "run_purpose",
-    "execution_started", "started_at", "finished_at", "sealed", "last_event_seq", "reason_code", "source_hash", "script_path", "revision",
+    "execution_started", "started_at", "finished_at", "sealed", "last_event_seq", "reason_code", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "script_path", "revision",
     "failure_stage", "case_step", "session_state", "session_age_ms", "command", "active_command",
 )
 
@@ -972,7 +976,7 @@ def refresh_scout_case(record: dict[str, Any], **fields: Any) -> dict[str, Any]:
         "session_state", "session_age_ms", "command", "active_command",
         "summary", "reason_code", "failure_stage", "elapsed_ms", "execution_started",
         "started_at", "finished_at", "sealed", "last_event_seq", "run_purpose", "revision",
-        "assertions", "source_coverage", "source_hash", "resource_isolated", "test_report",
+        "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "resource_isolated", "test_report",
         "data_outputs", "data_missing", "resource_resolution", "session_id", "attempt_id",
         "record_node_id", "record_source", "detail_availability", "status_sync_at", "summary_version", "status",
     }

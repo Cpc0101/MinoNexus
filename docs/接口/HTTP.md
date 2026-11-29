@@ -749,6 +749,8 @@ Nexus内置Agent由 handle_utterance / continue_request / run_tool 的真实执�
 
 记录不保存完整参数、模型私密思维链或Scout图片。工具回执保存起止、耗时、状态码、reason_code、已核实对象引用；调用返回成功不代表测试通过。外部客户端本地分析、写文件和其他工具必须显式上报，不由workflow记录推断。服务端不能擅自唤醒外部Agent。
 
+外部 Agent 关联工作流时，终态事件先要求封存最终报告。`completed` 另要求每个关联工作流 `coverage.testing_closed=true`、无未知写入且交付不是 `delivered_with_gaps`；待执行、待修脚本和可建立前置不能标完成。`delivered_with_findings` 可完成整项处理但不表示全通过，`all_verified` 仍单独核对。`failed` / `cancelled` 可保留有缺口的最终报告。门禁仅约束服务端状态，不证明外部聊天已显示报告，也不能拦截客户端自行输出的收尾文字。
+
 
 Agent 任务 start/get/list 返回 board_url（账号配置或 MINO_WORKBENCH_PUBLIC_URL，支持 HTTPS 域名）与 startup_message；固定入口 /testing/agents?agentTask=… 不依赖项目选择，仍校验账号归属。客户端必须在业务动作前展示启动消息；空地址明确未配置。case_receipts 模板2包含完整身份/环境/预期/实际/证据/下一步，未知字段不推断，错误摘要不能充当证据引用。保存报告与返回消息不证明外部客户端已展示。
 

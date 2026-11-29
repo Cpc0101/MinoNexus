@@ -96,6 +96,15 @@ def dispatch_script_case(
                 failure_stage="admission",
                 started="no",
             )
+    if node is not None and doc.get('execution_kind') != 'debug':
+        if not any(r.get('id') == 'case.execution' and r.get('contract_version') == 1 for r in (getattr(node, 'runtime_capabilities', None) or []) if isinstance(r, dict)):
+            return _outcome('blocked', '目标 Scout 缺执行证据硬门禁', t0, reason_code='case_execution_runtime_required', failure_stage='admission', started='no')
+        if case.get('execution_contract'):
+            from mino_nexus.casework.execution_contracts import verify_environment
+            try:
+                verify_environment(doc)
+            except ValueError as exc:
+                return _outcome('blocked', str(exc), t0, reason_code='execution_environment_changed', failure_stage='admission', started='no')
     if doc.get("debug_origin"):
         from mino_nexus.loop.debug_cases import _call
         try:
@@ -170,7 +179,8 @@ def dispatch_script_case(
                         inputs=case.get("inputs") or {},
                         source_context=doc.get("source_context") or {},
                         web_capabilities=capabilities,
-                        expected_build=str(doc.get("expected_build") or ""),
+                        expected_build=str(case.get("expected_build") or doc.get("expected_build") or ""),
+                        execution_contract=case.get("execution_contract") or {},
                     )))
                     body = P.dump_script_run(payload)
                     admission = ScriptAdmission(
@@ -200,11 +210,11 @@ def dispatch_script_case(
                         params=body,
                         timeout_sec=budget,
                         executor_order=[],
-                        device_hint=_device_hint(
+                        device_hint={**_device_hint(
                             node, sn, effective_platform,
                             str(getattr(ctx, "env_profile", "") or ""),
                             app_id, project_id=project_id,
-                        ),
+                        ), "package": package, "surface": ctx.env_surface},
                     )
                     result = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=budget))
                     steps = list(admission.steps)
@@ -213,7 +223,7 @@ def dispatch_script_case(
                     else:
                         result_data = getattr(result, "data", None) or {}
                         data_summary = P.validate_data_summary(result_data)
-                        data_summary.update({key: result_data[key] for key in ("run_purpose", "assertions", "source_coverage", "source_hash", "started_at", "finished_at") if key in result_data})
+                        data_summary.update({key: result_data[key] for key in ("run_purpose", "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "started_at", "finished_at") if key in result_data})
                         if "test_report" in result_data:
                             from mino_nexus.contract.business_report import normalize_test_report
                             data_summary["test_report"] = normalize_test_report(result_data["test_report"])
@@ -370,6 +380,8 @@ def list_requirement_scripts(
         data = {**extra, **data}
     block = data.get("script_list") if isinstance(data.get("script_list"), dict) else {}
     rows = block.get("cases") if isinstance(block.get("cases"), list) else []
+    if block.get("revision") != revision:
+        raise ValueError("script_listing_revision_mismatch")
     found: list[dict[str, str]] = []
     for row in rows:
         if not isinstance(row, dict):
@@ -446,3 +458,26 @@ def _asset_holder_error(project_id, node, inputs):
         if holder and holder != str(node.node_id):
             return "asset_not_on_this_scout"
     return ""
+
+
+def resolve_script_revision(*, sn, platform, repo_url, branch, revision='', run_id=''):
+    import re
+    if re.fullmatch(r'[0-9a-fA-F]{40}|[0-9a-fA-F]{64}', revision):
+        return revision.lower()
+    from mino_nexus.resources.node_registry import get_registry
+    node, reason = get_registry().resolve(sn)
+    if node is None or node.send is None:
+        raise ValueError(reason or 'script_revision_node_unavailable')
+    request = P.Execute(run_id=run_id, step_idx=-1, sn=sn, platform=platform, capability_id='script.resolve',
+        params={'repo_url': repo_url, 'branch': branch, 'revision': revision}, timeout_sec=200)
+    response = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=200))
+    if response is None or response.status != P.EventStatus.PASS:
+        raise ValueError('formal_script_revision_unresolved')
+    data = dict(response.data or {})
+    extra = response.extra or {}
+    if isinstance(extra.get('data'), dict):
+        data = {**extra['data'], **data}
+    sha = str(data.get('script_revision') or '')
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', sha):
+        raise ValueError('formal_script_revision_unresolved')
+    return sha

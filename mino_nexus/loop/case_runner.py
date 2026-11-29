@@ -106,6 +106,8 @@ def run_cases(
     debug_origin: Optional[dict[str, Any]] = None,
     workflow_id: str = "",
     quality_binding: Optional[dict[str, Any]] = None,
+    quality_baseline_id: str = "",
+    quality_context_id: str = "",
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     phases: list[tuple[str, int]] = []
@@ -121,6 +123,10 @@ def run_cases(
     from mino_nexus.casework.case_selection import select_cases_by_tags, tags_requested
     from mino_nexus.casework.case_store import normalize_case_tags
 
+    if quality_context_id and not quality_baseline_id:
+        raise ValueError("quality_baseline_required")
+    if quality_binding and quality_baseline_id:
+        raise ValueError("quality_binding_conflict")
     targets = normalize_script_targets(script_targets)
     workflow_binding: dict[str, Any] = {}
     if targets and not debug:
@@ -158,7 +164,7 @@ def run_cases(
         "requirement_id": requirement_id, "release_id": release_id, "slot_id": slot_id,
         "provider_id": provider_id, "playwright_headless": playwright_headless, "env_profile": env_profile,
         "env_surface": env_surface, "action_scheme": action_scheme, "execution_mode": execution_mode, "expected_build": expected_build,
-        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}})
+        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
     if client_request_id:
         from mino_nexus.core.database import session_scope
         from mino_nexus.models.run_admission import RunAdmission
@@ -256,6 +262,10 @@ def run_cases(
         _repo = get_repo(project_id)
         repo_public_url, repo_branch = public_url(_repo.get("url") or ""), str(_repo.get("branch") or "")
 
+    if not debug and (targets or any(c.get("script_path") for c in cases)):
+        from mino_nexus.loop.script_dispatch import resolve_script_revision
+        revision = resolve_script_revision(sn=device_sns[0] if device_sns else "", platform=platforms_by_sn.get(device_sns[0], task_platform) if device_sns else task_platform,
+            repo_url=repo_public_url, branch=repo_branch, revision=str(revision or "").strip())
     resolved_env = resolve_run_env_profile(
         env_doc,
         requested=str(env_profile or "").strip(),
@@ -267,6 +277,11 @@ def run_cases(
     packages = {target["target_package"] for target in device_targets.values()}
     env_surface_id = next(iter(surfaces)) if len(surfaces) == 1 else ""
     package = next(iter(packages)) if len(packages) == 1 else ""
+    if quality_baseline_id:
+        from mino_nexus.casework.quality_baselines import execution_binding
+        quality_binding = execution_binding(project_id, quality_baseline_id, quality_context_id,
+            app_id=str(app['id']), platform=task_platform, environment=resolved_env,
+            surface=env_surface_id, script_commit=revision)
     playbook = aas.get_playbook(app)
     run_id = run_store.new_run_id()
     if targets:
@@ -280,10 +295,19 @@ def run_cases(
             platform=str(list_platform or platform), repo_url=repo_public_url, branch=repo_branch,
             revision=str(revision or "").strip(),
         )
+        workflow_binding = require_run_scope(require_user_id(plugin_user_id or None), workflow_id,
+            project_id=project_id, targets=[{"requirement_id": requirement_id or targets[0]["requirement_id"],
+                "case_ids": [str(c["case_id"]) for c in cases]}])
         requested_total = len(cases)
         cases, execution_selection = select_cases_by_tags(cases, source_revision=revision)
         if not cases:
             raise ValueError("没有可执行的脚本。")
+    if not debug and not targets and any(c.get('script_path') for c in cases):
+        from mino_nexus.casework.workflow_gate import require_run_scope
+        workflow_binding = require_run_scope(require_user_id(plugin_user_id or None), workflow_id,
+            project_id=project_id, targets=[{'case_ids':[str(c['case_id']) for c in cases]}])
+    if workflow_binding and any(not c.get('script_path') for c in cases):
+        raise ValueError('workflow_non_script_execution_not_supported')
     if quality_binding:
         from mino_nexus.casework.quality_baselines import validate_run_cases
         validate_run_cases(project_id, quality_binding, cases)
@@ -396,6 +420,8 @@ def run_cases(
         "boot_ms": phases[-1][1] if phases else 0,
         "boot_phases": [{"name": name, "ms": ms} for name, ms in phases],
     }
+    from mino_nexus.casework.execution_contracts import freeze_contracts
+    freeze_contracts(doc, case_sources=workflow_binding.pop("case_sources", {}))
     persisted = run_store.put(doc)
     if persisted.get("run_id") != run_id:
         return run_store.to_task_json(persisted)

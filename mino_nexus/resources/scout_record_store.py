@@ -33,7 +33,7 @@ _SUMMARY_FIELDS = frozenset({
     "task_id", "run_id", "session_id", "attempt_id", "case_id", "owner_user_id", "node_id", "sn", "platform",
     "revision", "script_path", "state", "status", "summary", "reason_code", "failure_stage", "elapsed_ms",
     "execution_started", "started_at", "finished_at", "summary_version", "last_event_seq", "sealed",
-    "detail_availability", "assertions", "source_coverage", "source_hash", "resource_isolated", "test_report",
+    "detail_availability", "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "resource_isolated", "test_report",
     "execution_stopped", "browser_closed", "scout_process_generation", "data_outputs", "data_missing", "run_purpose",
 })
 
@@ -420,7 +420,7 @@ def receive(node_id: str, incoming: dict[str, Any]) -> dict[str, Any]:
             summary["assertions"] = {key: raw_counts.get(key, raw_counts.get(alias)) for key, alias in aliases.items()}
         from mino_nexus.contract.business_report import validate_report_summary
         validate_report_summary(summary, row.payload)
-        if row.status in TERMINAL and row.summary.get("sealed") is True and any(row.summary.get(key) != summary.get(key) for key in ("test_report", "assertions", "source_coverage", "source_hash", "revision", "started_at", "finished_at", "elapsed_ms", "last_event_seq", "run_purpose")):
+        if row.status in TERMINAL and row.summary.get("sealed") is True and any(row.summary.get(key) != summary.get(key) for key in ("execution_evidence", "contract_hash", "source_text_hash", "test_report", "assertions", "source_coverage", "source_hash", "revision", "started_at", "finished_at", "elapsed_ms", "last_event_seq", "run_purpose")):
             raise ValueError("record_terminal_conflict")
         # No arbitrary nested logs or screenshots may be hidden in a summary.
         import json

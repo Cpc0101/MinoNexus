@@ -137,6 +137,7 @@ class RunRequest(BaseModel):
     env_profile: str = ""
     env_surface: str = ""
     revision: str = ""
+    expected_build: str = Field(default="", max_length=200)
     workflow_id: str = Field(default="", max_length=120)
     script_targets: Optional[List["ScriptTarget"]] = None
     case_inputs: dict = Field(default_factory=dict)
@@ -254,17 +255,6 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
     if cov not in ("", "once", "per_device"):
         raise HTTPException(status_code=400, detail="coverage 必须是 once 或 per_device")
     revision = str(body.revision or "").strip()
-    quality_binding = {}
-    if body.quality_context_id and not body.quality_baseline_id:
-        raise HTTPException(400, detail={'reason_code': 'quality_baseline_required'})
-    if body.quality_baseline_id:
-        from mino_nexus.casework.quality_baselines import execution_binding
-        try:
-            quality_binding = execution_binding(str(app['project_id']), body.quality_baseline_id,
-                body.quality_context_id, app_id=body.app_id, platform=body.platform,
-                environment=body.env_profile, surface=body.env_surface, script_commit=revision)
-        except ValueError as exc:
-            raise HTTPException(409, detail={'reason_code': str(exc)}) from exc
     try:
         snapshot = cr.run_cases(
             app,
@@ -289,12 +279,14 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
             execution_mode="agent",
             client_request_id=body.client_request_id,
             revision=revision,
+            expected_build=body.expected_build,
             workflow_id=str(body.workflow_id or "").strip(),
             script_targets=[item.model_dump() for item in body.script_targets] if body.script_targets else None,
             case_inputs=body.case_inputs,
             source_context=body.source_context,
             debug_origin=body.debug_origin,
-            quality_binding=quality_binding,
+            quality_baseline_id=body.quality_baseline_id,
+            quality_context_id=body.quality_context_id,
         )
         return ok(snapshot, msg="AI-led 回归任务已启动")
     except (cr.DeviceBusy, ResourceBusy) as exc:
@@ -325,7 +317,12 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
     except RunScopeRejected as exc:
         raise HTTPException(status_code=400, detail={"reason_code": exc.reason_code, "message": str(exc)}) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        reason = str(exc)
+        if reason == 'quality_baseline_required':
+            raise HTTPException(status_code=400, detail={'reason_code':reason}) from exc
+        if body.quality_baseline_id and reason.startswith(('quality_', 'baseline_')):
+            raise HTTPException(status_code=409, detail={'reason_code':reason}) from exc
+        raise HTTPException(status_code=400, detail=reason) from exc
 
 
 @router.get("/runs")

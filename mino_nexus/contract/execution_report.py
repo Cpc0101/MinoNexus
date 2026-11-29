@@ -20,6 +20,13 @@ def purpose(case, doc):
 
 def has_formal_evidence(case, doc=None):
     doc = doc or {}
+    from mino_nexus.contract.execution_evidence import passed
+    requires_contract = bool(case.get("script_path") or case.get("execution_contract")
+                             or doc.get("workflow_binding") or doc.get("execution_kind") == "script_run")
+    if requires_contract and not passed(case, doc):
+        return False
+    if case.get("resource_isolated") is True or case.get("execution_started") == "unknown":
+        return False
     report = case.get("test_report") or {}
     counts, assertions = report.get("counts") or {}, case.get("assertions") or {}
     context, coverage = report.get("context") or {}, case.get("source_coverage") or {}
@@ -55,15 +62,20 @@ def result(case, doc=None):
 
 
 def bucket(cases, doc=None):
-    out = {"total": len(cases), "completed": 0, "executed": 0, "not_run": 0, "execution_unknown": 0, **dict.fromkeys(STATES, 0)}
+    out = {"total": len(cases), "completed": 0, "executed": 0, "fully_judged": 0, "not_run": 0, "execution_unknown": 0, **dict.fromkeys(STATES, 0)}
     for case in cases:
         state = result(case, doc)
         out[state] += 1
         out["completed"] += state != "pending"
+        if case.get('execution_contract'):
+            from mino_nexus.contract.execution_evidence import judged
+            out['fully_judged'] += state in {'passed', 'failed'} and judged(case, doc or {})
+        else:
+            out['fully_judged'] += state in {'passed', 'failed'}
         # execution_started is a DEVICE WRITE receipt, not proof the script ran.
-        if case.get("started_at") or case.get("status") == "running" or (case.get("assertions") or {}).get("total", 0) > 0:
+        if case.get("case_body_started") is True or not case.get("execution_contract") and (case.get("started_at") or case.get("status") == "running" or (case.get("assertions") or {}).get("total", 0) > 0):
             out["executed"] += 1
-        elif case.get("status") in {"pending", "queued", "accepted"} or case.get("execution_started") == "no" and (case.get("failure_stage") in {"admission", "preflight"} or case.get("status") in {"skipped", "skip", "cancelled"}):
+        elif case.get("execution_contract") and case.get("case_body_started") is False or case.get("status") in {"pending", "queued", "accepted"} or case.get("execution_started") == "no" and (case.get("failure_stage") in {"admission", "preflight"} or case.get("status") in {"skipped", "skip", "cancelled"}):
             out["not_run"] += 1
         else:
             out["execution_unknown"] += 1

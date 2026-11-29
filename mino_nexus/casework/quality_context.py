@@ -45,7 +45,7 @@ def build(project_id, requirement_id, body):
             RequirementRevision).filter_by(requirement_uid=req.uid, revision=req.revision).one()
         requirement = requirement_revision.snapshot
         feature_id = baseline.feature_id if baseline else req.feature_id
-        at = baseline.created_at if baseline else now()
+        at = now()
         if requirement['app_ids'] and body.app_id and body.app_id not in requirement['app_ids']:
             raise ValueError('context_app_scope_invalid')
         target = {'app_id': body.app_id, 'platform': body.platform,
@@ -58,7 +58,8 @@ def build(project_id, requirement_id, body):
             baseline_id=body.baseline_id, at=at, include_rules=False)]
         if body.query:
             memory.sort(key=lambda r: _overlap_score(body.query, r.snapshot['title']+' '+r.snapshot['content']), reverse=True)
-        memory = memory[:body.memory_limit]
+        corrections = [r for r in memory if r.kind == 'correction']
+        memory = corrections + [r for r in memory if r.kind != 'correction'][:body.memory_limit]
         retired_cases = []
         if baseline:
             rules = [db.get(KnowledgeRevision, r['revision_id']) for r in baseline.manifest['rules']

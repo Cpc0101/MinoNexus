@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mino_nexus.contract.agent_workflow import coverage, transition
 from mino_nexus.contract.case_receipts import project, require_verified_unit
 from mino_nexus.contract.execution_report import task_report
+from mino_nexus.core.protocol import execution_digest as digest
 
 START = datetime(2026, 11, 24, tzinfo=timezone.utc)
 
@@ -36,19 +37,72 @@ def workflow():
         "stage_time_budget_sec": 10, "total_time_budget_sec": 30}, at(0))[0]
 
 
+AT = '2026-11-29T00:00:00+00:00'
+SOURCE = {'case_id':'C1','preconditions':'P1: Application is ready', 'steps':'S1: Open the application', 'expectations':'E1: READY is displayed'}
+
+
+def frozen_task(task_id='task-fixture', *, sn='offline-phone', status='pass', case_id='C1'):
+    source = {**SOURCE, 'case_id':case_id}
+    good=status=='pass'
+    contract={'contract':'case_execution.v1','workflow_id':'fixture-workflow','source_read_id':'fixture-read','source_content_hash':'b'*64,
+        'source_text':source,'source_text_hash':digest(source),'script_commit':'a'*40,
+        'target':{'app_id':'fixture-app','platform':'android','environment':'test','surface':'','package':'com.example.fixture','build':'','sn':sn},
+        'inputs_hash':digest({}),'environment_hash':'e'*64,'knowledge':{'as_of':AT,'context_id':'','context_hash':digest([]),'status':'checked','items':[],'required_refs':[]}}
+    evidence={'contract':'case_evidence.v1','contract_hash':digest(contract),'source_text_hash':digest(source),'script_commit':'a'*40,
+        'admission':{'checker':'scout_static.v1','scope_hash':'d'*64,'passed':True},'obligations':{'expected':1,'missing':[] if good else ['E1']},
+        'atom_counts':{'total':1,'pass':int(good),'fail':int(not good),'unknown':0,'not_run':0},
+        'knowledge':{'required_refs':[],'used_refs':[]},'tested_build':''}
+    case={'case_id':case_id,'sn':sn,'platform':'android','script_path':f'tests/REQ/{case_id}.py','status':status,'session_id':task_id+'-session',
+        'attempt_id':task_id+'-session','revision':'a'*40,'source_hash':'c'*64,'contract_hash':digest(contract),'source_text_hash':digest(source),
+        'execution_contract':contract,'execution_target_id':digest(contract['target']),'inputs':{},'record_source':'scout','sealed':True,'case_body_started':True,
+        'started_at':AT,'finished_at':AT,'run_purpose':'regression','last_event_seq':15,
+        'assertions':{'total':2,'pass':2 if good else 1,'fail':0 if good else 1,'unknown':0},
+        'source_coverage':{'expected':3,'covered':['P1','S1','E1'] if good else ['P1','S1'],'missing':[] if good else ['E1']},
+        'reason_code':'' if good else 'assertion_failed','execution_evidence':evidence}
+    context={k:case[k] for k in ('case_id','session_id','attempt_id','revision','source_hash','contract_hash','source_text_hash')}
+    context['task_id']=task_id
+    case['test_report']={'version':1,'run_purpose':'regression','context':context,
+        'counts':{'total':1,'pass':int(good),'fail':int(not good),'unknown':0,'not_run':0},
+        'items':[{'source_ref':'E1','title':'READY is displayed','expected':'READY','actual':'READY', 'status':'pass' if good else 'fail',
+                  'observation_id':'obs-fixture','checker':'equal','event_seq':10,'obligations':[{'id':'E1','status':'pass' if good else 'fail'}]}],
+        'items_truncated':False,'attribution':'' if good else 'suspected_product', 'reason_code':case['reason_code'],
+        'model_usage':{'calls':0,'llm_calls':0,'vlm_calls':0,'elapsed_ms':0,'total_tokens':0,'usage_complete':True}}
+    return {'task_id':task_id,'run_id':task_id,'owner_user_id':'fixture-owner','project_id':'fixture-project',
+        'app_id':'fixture-app','env_profile':'test','env_surface':'','package':'com.example.fixture', 'revision':'a'*40,'status':'done',
+        'started_at':AT,'execution_kind':'case','workflow_binding':{'workflow_id':'fixture-workflow','source_read_id':'fixture-read','source_content_hash':'b'*64},
+        'cases':[deepcopy(case)],'device_targets':{sn:{'target_platform':'android','target_package':'com.example.fixture','target_surface':''}}}
+
+
+def receipt_state(state, outcomes):
+    """Synthetic admissions reduced through the production context/evidence checker."""
+    from mino_nexus.contract.workflow_receipts import reduce_receipts
+    state = deepcopy(state)
+    state.setdefault('project_id', 'fixture-project')
+    state['source']['content_hash'] = 'b'*64
+    tasks = {}
+    for index, (unit, status) in enumerate(outcomes.items(), 1):
+        doc = frozen_task('receipt-' + unit, case_id=unit, status=status)
+        doc['project_id'] = state['project_id']
+        doc['workflow_binding'] = {'workflow_id':state['workflow_id'], 'source_read_id':state['source_read_id'], 'source_content_hash':'b'*64}
+        case = doc['cases'][0]
+        contract = case['execution_contract']
+        contract.update(doc['workflow_binding'])
+        case['contract_hash'] = case['execution_evidence']['contract_hash'] = digest(contract)
+        case['test_report']['context']['contract_hash'] = digest(contract)
+        state.setdefault('task_contexts', {})[doc['run_id']] = {'sequence':index, 'admitted_at':AT,
+            'executions':[{'unit':unit, 'sn':case['sn'], 'target_id':case['execution_target_id'], 'target':contract['target'],
+                'contract_hash':digest(contract), 'script_commit':contract['script_commit']}]}
+        tasks[doc['run_id']] = doc
+    dispositions, receipts = reduce_receipts(state, tasks, owner='fixture-owner')
+    state.update(observed_dispositions=dispositions, execution_receipts=receipts)
+    return state
+
+
 def task():
-    case = {"case_id": "A", "sn": "web-fixture", "status": "pass", "record_source": "scout", "sealed": True,
-            "attempt_id": "attempt-A", "session_id": "session-A", "revision": "fixture-revision", "source_hash": "fixture-hash",
-            "run_purpose": "verification", "summary": "All original expectations checked", "elapsed_ms": 12000,
-            "summary_version": 7, "last_event_seq": 15, "detail_availability": "available",
-            "assertions": {"total": 2, "pass": 2, "fail": 0, "unknown": 0},
-            "source_coverage": {"expected": 2, "covered": ["S1", "E1"], "missing": []}}
-    case["test_report"] = {"run_purpose": "verification", "context": {k: case[k] for k in
-                             ("case_id", "attempt_id", "session_id", "revision", "source_hash")},
-                           "counts": {"total": 1, "pass": 1, "fail": 0, "unknown": 0, "not_run": 0}}
-    case["test_report"]["context"]["task_id"] = "task-fixture"
-    return {"task_id": "task-fixture", "run_id": "task-fixture", "revision": "fixture-revision",
-            "execution_kind": "case", "status": "done", "cases": [case]}
+    doc = frozen_task('task-fixture', case_id='A')
+    doc['cases'][0].update(summary_version=7, detail_availability='available', elapsed_ms=12000,
+                           summary='All original expectations checked')
+    return doc
 
 
 def check_workflow():
@@ -63,7 +117,7 @@ def check_workflow():
     _, active = transition(state, "start", "quality", {**start, "attempt_id": "a2"}, at(11))
     assert not active["allowed"] and active["requires_visible_receipt"]
     request = {"question": "Which fixture endpoint applies?", "missing": "endpoint", "checked_sources": ["fixture source has no endpoint"], "affected_units": ["A"]}
-    finish = {"attempt_id": "a1", "outcome": "blocked", "blocker": "endpoint_unknown", "help_request": request}
+    finish = {"attempt_id": "a1", "outcome": "blocked", "blocker": "endpoint_unknown", "help_request": request, "evidence": ["fixture endpoint absent"]}
     state, done = transition(state, "finish", "quality", finish, at(11))
     assert done["requires_visible_receipt"] and done["time_budget"]["used_sec"] == 11
     same, _ = transition(state, "finish", "quality", finish, at(12))
@@ -77,13 +131,13 @@ def check_workflow():
     verify = {"attempt_id": "v1", "unit": "A", "stage": "verification", "action": "正式执行", "evidence": ["task-1"], "task_id": "task-1"}
     state, _ = transition(state, "start", "quality", verify, at(12))
     state, done = transition(state, "finish", "quality", {**verify, "outcome": "failed", "blocker": "product_mismatch", "disposition": "product_mismatch"}, at(12))
-    assert "A" in done["coverage"]["product_mismatch"] and "A" not in done["coverage"]["next_units"] and "A" not in done["coverage"]["verification_missing"]
+    assert "A" in done["coverage"]["product_mismatch"] and "A" in done["coverage"]["next_units"] and "A" in done["coverage"]["verification_missing"]
     state, _ = transition(state, "start", "quality", {**verify, "attempt_id": "v2", "unit": "B", "evidence": ["task-2"]}, at(12))
     state, repair = transition(state, "finish", "quality", {**verify, "attempt_id": "v2", "unit": "B", "outcome": "failed", "blocker": "script_repair", "disposition": "script_repair", "evidence": ["task-2"], "task_id": "task-2"}, at(12))
-    assert repair["coverage"]["script_repair"] == ["B"] and "B" not in repair["coverage"]["next_units"]
+    assert repair["coverage"]["script_repair"] == ["B"] and "B" in repair["coverage"]["next_units"]
     state, _ = transition(state, "start", "quality", {"attempt_id": "fix-b", "unit": "B", "stage": "authoring", "action": "修正定位", "evidence": ["新节点"]}, at(12))
     state, reopened = transition(state, "finish", "quality", {"attempt_id": "fix-b", "outcome": "complete", "evidence": ["新节点"]}, at(12))
-    assert reopened["coverage"]["script_rerun"] == ["B"] and reopened["coverage"]["next_units"] == ["B"]
+    assert reopened["coverage"]["script_rerun"] == ["B"] and reopened["coverage"]["next_units"] == ["A", "B"]
     assert not reopened["coverage"]["testing_closed"]
     draft = {"finding_id": "bug-a", "kind": "bug", "strict": True, "case_id": "A", "title": "金额错误",
              "steps": "打开订单页", "case_text": "金额应为 10", "expected": "10", "actual": "12", "evidence": ["artifact:shot-1"]}
@@ -92,7 +146,7 @@ def check_workflow():
     state, saved = transition(state, "finding", "quality", {"finding": {**draft, "title": "订单金额错误"}}, at(12))
     assert saved["finding"]["title"] == "订单金额错误" and len(saved["findings"]) == 1
     rejects(lambda: transition(state, "finding", "quality", {"finding": {**draft, "kind": "accepted_difference"}}, at(12)), "accepted difference")
-    wording = {**draft, "finding_id": "wording-a", "strict": True, "title": "标题空格",
+    wording = {**draft, "finding_id": "wording-a", "strict": False, "title": "标题空格",
                "case_text": "标题「畅销好物」/「Best Sellers」", "expected": "Best Sellers", "actual": "Bestsellers"}
     rejects(lambda: transition(state, "finding", "quality", {"finding": wording}, at(12)), "joined words")
     state, accepted = transition(state, "finding", "quality", {"finding": {**wording, "kind": "accepted_difference", "strict": False}}, at(12))
@@ -126,10 +180,10 @@ def check_workflow():
     fresh, _ = transition(fresh, "start", "quality", {**start, "attempt_id": "a2", "evidence": ["new fixture endpoint"]}, at(2))
     _, current = transition(fresh, "get", "quality", {}, at(2))
     assert not current["help_requests"]  # old question is not reported as a new active request
-    observed = workflow()
-    observed["observed_dispositions"] = {"A": "script_repair", "B": "verified"}
+    observed = receipt_state(workflow(), {"B":"pass"})
+    observed["observed_dispositions"]["A"] = "script_repair"
     view = coverage(observed)
-    assert view["script_repair"] == ["A"] and view["formal_verified"] == 1 and "A" not in view["next_units"] and "B" not in view["next_units"]
+    assert view["script_repair"] == ["A"] and view["formal_verified"] == 1 and "A" in view["next_units"] and "B" not in view["next_units"]
     report = workflow()
     rejects(lambda: transition(report, "report", "quality", {"final": True, "closeout": "通过：无"}, at(1)), "仍未测")
     closeout = "通过：无\n可接受差异：SM-05 · Best Sellers · Bestsellers · 连写 · 已改用例\n缺陷草稿：无\n仍未测：无"
@@ -137,6 +191,7 @@ def check_workflow():
     assert "Bestsellers" in sealed["closeout"]
     rejects(lambda: transition(workflow(), "report", "quality", {"final": True, "closeout": closeout + "\nFAIL 12"}, at(1)), "PASS/FAIL")
     wording = task()
+    wording["cases"][0].update(status="blocked", reason_code="accepted_difference")
     wording["cases"][0]["accepted_differences"] = [{"expected": "Best Sellers", "actual": "Bestsellers"}]
     assert project(wording)["case_receipts"][0]["disposition"] == "accepted_difference"
     historical = task()

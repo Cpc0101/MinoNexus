@@ -376,7 +376,7 @@ def _run_case_list(
                 reason_code=str(result.get("reason_code") or ""),
                 failure_stage=str(result.get("failure_stage") or ""),
                 case_step=int(result.get("case_step") or 0),
-                **{key: result[key] for key in ("run_purpose", "test_report", "assertions", "source_coverage", "source_hash", "started_at", "finished_at", "sealed", "last_event_seq") if key in result},
+                **{key: result[key] for key in ("run_purpose", "test_report", "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "execution_evidence", "case_body_started", "tested_build", "accepted_differences", "started_at", "finished_at", "sealed", "last_event_seq") if key in result},
                 **_case_trace_fields(run_id, case),
             )
             emit_testing_task({

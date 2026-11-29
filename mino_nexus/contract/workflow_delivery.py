@@ -9,12 +9,12 @@ def seal_report(state, now, *, final=False):
     view = summary(state)
     snapshot = {key: deepcopy(view[key]) for key in (
         "scope", "source", "source_read_id", "expected_units", "coverage", "units",
-        "attempts", "help_requests", "contexts", "unresolved_writes", "task_contexts", "draft_actions", "decisions", "findings", "closeout")}
+        "attempts", "help_requests", "contexts", "unresolved_writes", "task_contexts", "draft_actions", "decisions", "findings", "closeout", "target_matrix", "execution_receipts")}
     digest = sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     reports = state.setdefault("reports", [])
     if not any(r["content_hash"] == digest and r["final"] == final for r in reports):
         reports.append({"report_id": digest[:24] + ("-final" if final else "-stage"),
-                        "template_version": 1, "created_at": now, "content_hash": digest,
+                        "template_version": 2, "created_at": now, "content_hash": digest,
                         "final": final, "snapshot": snapshot})
     if not final:
         # Only the newest stage snapshot is kept; sealed final deliveries remain immutable.

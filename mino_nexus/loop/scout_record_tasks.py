@@ -44,7 +44,7 @@ def _project(row: dict[str, Any]) -> bool:
             "session_state", "session_age_ms", "command", "active_command",
             "summary", "reason_code", "failure_stage", "elapsed_ms", "execution_started",
             "started_at", "finished_at", "sealed", "last_event_seq", "run_purpose", "revision",
-            "assertions", "source_coverage", "source_hash", "resource_isolated", "test_report", "data_outputs", "data_missing", "tested_build", "accepted_differences",
+            "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "resource_isolated", "test_report", "data_outputs", "data_missing", "tested_build", "accepted_differences",
         ) if key in summary}
         resolution = row.get("context", {}).get("resource_resolution")
         if resolution:
@@ -180,7 +180,9 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
         execution_kind=doc.get("execution_kind", "case"), workspace=doc.get("workspace", ""),
         debug_origin=doc.get("debug_origin") or {},
         execution_timeout_sec=budget, inputs=case.get("inputs") or {}, source_context=doc.get("source_context") or {},
-        web_capabilities=case.get("web_capabilities", [])))))
+        web_capabilities=case.get("web_capabilities", []),
+        expected_build=str(case.get("expected_build") or doc.get("expected_build") or ""),
+        execution_contract=case.get("execution_contract") or {}))))
     from mino_nexus.resources.resource_claim_tx import _claim
     resource_request = dict(_claim.get() or {})
     row = records.register(node_id=node.node_id, payload=payload, context={
@@ -190,7 +192,7 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
         "app_id": app_id, "project_id": project_id, "package": package,
         "provider_id": provider_id, "env_profile": ctx.env_profile, "env_surface": ctx.env_surface,
         "case": {key: case[key] for key in ("case_id", "account_requirements", "account_template_id", "template_id") if key in case},
-        "device_hint": {**_device_hint(node, sn, platform, ctx.env_profile, app_id, project_id),
+        "device_hint": {**_device_hint(node, sn, platform, ctx.env_profile, app_id, project_id), "package": package, "surface": ctx.env_surface,
                         **({"app_key": doc["debug_app_key"]} if doc.get("execution_kind") == "debug" else {})},
     })
     register(ScriptAdmission(run_id=run_id, session_id=sid, case_id=row["case_id"], sn=sn,

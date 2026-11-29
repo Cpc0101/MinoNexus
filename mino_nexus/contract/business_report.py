@@ -23,11 +23,15 @@ def normalize_test_report(raw):
         raise ValueError("record_report_invalid")
     result = []
     fields = {"source_ref": 120, "title": 300, "expected": 800, "actual": 800,
-              "checker": 80, "artifact_id": 120, "reason_code": 120}
+              "checker": 80, "artifact_id": 120, "observation_id": 120, "reason_code": 120}
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("status"), str) or item.get("status") not in {"pass", "fail", "unknown", "not_run"}:
             raise ValueError("record_report_invalid")
-        result.append({**{key: str(item.get(key) or "")[:limit] for key, limit in fields.items()},
+        parts = item.get('obligations') or []
+        if not isinstance(parts, list) or len(parts) > 1000 or any(not isinstance(p, dict)
+                or not isinstance(p.get('id'), str) or len(p['id']) > 120 or p.get('status') not in {'pass', 'fail', 'unknown', 'not_run'} for p in parts):
+            raise ValueError('record_report_invalid')
+        result.append({'obligations': [{'id': p['id'], 'status': p['status']} for p in parts], **{key: str(item.get(key) or "")[:limit] for key, limit in fields.items()},
                        "status": item["status"], "attribution": attr(item.get("attribution")),
                        "event_seq": item["event_seq"] if type(item.get("event_seq")) is int and 0 <= item["event_seq"] <= 9007199254740991 else 0})
     usage = raw.get("model_usage") or {}
@@ -49,7 +53,7 @@ def normalize_test_report(raw):
     if "context" in raw:
         if not isinstance(raw["context"], dict):
             raise ValueError("record_report_invalid")
-        optional["context"] = {key: str(raw["context"].get(key) or "")[:500] for key in ("task_id", "session_id", "attempt_id", "case_id", "node_id", "revision", "script_path", "source_hash")}
+        optional["context"] = {key: str(raw["context"].get(key) or "")[:500] for key in ("task_id", "session_id", "attempt_id", "case_id", "node_id", "revision", "script_path", "source_hash", "contract_hash", "source_text_hash")}
     if "auxiliary_assertions" in raw:
         auxiliary = counts(raw["auxiliary_assertions"], ("total", "pass", "fail", "unknown"))
         if auxiliary["total"] != sum(auxiliary[key] for key in ("pass", "fail", "unknown")):
@@ -82,6 +86,13 @@ def validate_report_summary(summary, payload):
             raise ValueError("record_report_identity_mismatch")
     if report and any(item.get("event_seq", 0) > summary.get("last_event_seq", 0) for item in report["items"]):
         raise ValueError("record_report_evidence_mismatch")
+    if payload.get('execution_contract') and summary.get('status') == 'pass':
+        from mino_nexus.contract.execution_evidence import passed
+        contract = payload['execution_contract']
+        case = {**summary, 'execution_contract': contract, 'inputs': payload.get('inputs') or {}, 'platform': payload['platform'], 'sn': payload['sn']}
+        doc = {'task_id': payload['task_id'], 'app_id': contract['target']['app_id'], 'env_profile': contract['target']['environment']}
+        if not passed(case, doc):
+            raise ValueError('record_pass_without_execution_contract_evidence')
     expected_purpose = "preparation" if (payload.get("source_context") or {}).get("purpose") == "prepare" else summary.get("run_purpose")
     if report and expected_purpose and expected_purpose != report.get("run_purpose"):
         raise ValueError("record_report_purpose_mismatch")
