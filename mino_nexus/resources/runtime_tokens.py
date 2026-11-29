@@ -105,9 +105,22 @@ def authenticate_registration(token: str, requested: str) -> dict[str, Any]:
             if requested_id != credential.node_id:
                 raise PermissionError("节点凭证与本机 node_id 不匹配")
             node = db.get(Node, credential.node_id)
-            if node is None or node.owner_user_id != sanitize_id(credential.user_id):
+            if node is None:
                 raise PermissionError("节点归属已变更，请由管理员处理后重新安装")
-            return {"node_id": credential.node_id, "user_id": credential.user_id,
+            credential_owner = sanitize_id(credential.user_id)
+            node_owner = sanitize_id(node.owner_user_id)
+            if credential_owner and node_owner and credential_owner != node_owner:
+                raise PermissionError("节点归属已变更，请由管理员处理后重新安装")
+            owner = credential_owner or node_owner
+            if not owner:
+                raise PermissionError("节点尚未绑定执行账号，请管理员认领后再连接")
+            # Repair legacy rows where only one side of the ownership pair was
+            # populated. The two persisted values must agree before execution.
+            if credential.user_id != owner:
+                credential.user_id = owner
+            if node.owner_user_id != owner:
+                node.owner_user_id = owner
+            return {"node_id": credential.node_id, "user_id": owner,
                     "node_token": "", "warnings": []}
 
         if install.expires_at <= _now() or not install.user_id:

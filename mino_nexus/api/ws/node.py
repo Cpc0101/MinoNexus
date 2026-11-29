@@ -15,6 +15,7 @@ import asyncio
 import json
 import time
 import threading
+import traceback
 from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -424,8 +425,13 @@ class NodeConnection:
             owner_user_id=owner_user_id,
             node_connection_generation=reg.get_node(assigned).node_connection_generation,
         ))
-        from mino_nexus.loop.allure_reports import recover_for_node
-        recover_for_node(assigned, owner_user_id)
+        # Report recovery is best-effort. A local report index failure must never
+        # tear down the live node WebSocket and interrupt every in-flight run.
+        try:
+            from mino_nexus.loop.allure_reports import recover_for_node
+            recover_for_node(assigned, owner_user_id)
+        except Exception:
+            SLog.w(TAG, f"[{assigned}] Allure recovery scheduling failed:\n{traceback.format_exc()}")
 
     async def _reply_result(self, req_env: P.Envelope, payload: P.Result) -> None:
         env = P.Envelope(
@@ -502,6 +508,6 @@ def register_routes(app: Any) -> None:
         except WebSocketDisconnect:
             SLog.i(TAG, f"[{conn.node_id or '未注册'}] 断开")
         except Exception as exc:
-            SLog.e(TAG, f"[{conn.node_id or '未注册'}] 连接异常: {type(exc).__name__}: {exc}")
+            SLog.e(TAG, f"[{conn.node_id or '未注册'}] 连接异常: {type(exc).__name__}: {exc}\n{traceback.format_exc()}")
         finally:
             await conn.aclose()

@@ -208,4 +208,7 @@ def recover_for_node(node_id, owner):
                     finally:
                         with _LOCK:
                             _ACTIVE.discard(task_id)
-    user_thread(target=recover, name='allure-recovery-' + node_id[:24], daemon=True).start()
+    # user_thread freezes the execution user from the current context. This
+    # entry point comes from the node WebSocket, which has no HTTP user context.
+    with execution_user(owner):
+        user_thread(target=recover, name='allure-recovery-' + node_id[:24], daemon=True).start()
