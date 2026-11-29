@@ -149,14 +149,22 @@ wait_for_nexus() {
 
 data_schema() {
   docker run --rm --volumes-from "$1:ro" --entrypoint python "$2" -c '
-import sqlite3
+import shutil, sqlite3, tempfile
 from pathlib import Path
 path = Path("/data/mino.db")
 if not path.is_file():
     raise SystemExit("Production database is missing")
-with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
-    assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "Database integrity check failed"
-    print(db.execute("PRAGMA user_version").fetchone()[0])
+# The writer is stopped before copying. SQLite may need writable shared-memory
+# files even for a reader; recovery is confined to the disposable copy.
+with tempfile.TemporaryDirectory(prefix="mino-schema-probe-") as root:
+    target = Path(root) / path.name
+    for suffix in ("", "-wal", "-shm"):
+        source = Path(str(path) + suffix)
+        if source.is_file():
+            shutil.copyfile(source, str(target) + suffix)
+    with sqlite3.connect(target) as db:
+        assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "Database integrity check failed"
+        print(db.execute("PRAGMA user_version").fetchone()[0])
 '
 }
 
@@ -214,8 +222,8 @@ if [ -n "$container" ]; then
   test -n "$volume_name" || { echo "Named production data volume required for backup" >&2; false; }
   writers=$(docker ps --no-trunc -q --filter "volume=$volume_name")
   test "$writers" = "$container" || { echo "Production data volume has unexpected running containers; refusing upgrade" >&2; false; }
-  previous_schema=$(data_schema "$container" "$previous_image")
   docker compose stop nexus
+  previous_schema=$(data_schema "$container" "$previous_image")
   if docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$container" | grep -q .; then
     mkdir -p "$backup_dir"
     docker run --rm --volumes-from "$container:ro" --entrypoint tar "$(docker inspect -f '{{.Config.Image}}' "$container")" \
