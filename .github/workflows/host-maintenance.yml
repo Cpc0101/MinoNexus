@@ -89,8 +89,14 @@ jobs:
               integrity = db.execute('PRAGMA quick_check').fetchall()
               assert version == SCHEMA_VERSION and integrity == [('ok',)]
               counts = {name: db.execute('SELECT COUNT(*) FROM "' + name + '"').fetchone()[0] for name in QUALITY_TABLES}
+              ownership = {
+                  'nodes': db.execute('SELECT node_id, owner_user_id FROM nodes').fetchall(),
+                  'credentials': db.execute('SELECT node_id, user_id, revoked_at FROM node_credentials').fetchall(),
+                  'users': db.execute('SELECT user_id, username, role FROM users').fetchall(),
+                  'devices': db.execute('SELECT sn, node_id, owner_user_id FROM m_device').fetchall(),
+              }
           assert len(quality) == 26 and len(set(quality)) == 26
-          print(json.dumps({'build': BUILD, 'schema': version, 'integrity': 'ok', 'quality_tables': counts, 'quality_mcp_tools': quality}, sort_keys=True))
+          print(json.dumps({'build': BUILD, 'schema': version, 'integrity': 'ok', 'quality_tables': counts, 'quality_mcp_tools': quality, 'ownership': ownership}, sort_keys=True))
           PY
 
       - name: Reclaim unused container images older than two days
