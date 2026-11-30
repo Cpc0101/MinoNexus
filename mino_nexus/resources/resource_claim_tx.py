@@ -84,6 +84,14 @@ def _same_attempt(row, request) -> bool:
         ("attempt_id", "attempt_id")))
 
 
+def execution_resource_key(sn: str, run_id: str, execution_unit_id: str, is_web: bool) -> str:
+    """Fence one execution unit. Web runs hold several lanes under one run."""
+    key = "device:" + str(sn or "")
+    if not is_web:
+        return key
+    return key + ":" + str(run_id or "") + ":" + str(execution_unit_id or "")
+
+
 def claim_in_transaction(db, account_id=""):
     request = _claim.get()
     if request is None:
@@ -118,7 +126,10 @@ def claim_in_transaction(db, account_id=""):
         request["reason"] = "attempt_deadline_exceeded"
         return False
     is_web = is_web_slot(request["sn"], request["platform"])
-    keys = ["device:" + request["sn"] + (":" + request["run_id"] if is_web else "")]
+    # Web lanes are per execution unit: one run legitimately holds several
+    # lanes at once, and each case must fence only its own lane claim.
+    keys = [execution_resource_key(request["sn"], request["run_id"],
+                                   request["execution_unit_id"], is_web)]
     if account_id:
         keys.append("account:" + request["project_id"] + ":" + account_id)
     domains = db.query(ResourceDomain).filter_by(project_id=request["project_id"], env=request["env"], enabled=1).all()
@@ -135,6 +146,14 @@ def claim_in_transaction(db, account_id=""):
             return deny_claim("resource_busy", code, holder_isolated=isolated, sn=str(old.sn or ""),
                               package_id=str(old.package_id or ""), **_without_code(info))
     rows = {key: db.get(ExecutionResource, key) for key in keys}
+    if is_web:
+        # Runs started before per-case keys hold one run-wide row. Move only
+        # the same attempt; another case in the run must not inherit it.
+        legacy_key = "device:" + request["sn"] + ":" + request["run_id"]
+        if legacy_key not in rows:
+            legacy = db.get(ExecutionResource, legacy_key)
+            if legacy is not None and legacy.state != "released" and _same_attempt(legacy, request):
+                db.delete(legacy)
     for row in rows.values():
         if row and row.state != "released" and (not _same_attempt(row, request)
                 or row.state != "held" or row.expires_at <= time.time()):

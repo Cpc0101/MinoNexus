@@ -46,6 +46,20 @@ def _attempt_rows(db, request):
     return rows, valid and all(_same_attempt(row, request) for row in rows)
 
 
+def renew_device_leases(db, request: dict, expires_at: str) -> None:
+    """Renew every lease for this run/sn/package.
+
+    A device lease belongs to the run's target, not to one case. Web runs
+    execute several cases concurrently and each heartbeat must renew the same
+    lease instead of silently finding no row for its own case_id.
+    """
+    from mino_nexus.models.resource_ops import DeviceResourceLease
+    for lease in db.query(DeviceResourceLease).filter_by(
+            run_id=request["run_id"], sn=request["sn"],
+            package_id=request["package"]).all():
+        lease.expires_at = expires_at
+
+
 def renew(request):
     from mino_nexus.models.pool_account import PoolAccount
     from mino_nexus.models.run import AppRegressionRun
@@ -96,9 +110,7 @@ def renew(request):
         expires_at = datetime.fromtimestamp(expiry, timezone.utc).isoformat()
         for account in accounts.values():
             account.lease = {**account.lease, "expires_at": expires_at}
-        for lease in db.query(DeviceResourceLease).filter_by(run_id=request["run_id"], sn=request["sn"],
-                package_id=request["package"], case_id=request["case_id"]).all():
-            lease.expires_at = expires_at
+        renew_device_leases(db, request, expires_at)
         return True
 
 
@@ -156,9 +168,13 @@ def assert_current(run_id, sn, *, db):
     if request is not None:
         if request["run_id"] != run_id or request["sn"] != sn or request.get("reason"):
             raise ValueError("resource_lease_lost")
+        # Only this attempt's rows gate its own writes. Web runs lease one row per
+        # execution unit, so a sibling case that expired or was isolated after an
+        # unknown effect must not block healthy lanes of the same run.
         rows, valid = _attempt_rows(db, request)
         if not valid or any(row.state != "held" or row.expires_at <= time.time() for row in rows):
             raise ValueError("resource_lease_lost")
+        return
     rows = db.query(ExecutionResource).filter_by(run_id=run_id, sn=sn).filter(ExecutionResource.state != "released").all()
     if rows and any(row.state != "held" or row.expires_at <= time.time() for row in rows):
         raise ValueError("resource_lease_expired")

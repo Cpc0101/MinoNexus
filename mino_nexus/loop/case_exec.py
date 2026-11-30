@@ -21,6 +21,67 @@ def _task_still_running(run_id: str) -> bool:
     return run_store.task_is_live(doc)
 
 
+def _split_cases_for_workers(cases: list[Any], workers: int) -> list[list[Any]]:
+    """Split work round-robin so each worker gets a stable share of variants."""
+    if not cases:
+        return []
+    count = max(1, min(int(workers or 1), len(cases)))
+    return [cases[index::count] for index in range(count)]
+
+
+def _web_workers_for(run_id: str, sn: str, cases: list[dict], doc: dict) -> int:
+    """Use the lanes actually reserved by this run, never more than its cases."""
+    if not sn or not cases:
+        return 1
+    platform = str((doc.get("platforms_by_sn") or {}).get(sn) or doc.get("platform") or "")
+    if platform != "web":
+        return 1
+    from mino_nexus.resources.device_admission import reserved_web_lanes_for_run
+    try:
+        lanes = reserved_web_lanes_for_run(run_id, sn)
+    except Exception:
+        return 1
+    return max(1, min(int(lanes or 0), len(cases)))
+
+
+def _case_groups_for_run(
+    run_id: str,
+    cases: list[dict],
+    doc: dict,
+    worker_sns: list[str],
+) -> list[tuple[str, list[dict]]]:
+    """Group cases into worker batches; every case lands in exactly one batch.
+
+    Web SNs are split into the lanes this run actually reserved. A case with no
+    ``sn`` runs on the head target, matching ``_run_case_list``'s fallback, so it
+    can never be dropped from the batch.
+    """
+    head_sn = str(doc.get("sn") or "").strip()
+
+    def _case_sn(item: dict[str, Any]) -> str:
+        return str(item.get("sn") or "").strip() or head_sn
+
+    groups: list[tuple[str, list[dict]]] = []
+    pending: dict[str, list[tuple[int, dict]]] = {}
+    for index, case in enumerate(cases):
+        pending.setdefault(_case_sn(case), []).append((index, case))
+    for sn in worker_sns:
+        subset = pending.pop(sn, [])
+        if not subset:
+            continue
+        chunk_cases = [case for _, case in subset]
+        chunks = _split_cases_for_workers(chunk_cases, _web_workers_for(run_id, sn, chunk_cases, doc))
+        for chunk_index, chunk in enumerate(chunks):
+            groups.append((f"{sn}-{chunk_index}", chunk))
+    leftover = [case for _, case in sorted(
+        (pair for pairs in pending.values() for pair in pairs), key=lambda pair: pair[0])]
+    if leftover:
+        chunks = _split_cases_for_workers(leftover, _web_workers_for(run_id, head_sn, leftover, doc))
+        for chunk_index, chunk in enumerate(chunks):
+            groups.append((f"{head_sn or 'all'}-rest-{chunk_index}", chunk))
+    return groups
+
+
 def _case_trace_fields(run_id: str, case: dict[str, Any]) -> dict[str, Any]:
     """日志用真实 session_id。耗时只在有起止时间时给出，不用 0 充数。"""
     from datetime import datetime
@@ -452,19 +513,17 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             "provider_id": provider_id,
             "doc": doc,
         }
-        if len(worker_sns) <= 1:
-            _run_case_list(cases=cases, **list_kwargs)
+        groups = _case_groups_for_run(run_id, cases, doc, worker_sns)
+        if len(groups) == 1:
+            _run_case_list(cases=groups[0][1], **list_kwargs)
         else:
             threads: list[threading.Thread] = []
-            for sn in worker_sns:
-                subset = [c for c in cases if str(c.get("sn") or "").strip() == sn]
-                if not subset:
-                    continue
+            for label, subset in groups:
                 t = user_thread(
                     target=_run_case_list,
                     kwargs={**list_kwargs, "cases": subset},
                     daemon=True,
-                    name=f"case-run-{run_id}-{sn}",
+                    name=f"case-run-{run_id}-{label}",
                 )
                 threads.append(t)
                 t.start()

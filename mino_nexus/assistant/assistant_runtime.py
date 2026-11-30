@@ -168,6 +168,12 @@ def continue_request(request_id: str, revision: int, patch: dict, *, origin: dic
     if saved_origin.get('channel'):
         assistant_store.require_im_binding(uid, saved_origin['channel'], saved_origin.get('node_id', ''), saved_origin)
     request = conversation.claim(request_id, revision, lane=lane_for(uid, origin) if origin else '', patch=patch)
+    from mino_nexus.assistant.agent_task_runtime import current, _event, tasks
+    binding = current.get()
+    if binding and binding[0] == uid:
+        state = tasks.get(uid, binding[1])
+        if state["source"] == "nexus_agent" and state["reported_status"] == "paused":
+            _event(uid, binding[1], "原请求通过版本与身份校验，恢复执行", "running")
     return execute_request(request)
 
 

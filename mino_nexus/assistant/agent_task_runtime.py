@@ -3,6 +3,7 @@ from mino_nexus.contract.agent_question_policy import internal_question
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
+import logging
 from threading import Event, Thread
 from time import monotonic
 from uuid import uuid4
@@ -81,19 +82,27 @@ def tracked_tool(call, spec, args, *, owner):
     task_id = binding[1]
     call_id, started = uuid4().hex, monotonic()
     name = str(spec.get("id") or "unknown")
-    tasks.tool_begin(owner, task_id, call_id, name, str(spec.get("title") or name))
+    tasks.tool_begin(owner, task_id, call_id, name, str(spec.get("title") or name),
+                     allow_paused=spec.get("risk") == "read" or name in {"nexus_resolve", "agent.workflow.finish", "agent.workflow.report"})
     try:
         outcome = call()
     except BaseException:
-        tasks.tool_end(owner, task_id, call_id, name, False, round((monotonic() - started) * 1000))
+        try:
+            tasks.tool_end(owner, task_id, call_id, name, False, round((monotonic() - started) * 1000))
+        except Exception:
+            pass
         raise
-    data = outcome.data if isinstance(outcome.data, dict) else {}
-    tasks.tool_end(owner, task_id, call_id, name, bool(outcome.ok), round((monotonic() - started) * 1000),
-                   int(outcome.status or 0), str(data.get("reason_code") or data.get("code") or ""))
-    observe_links(owner, task_id, outcome.args or args, outcome)
-    if outcome.ask and not internal_question(outcome.field) and tasks.get(owner, task_id)["source"] != "nexus_agent":
-        tasks.mutate(owner, task_id, "question", {"event_id": call_id + ":question", "question_id": call_id,
-                     "question": str(outcome.ask)[:2000], "missing": str(outcome.field or "")[:2000]})
+    try:
+        data = outcome.data if isinstance(outcome.data, dict) else {}
+        tasks.tool_end(owner, task_id, call_id, name, bool(outcome.ok), round((monotonic() - started) * 1000),
+                       int(outcome.status or 0), str(data.get("reason_code") or data.get("code") or ""))
+        observe_links(owner, task_id, outcome.args or args, outcome)
+        if outcome.ask and not internal_question(outcome.field) and tasks.get(owner, task_id)["source"] != "nexus_agent":
+            tasks.mutate(owner, task_id, "question", {"event_id": call_id + ":question", "question_id": call_id,
+                         "question": str(outcome.ask)[:2000], "missing": str(outcome.field or "")[:2000]})
+    except Exception:
+        # The action already returned; losing its receipt must not cause a replay.
+        logging.getLogger(__name__).exception("Agent tool receipt recording failed: %s/%s", task_id, call_id)
     return outcome
 
 
@@ -103,8 +112,8 @@ def _end_standalone(uid, task_id, ok, summary):
         state = tasks.get(uid, task_id)
         if state["reported_status"] in {"running", "waiting_tool"} and not state["active_calls"]:
             _event(uid, task_id, summary, "completed" if ok else "failed")
-    except (ValueError, KeyError, PermissionError):
-        pass
+    except Exception:
+        logging.getLogger(__name__).exception("MCP task closeout recording failed: %s", task_id)
 
 
 def tracked_mcp(fn):
@@ -172,9 +181,14 @@ def tracked_mcp(fn):
                 except (TypeError, ValueError):
                     continue
                 if isinstance(payload, dict):
-                    state = tasks.get(uid, task_id)
-                    content["text"] = json.dumps({**payload, "agent_task_id": task_id,
-                        **{key: state[key] for key in ("board_url", "startup_message", "requires_visible_startup")}}, ensure_ascii=False)
+                    payload["agent_task_id"] = task_id
+                    try:
+                        state = tasks.get(uid, task_id)
+                        payload.update({key: state[key] for key in ("board_url", "startup_message", "requires_visible_startup")})
+                    except Exception:
+                        payload["agent_board_sync_failed"] = True
+                        logging.getLogger(__name__).exception("MCP task reference recording failed: %s", task_id)
+                    content["text"] = json.dumps(payload, ensure_ascii=False)
                     break
         return result
     return wrapper
@@ -208,6 +222,15 @@ def _finish_result(owner, task_id, result):
     return result
 
 
+def _record_result(owner, task_id, result):
+    try:
+        return _finish_result(owner, task_id, dict(result))
+    except Exception:
+        # An unreconciled ledger remains open; the returned operation is not replayed.
+        logging.getLogger(__name__).exception("Agent closeout recording failed: %s", task_id)
+        return {**result, "agent_task_id": task_id, "agent_board_sync_failed": True}
+
+
 def tracked_agent(fn):
     @wraps(fn)
     def wrapper(**kwargs):
@@ -225,9 +248,12 @@ def tracked_agent(fn):
             tasks.create(owner, task_id, str(kwargs.get("text") or "Agent request")[:500], source="nexus_agent")
         with bound(owner, task_id, heartbeat=True):
             try:
-                return _finish_result(owner, task_id, fn(**kwargs))
+                return _record_result(owner, task_id, fn(**kwargs))
             except BaseException:
-                _event(owner, task_id, "Agent 本轮处理中断", "failed")
+                try:
+                    _event(owner, task_id, "Agent 本轮处理中断", "failed")
+                except Exception:
+                    logging.getLogger(__name__).exception("Agent failure recording failed: %s", task_id)
                 raise
     return wrapper
 
@@ -245,12 +271,15 @@ def tracked_resume(fn):
         with bound(owner, task_id, heartbeat=True):
             prior_questions = {q["question_id"] for q in tasks.get(owner, task_id)["questions"] if q["status"] == "open"}
             result = fn(request_id, revision, patch, **kwargs)
-            state = tasks.get(owner, task_id)
-            for question in state["questions"]:
-                if question["status"] == "open" and question["question_id"] in prior_questions:
-                    tasks.mutate(owner, task_id, "answer", {"event_id": uuid4().hex,
-                                 "question_id": question["question_id"], "answer": "答案已通过原请求提交"})
-                    tasks.mutate(owner, task_id, "acknowledge", {"event_id": uuid4().hex,
-                                 "question_id": question["question_id"]})
-            return result if nested else _finish_result(owner, task_id, result)
+            try:
+                state = tasks.get(owner, task_id)
+                for question in state["questions"]:
+                    if question["status"] == "open" and question["question_id"] in prior_questions:
+                        tasks.mutate(owner, task_id, "answer", {"event_id": uuid4().hex,
+                                     "question_id": question["question_id"], "answer": "答案已通过原请求提交"})
+                        tasks.mutate(owner, task_id, "acknowledge", {"event_id": uuid4().hex,
+                                     "question_id": question["question_id"]})
+            except Exception:
+                logging.getLogger(__name__).exception("Agent answer recording failed: %s", task_id)
+            return result if nested else _record_result(owner, task_id, result)
     return wrapper

@@ -47,7 +47,10 @@ def _usable(nodes: list[dict[str, Any]] | None, capability_id: str) -> list[dict
     for node in nodes or []:
         if not isinstance(node, dict):
             continue
-        if node.get("cross_origin") or node.get("enabled") is False:
+        if node.get("cross_origin") and not node.get("frame_selectors"):
+            # 跨源 iframe 节点必须带 frame 链，否则坐标/选择器会落到错误的文档树
+            continue
+        if node.get("enabled") is False:
             continue
         if node.get("visible") is False:
             continue
@@ -329,6 +332,10 @@ class WebLocator:
         if node.get("node_ref"):
             out["node_ref"] = node["node_ref"]
             out["snapshot_id"] = node.get("snapshot_id") or ""
+        chain = [str(x) for x in (node.get("frame_selectors") or []) if str(x or "").strip()]
+        if chain:
+            out["frame_selectors"] = chain
+            out["frame_path"] = chain
         used = str(getattr(result, "used_key", "") or "")
         if used in {"test_id", "role_name", "label", "css"} and getattr(result, "used_value", ""):
             out.setdefault("locator_spec", self.spec_from_hit(node, used, str(result.used_value)))

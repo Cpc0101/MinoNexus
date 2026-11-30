@@ -256,7 +256,9 @@ def normalize_nodes(raw: Any) -> list[dict[str, Any]]:
             "bounds": int_list(item.get("bounds"), 4),
             "center": int_list(item.get("center"), 2),
         }
-        for key in ("node_ref", "snapshot_id", "role", "value", "frame_path", "cross_origin", "sensitive", "checked_known", "selected", "visible"):
+        for key in ("node_ref", "snapshot_id", "role", "value", "frame_path",
+                    "frame_selectors", "frame_url", "cross_origin",
+                    "sensitive", "checked_known", "selected", "visible"):
             if key in item:
                 row[key] = item[key]
         row["enabled"] = node_flag(item, "enabled") if "enabled" in item else True

@@ -195,6 +195,9 @@ def mutate(owner, task_id, operation, args):
             if _append(db, row, event_id, payload, timestamp):
                 state.update(extra)
                 state["status"], state["current_action"] = status, payload["summary"]
+                if status in {"paused", "running"}:
+                    for call in state["active_calls"].values():
+                        call["return_status"] = status
                 state["last_heartbeat_at"] = timestamp
                 if status in TERMINAL:
                     state["finished_at"] = timestamp
@@ -215,7 +218,8 @@ def mutate(owner, task_id, operation, args):
                 raise ValueError("Agent question limit reached")
             if not existing and _append(db, row, event_id, payload, timestamp):
                 state["questions"].append({**payload, "status": "open", "answer": "", "answered_at": "", "acknowledged_at": ""})
-                state["status"] = "waiting_user"
+                if state["status"] != "paused":
+                    state["status"] = "waiting_user"
         elif operation in {"answer", "acknowledge"}:
             question = next((q for q in state["questions"] if q["question_id"] == args.get("question_id")), None)
             if not question:
@@ -236,7 +240,7 @@ def mutate(owner, task_id, operation, args):
                     question.update(answer=answer, status="answered", answered_at=timestamp)
                 else:
                     question.update(status="acknowledged", acknowledged_at=timestamp)
-                    if not any(q["status"] != "acknowledged" for q in state["questions"]):
+                    if state["status"] != "paused" and not any(q["status"] != "acknowledged" for q in state["questions"]):
                         state["status"] = "running"
                     state["last_heartbeat_at"] = timestamp
         else:
@@ -284,19 +288,21 @@ def link(owner, task_id, kind, reference):
         return view(row, db)
 
 
-def tool_begin(owner, task_id, call_id, name, label):
+def tool_begin(owner, task_id, call_id, name, label, *, allow_paused=False):
     timestamp = now()
     with session_scope() as db:
         db.execute(sql("BEGIN IMMEDIATE"))
         row = _row(db, owner, task_id)
         if row.state["status"] in TERMINAL:
             raise ValueError("Ended agent task cannot start a tool")
+        if row.state["status"] == "paused" and not allow_paused:
+            raise ValueError("agent_task_paused")
         state = deepcopy(row.state)
         if len(state["active_calls"]) >= 64:
             raise ValueError("Agent active call limit reached")
         _append(db, row, call_id + ":start", {"kind": "tool_started", "tool": name, "call_id": call_id, "summary": label}, timestamp)
         state["active_calls"][call_id] = {"tool": name, "started_at": timestamp, "return_status": state["status"]}
-        state.update(status="waiting_tool", last_heartbeat_at=timestamp)
+        state.update(status="paused" if state["status"] == "paused" else "waiting_tool", last_heartbeat_at=timestamp)
         row.state = state
 
 
@@ -308,11 +314,20 @@ def tool_end(owner, task_id, call_id, name, ok, elapsed_ms, status_code=0, reaso
         if row.state["status"] in TERMINAL:
             raise ValueError("Ended agent task cannot receive a new tool result")
         state = deepcopy(row.state)
-        _append(db, row, call_id + ":end", {"kind": "tool_finished", "tool": name, "call_id": call_id,
-                "ok": ok, "elapsed_ms": elapsed_ms, "status_code": status_code, "reason_code": str(reason_code)[:128], "summary": "工具返回成功" if ok else "工具返回失败"}, timestamp)
-        finished = state["active_calls"].pop(call_id, {})
+        payload = {"kind": "tool_finished", "tool": name, "call_id": call_id,
+                "ok": ok, "elapsed_ms": elapsed_ms, "status_code": status_code, "reason_code": str(reason_code)[:128], "summary": "工具返回成功" if ok else "工具返回失败"}
+        if call_id not in state["active_calls"]:
+            previous = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=call_id + ":end").first()
+            if previous and previous.payload == payload:
+                return
+            raise ValueError("agent_tool_receipt_conflict" if previous else "agent_tool_call_missing")
+        if state["active_calls"][call_id]["tool"] != name:
+            raise ValueError("agent_tool_call_identity_mismatch")
+        _append(db, row, call_id + ":end", payload, timestamp)
+        finished = state["active_calls"].pop(call_id)
         awaiting = any(q["status"] == "open" for q in state["questions"])
-        state.update(status="waiting_tool" if state["active_calls"] else "waiting_user" if awaiting or any(q["status"] == "answered" for q in state["questions"]) else "paused" if finished.get("return_status") == "paused" else "running", last_heartbeat_at=timestamp)
+        paused = state["status"] == "paused" or finished.get("return_status") == "paused"
+        state.update(status="paused" if paused else "waiting_tool" if state["active_calls"] else "waiting_user" if awaiting or any(q["status"] == "answered" for q in state["questions"]) else "running", last_heartbeat_at=timestamp)
         row.state = state
 
 

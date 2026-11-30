@@ -1,6 +1,8 @@
 """SQLite-backed resource admission; UI checks are informative, not locks."""
 from __future__ import annotations
 
+import os
+
 from mino_nexus.models.device_reservation import DeviceReservation
 
 
@@ -47,7 +49,39 @@ def _recorded_target(db, payload: dict, sn: str) -> dict:
     return row
 
 
-def _web_pool_context(sn: str, legacy_ids: set[str]) -> tuple[dict, int]:
+def _run_lane_limit() -> int:
+    """Largest number of shared Web lanes one run may reserve."""
+    from mino_nexus.core.slots import (
+        MAX_WEB_PLAYWRIGHT_PARALLEL_LANES,
+        MIN_WEB_PLAYWRIGHT_PARALLEL_LANES,
+    )
+
+    raw = str(os.environ.get("MINO_WEB_RUN_MAX_LANES", "") or "").strip()
+    try:
+        value = int(raw) if raw else 8
+    except ValueError:
+        value = 8
+    return max(MIN_WEB_PLAYWRIGHT_PARALLEL_LANES,
+               min(MAX_WEB_PLAYWRIGHT_PARALLEL_LANES, value))
+
+
+def _web_lane_demand(db, group: str, legacy_ids: set[str]) -> int:
+    """Lane count held by the given runs, not the number of runs.
+
+    A single run may reserve several lanes for parallel cases. Runs without a
+    reservation row still count as one lane so a just-created run cannot be
+    over-admitted before its rows commit.
+    """
+    rows = db.query(DeviceReservation).filter(
+        DeviceReservation.resource_key.like(group + ":lane:%")).all()
+    per_run: dict[str, int] = {}
+    for row in rows:
+        if row.run_id:
+            per_run[row.run_id] = per_run.get(row.run_id, 0) + 1
+    return sum(max(1, per_run.get(rid, 0)) for rid in legacy_ids)
+
+
+def _web_pool_context(db, sn: str, legacy_ids: set[str]) -> tuple[dict, int]:
     """Combine Nexus reservations with lanes claimed outside Nexus.
 
     Scout reports both aggregate lane counts and the run ID on each claimed
@@ -57,22 +91,24 @@ def _web_pool_context(sn: str, legacy_ids: set[str]) -> tuple[dict, int]:
     from mino_nexus.core.slots import web_lane_snapshot
     from mino_nexus.resources.node_registry import get_registry
 
+    group = f"web:{sn}"
+    demand = _web_lane_demand(db, group, legacy_ids)
     node, _ = get_registry().resolve(sn)
     workloads = list(node.device_workload or []) if node else []
     capacity = next((item for item in workloads
                      if item.sn == sn and item.lanes_total is not None), None)
-    pool = web_lane_snapshot(capacity, fallback_active=len(legacy_ids))
+    pool = web_lane_snapshot(capacity, fallback_active=demand)
     if not pool["reported"]:
         # Without a heartbeat, Nexus reservations are the only trustworthy
         # evidence. fallback_active already equals this count, so subtracting
         # the overlap again would turn one run into two.
-        return pool, len(legacy_ids)
+        return pool, demand
     scout_ids = {str(item.run_id) for item in workloads
                  if item.sn == sn and item.run_id}
     # ``active`` covers unnamed/transient lane holders. The union covers Nexus
     # reservations made between Scout heartbeats. Taking the larger value avoids
     # double-counting a run that appears in both snapshots.
-    committed = max(int(pool["active"]), len(legacy_ids | scout_ids))
+    committed = max(int(pool["active"]), demand, len(scout_ids))
     return pool, committed
 
 
@@ -96,7 +132,7 @@ def busy_for(row: dict, *, headless=True) -> str:
                     owners.add(run.run_id)
                     break
         if group.startswith("web:"):
-            pool, committed = _web_pool_context(group.removeprefix("web:"), owners)
+            pool, committed = _web_pool_context(db, group.removeprefix("web:"), owners)
             if pool["free"] == 0 or committed >= pool["usable"]:
                 return next(iter(owners), "") or f"web-lane-full:{group.removeprefix('web:')}"
             return ""
@@ -179,23 +215,43 @@ def admit_in_transaction(db, doc: dict) -> None:
                     legacy_id = run.run_id
                     break
         if group.startswith("web:"):
-            pool, committed = _web_pool_context(sn, legacy_ids)
+            pool, committed = _web_pool_context(db, sn, legacy_ids)
             limit = int(pool["usable"])
-            if pool["free"] == 0 or committed >= limit:
+            available = min(int(pool["free"]), max(0, limit - committed))
+            cases_on_sn = max(1, sum(1 for case in doc.get("cases") or []
+                                     if str(case.get("sn") or "").strip() == sn))
+            # Reserve one lane per parallel case, capped by the run limit and
+            # by what the shared pool can actually give this run.
+            take = min(cases_on_sn, _run_lane_limit(), available)
+            if take < 1:
                 raise ResourceBusy(sn, legacy_id)
             occupied = {r.resource_key for r in db.query(DeviceReservation).filter(DeviceReservation.resource_key.like(group + ":lane:%"))}
-            free = next((f"{group}:lane:{i}" for i in range(limit) if f"{group}:lane:{i}" not in occupied), "")
-            if not free:
-                raise ResourceBusy(sn, "")
-            group = free
-        else:
-            limited = 1
-            if len(legacy_ids) >= limited:
+            picked = [f"{group}:lane:{i}" for i in range(limit) if f"{group}:lane:{i}" not in occupied][:take]
+            if len(picked) < take:
                 raise ResourceBusy(sn, legacy_id)
-            occupied = db.get(DeviceReservation, group)
-            if occupied and occupied.run_id != rid:
-                raise ResourceBusy(sn, occupied.run_id)
+            for key in picked:
+                db.add(DeviceReservation(resource_key=key, run_id=rid))
+            continue
+        limited = 1
+        if len(legacy_ids) >= limited:
+            raise ResourceBusy(sn, legacy_id)
+        occupied = db.get(DeviceReservation, group)
+        if occupied and occupied.run_id != rid:
+            raise ResourceBusy(sn, occupied.run_id)
         db.add(DeviceReservation(resource_key=group, run_id=rid))
+
+
+def reserved_web_lanes(db, run_id: str, sn: str) -> int:
+    """Lanes this exact run reserved on one Web SN."""
+    return len(db.query(DeviceReservation).filter(
+        DeviceReservation.run_id == run_id,
+        DeviceReservation.resource_key.like(f"web:{sn}:lane:%")).all())
+
+
+def reserved_web_lanes_for_run(run_id: str, sn: str) -> int:
+    from mino_nexus.core.database import session_scope
+    with session_scope() as db:
+        return reserved_web_lanes(db, run_id, sn)
 
 
 def owns_desktop(run_id: str, node_id: str) -> bool:

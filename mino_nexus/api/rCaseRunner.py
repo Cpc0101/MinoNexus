@@ -146,6 +146,10 @@ class RunRequest(BaseModel):
     quality_context_id: str = Field(default="", max_length=200)
     source_context: dict = Field(default_factory=dict)
     debug_origin: dict = Field(default_factory=dict)
+    # 0 keeps the per-case default; a positive value caps every case in this
+    # run after matrix expansion. Data-sweep runs use a short cap so one
+    # stuck product cannot consume the whole batch window.
+    case_wall_budget_sec: int = Field(default=0, ge=0, le=86400)
 
 
 class ScriptTarget(BaseModel):
@@ -285,6 +289,7 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
             script_targets=[item.model_dump() for item in body.script_targets] if body.script_targets else None,
             case_inputs=body.case_inputs,
             case_matrix=body.case_matrix,
+            case_wall_budget_sec=body.case_wall_budget_sec,
             source_context=body.source_context,
             debug_origin=body.debug_origin,
             quality_baseline_id=body.quality_baseline_id,

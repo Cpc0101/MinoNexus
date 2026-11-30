@@ -72,6 +72,19 @@ def _worker_sns_for_cases(cases: list[dict[str, Any]], doc: dict[str, Any]) -> l
     return order
 
 
+def apply_case_wall_budget(cases: list[dict], cap: int) -> list[dict]:
+    """Cap each case after matrix expansion; a shorter per-case value still wins."""
+    if int(cap or 0) <= 0:
+        return cases
+    for case in cases:
+        try:
+            existing = int(case.get("wall_budget_sec") or 0)
+        except (TypeError, ValueError):
+            existing = 0
+        case["wall_budget_sec"] = min(existing, cap) if existing > 0 else cap
+    return cases
+
+
 def run_cases(
     app: dict[str, Any],
     *,
@@ -102,6 +115,7 @@ def run_cases(
     script_targets: Optional[list[dict[str, Any]]] = None,
     case_inputs: Optional[dict[str, Any]] = None,
     case_matrix: Optional[dict[str, Any]] = None,
+    case_wall_budget_sec: int = 0,
     source_context: Optional[dict[str, Any]] = None,
     debug: Optional[dict[str, Any]] = None,
     debug_origin: Optional[dict[str, Any]] = None,
@@ -163,6 +177,9 @@ def run_cases(
     if (debug or targets) and tags_requested(include_tags, exclude_tags):
         raise ValueError("tag_filters_require_case_library")
     from mino_nexus.core.protocol import validate_case_inputs, validate_source_context
+    case_wall_budget_sec = int(case_wall_budget_sec or 0)
+    if not 0 <= case_wall_budget_sec <= 86400:
+        raise ValueError("case_wall_budget_invalid")
     case_inputs = validate_case_inputs(case_inputs)
     from mino_nexus.casework.data_matrix import validate as validate_matrix, expand as expand_matrix
     case_matrix = validate_matrix(case_matrix)
@@ -188,7 +205,7 @@ def run_cases(
         "requirement_id": requirement_id, "release_id": release_id, "slot_id": slot_id,
         "provider_id": provider_id, "playwright_headless": playwright_headless, "env_profile": env_profile,
         "env_surface": env_surface, "action_scheme": action_scheme, "execution_mode": execution_mode, "expected_build": expected_build,
-        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "case_matrix": case_matrix, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
+        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "case_matrix": case_matrix, "case_wall_budget_sec": case_wall_budget_sec, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
     if client_request_id:
         from mino_nexus.core.database import session_scope
         from mino_nexus.models.run_admission import RunAdmission
@@ -337,6 +354,7 @@ def run_cases(
     for c in cases:
         c["inputs"] = case_inputs.get(str(c.get("script_path") or ""), case_inputs.get(str(c.get("case_id") or ""), {}))
     cases = expand_matrix(cases, case_matrix)
+    cases = apply_case_wall_budget(cases, case_wall_budget_sec)
     seeded = [
         run_store.seed_case(
             run_id,
@@ -387,7 +405,8 @@ def run_cases(
             "channels": env_doc.get("channels") or []}),
         **({"execution_kind": "debug", "workspace": debug["workspace"], "debug_app_key": debug["app_key"], "debug_node_id": debug["node_id"], "debug_start_request": debug.get("request", {})} if debug else {}),
         "execution_policy": {"version": 1, "batch_deadline_at": 0 if debug else time.time() + batch_budget,
-            "batch_budget_seconds": batch_budget, "cleanup_seconds": 10},
+            "batch_budget_seconds": batch_budget, "cleanup_seconds": 10,
+            "case_wall_budget_sec": case_wall_budget_sec},
         "task_id": run_id,
         "engine": "agent",
         "execution_mode": execution_mode,

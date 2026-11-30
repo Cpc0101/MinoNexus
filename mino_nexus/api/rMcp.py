@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import hashlib
 import os
 from typing import Any
@@ -52,7 +53,9 @@ def _task_schema(spec):
             "description": "仅明确测试/QA工作流必填：传 agent_task_start 返回的稳定 task_id，先展示 startup_message 并声明 startup_delivered=true。普通研发、运维及只读控制面诊断不要求业务看板，可省略。"}
         from mino_nexus.contract.agent_task_policy import requires_task
         if requires_task(str(spec.get("id") or "")):
-            schema.setdefault("required", []).append("agent_task_id")
+            required = schema.setdefault("required", [])
+            if "agent_task_id" not in required:
+                required.append("agent_task_id")
     return schema
 
 
@@ -91,30 +94,47 @@ def _call_forward(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     body = {"ok": out.ok, "summary": out.summary, "data": out.data}
     if code:
         body["code"] = code
-        body["retryable"] = code in {"conflict", "rate_limited", "result_uncertain"}
+        body["retryable"] = code in {"conflict", "rate_limited"} or (code == "result_uncertain" and name == "nexus_resolve")
         body["hint"] = _error_hint(code)
     # 离线/拒绝时 Scout 给的原始 code 优先透出，别被通用 code 盖掉。
     if not out.ok and isinstance(out.data, dict) and out.data.get("code"):
         body["code"] = str(out.data["code"])
-    assistant_store.save_turn({
-        "turn_id": assistant_store.new_turn_id(), "user_id": uid, "surface": "mcp", "channel": "mcp",
-        "status": "ok" if out.ok else "error",
-        "intent": str(args.get("capability_id") or name),
-        "steps": [{"tool": name, "label": str(args.get("capability_id") or name),
-                   "status": "ok" if out.ok else "error",
-                   "ms": int((time.time() - started) * 1000),
-                   "args_brief": json.dumps({k: v for k, v in args.items() if k != "params"},
-                                             ensure_ascii=False)[:180]}],
-        "elapsed_ms": int((time.time() - started) * 1000),
-    })
+    try:
+        assistant_store.save_turn({
+            "turn_id": assistant_store.new_turn_id(), "user_id": uid, "surface": "mcp", "channel": "mcp",
+            "status": "ok" if out.ok else "error",
+            "intent": str(args.get("capability_id") or name),
+            "steps": [{"tool": name, "label": str(args.get("capability_id") or name),
+                       "status": "ok" if out.ok else "error",
+                       "ms": int((time.time() - started) * 1000),
+                       "args_brief": json.dumps({k: v for k, v in args.items() if k != "params"},
+                                                 ensure_ascii=False)[:180]}],
+            "elapsed_ms": int((time.time() - started) * 1000),
+        })
+    except Exception:
+        logging.getLogger(__name__).exception("MCP history recording failed: %s", name)
     payload = json.dumps(body, ensure_ascii=False, default=str)
     if len(payload.encode("utf-8")) > 262144:
-        return {"isError": True, "content": [{"type": "text", "text": json.dumps({
-            "ok": False, "code": "response_too_large", "retryable": True,
-            "summary": "响应超过 256KB，未返回。请缩小参数范围。",
-            "hint": "不要重复相同调用；缩小参数后重试",
-        }, ensure_ascii=False)}]}
+        return _oversized_result(body, write=name != "nexus_resolve")
     return {"isError": not out.ok, "content": [{"type": "text", "text": payload}]}
+
+
+def _oversized_result(body: dict[str, Any], *, write: bool) -> dict[str, Any]:
+    data = body.get("data")
+    if isinstance(data, dict) and isinstance(data.get("data"), dict):
+        data = data["data"]
+    refs = {}
+    if isinstance(data, dict):
+        for key in ("task_id", "run_id", "session_id", "attempt_id", "client_request_id",
+                    "operation_id", "workflow_id", "artifact_id", "request_id"):
+            value = data.get(key)
+            if isinstance(value, str) and 0 < len(value) <= 256:
+                refs[key] = value
+    payload = {"ok": False, "code": "response_too_large", "retryable": not write,
+               "operation_ok": bool(body.get("ok")), "response_omitted": True, "data": refs,
+               "summary": "响应超过 256KB；操作回执引用已保留，正文未返回。",
+               "hint": "先按原任务/原请求引用查询结果，不要重复执行写操作" if write else "缩小查询范围或分块读取，不要重复相同大查询"}
+    return {"isError": True, "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
 
 
 def _error_code(status: int | None) -> str:
@@ -166,7 +186,7 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     body = {"ok": out.ok, "summary": out.summary, "data": out.data}
     if code:
         body["code"] = code
-        body["retryable"] = code in {"conflict", "rate_limited", "result_uncertain"}
+        body["retryable"] = code in {"conflict", "rate_limited"} or (code == "result_uncertain" and spec.get("risk") == "read")
         body["hint"] = _error_hint(code)
     if out.ask:
         body["ask"] = out.ask
@@ -190,13 +210,16 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
         args_brief = json.dumps(brief, ensure_ascii=False)[:180]
     else:
         args_brief = json.dumps(args, ensure_ascii=False)[:180]
-    assistant_store.save_turn({
-        "turn_id": assistant_store.new_turn_id(), "user_id": uid, "surface": "mcp", "channel": "mcp",
-        "status": "ok" if out.ok else "error", "intent": spec.get("title") or spec["id"],
-        "steps": [{"tool": spec["id"], "label": spec.get("title") or spec["id"], "status": "ok" if out.ok else "error",
-                   "ms": out.elapsed_ms, "args_brief": args_brief}],
-        "elapsed_ms": int((time.time() - started) * 1000),
-    })
+    try:
+        assistant_store.save_turn({
+            "turn_id": assistant_store.new_turn_id(), "user_id": uid, "surface": "mcp", "channel": "mcp",
+            "status": "ok" if out.ok else "error", "intent": spec.get("title") or spec["id"],
+            "steps": [{"tool": spec["id"], "label": spec.get("title") or spec["id"], "status": "ok" if out.ok else "error",
+                       "ms": out.elapsed_ms, "args_brief": args_brief}],
+            "elapsed_ms": int((time.time() - started) * 1000),
+        })
+    except Exception:
+        logging.getLogger(__name__).exception("MCP history recording failed: %s", name)
     if spec["id"] == "session.screenshot" and out.ok:
         data = out.data.get("data", out.data) if isinstance(out.data, dict) else {}
         if isinstance(data, dict) and data.get("image_base64"):
@@ -206,16 +229,7 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
                 {"type": "image", "data": data["image_base64"], "mimeType": data["mimeType"]}]}
     payload = json.dumps(body, ensure_ascii=False, default=str)
     if len(payload.encode("utf-8")) > 262144:
-        return {
-            "isError": True,
-            "content": [{"type": "text", "text": json.dumps({
-                "ok": False,
-                "code": "response_too_large",
-                "retryable": True,
-                "summary": "响应超过 256KB，未返回。请缩小范围（加筛选、降低 limit 或先取列表再取详情）。",
-                "hint": "不要重复相同调用；缩小参数后重试",
-            }, ensure_ascii=False)}],
-        }
+        return _oversized_result(body, write=spec.get("risk") != "read")
     return {
         "isError": not out.ok,
         "content": [{"type": "text", "text": payload}],
@@ -246,7 +260,10 @@ def _handle(uid: str, msg: dict[str, Any]) -> dict[str, Any] | None:
         return {"jsonrpc": "2.0", "id": rid, "result": {"tools": _tools_payload()}}
     if method == "tools/call":
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        return {"jsonrpc": "2.0", "id": rid, "result": _call(uid, str(params.get("name") or ""), params.get("arguments") or {})}
+        name, arguments = params.get("name"), params.get("arguments", {})
+        if not isinstance(name, str) or not name.strip() or not isinstance(arguments, dict):
+            return _rpc_error(rid, -32602, "工具 name 必须是非空字符串，arguments 必须是对象")
+        return {"jsonrpc": "2.0", "id": rid, "result": _call(uid, name, arguments)}
     return _rpc_error(rid, -32601, f"不支持的方法 {method}")
 
 
@@ -317,6 +334,8 @@ async def mcp_post(request: Request, authorization: str = Header(default="")):
         body = await request.json()
     except Exception:
         return JSONResponse(_rpc_error(None, -32700, "不是合法 JSON"), status_code=400)
+    if isinstance(body, list) and not body:
+        return JSONResponse(_rpc_error(None, -32600, "请求批次不能为空"), status_code=400)
     items = body if isinstance(body, list) else [body]
     out = []
     for msg in items:
