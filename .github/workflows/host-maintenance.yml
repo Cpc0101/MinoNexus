@@ -54,6 +54,19 @@ jobs:
           df -h
           echo '== inodes =='
           df -i
+          echo '== image pull processes =='
+          ps -eo pid,etime,args | grep -E '[d]ocker pull|[t]imeout [0-9]+m' || true
+          echo '== registry transport (unauthenticated) =='
+          curl --silent --show-error --max-time 15 -o /dev/null \
+            -w 'registry_http=%{http_code} total_sec=%{time_total} download_bytes=%{size_download}\n' \
+            https://hkccr.ccs.tencentyun.com/v2/ || true
+          echo '== Docker download temporary bytes =='
+          du -sb /var/lib/docker/tmp 2>/dev/null || true
+          sleep 15
+          du -sb /var/lib/docker/tmp 2>/dev/null || true
+          echo '== Docker error categories (no raw URLs or credentials) =='
+          journalctl -u docker --since '30 minutes ago' --no-pager 2>/dev/null | \
+            python3 -c 'import json,sys; s=sys.stdin.read().lower(); print(json.dumps({k:s.count(k) for k in ("timeout", "deadline exceeded", "unexpected eof", "no space left", "unauthorized", "connection reset")}))'
           echo '== docker system df =='
           docker system df
           echo '== containers =='
