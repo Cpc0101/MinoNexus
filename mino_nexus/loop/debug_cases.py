@@ -38,6 +38,9 @@ class DebugCallError(ValueError):
 
 
 def _call(node, capability, params, *, run_id="", sn="", platform="", timeout=15.0):
+    if capability == "debug.wait" and not P.supports_flow_feature(
+            getattr(node, "runtime_capabilities", None), "debug.wait"):
+        raise DebugCallError("flow_wait_runtime_required", "目标 Scout 不支持版本等待，请使用只读 status")
     try:
         response = run_sync(node.send(
             P.MsgType.EXECUTE,
@@ -353,8 +356,13 @@ def start(app, args):
 def control(session_id, operation, args):
     from mino_nexus.resources import scout_record_store
     from mino_nexus.casework import run_store
-    if operation not in {"execute", "status", "cancel", "reset", "close", "checkpoint", "checkpoint_get"}:
+    if operation not in {"execute", "status", "wait", "cancel", "reset", "close", "checkpoint", "checkpoint_get"}:
         raise ValueError("debug_operation_invalid")
+    if operation == "wait":
+        import math
+        cursor, timeout = args.get("after_version", 0), args.get("wait_timeout_sec", 20)
+        if type(cursor) is not int or cursor < 0 or type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
+            raise ValueError("record_wait_invalid")
     record = scout_record_store.get(session_id)
     if not record:
         # A just-created task may not yet have reached durable Scout admission.
@@ -364,14 +372,14 @@ def control(session_id, operation, args):
         if operation == "close":
             run_store.cancel_run(doc["run_id"], release=False)
             return _stopping(doc["run_id"], session_id, "record_admission_pending")
-        elif operation != "status":
+        elif operation not in {"status", "wait"}:
             raise ValueError("debug_session_not_ready")
         return {"task_id": doc["run_id"], "session_id": session_id, "state": "starting" if not doc.get("finished_at") else "closed", "status": doc["status"], "cases": doc.get("cases", [])}
     if record["payload"].get("execution_kind") != "debug":
         raise ValueError("debug_session_not_found")
     if operation == "close":
         return _close(record)
-    if operation == "status" and record.get("status") in scout_record_store.TERMINAL:
+    if operation in {"status", "wait"} and record.get("status") in scout_record_store.TERMINAL:
         retained = dict(record.get("summary") or {})
         node = get_registry().get_node(str(record.get("node_id") or ""))
         if node is not None and node.alive and node.send and _owned_by_node_account(node, require_user_id(), str(record.get("sn") or "")):
@@ -385,7 +393,10 @@ def control(session_id, operation, args):
         return {**retained, "task_id": record["task_id"], "session_id": session_id,
                 "status": record["status"], "state": "closed", "debug_state": "closed", "sealed": True,
                 "execution_stopped": scout_record_store.stop_evidence_confirmed(record),
-                "formal_runs": run_store.debug_formal_runs(session_id)}
+                "formal_runs": run_store.debug_formal_runs(session_id),
+                **({"next_version": int(retained.get("summary_version") or 0),
+                    "changed": int(retained.get("summary_version") or 0) > args.get("after_version", 0),
+                    "wait_timed_out": False} if operation == "wait" else {})}
     if operation == "checkpoint_get" and record.get("status") in scout_record_store.TERMINAL:
         node = get_registry().get_node(str(record.get("node_id") or ""))
         if node is None or not node.alive or not node.send or not _owned_by_node_account(node, require_user_id(), str(record.get("sn") or "")):
@@ -394,7 +405,8 @@ def control(session_id, operation, args):
         node, record = _wait_control_node(record, require_user_id())
     params = {**args, **{key: record[key] for key in ("task_id", "attempt_id", "session_id")},
               "owner_user_id": wire_owner(record, node)}
-    data = _call(node, "debug." + operation, params, run_id=record["task_id"], sn=record["sn"], platform=record["payload"]["platform"])
+    data = _call(node, "debug." + operation, params, run_id=record["task_id"], sn=record["sn"], platform=record["payload"]["platform"],
+                 timeout=float(args.get("wait_timeout_sec", 20)) + 5 if operation == "wait" else 15)
     data = normalize_incoming(record, data, node)
     if operation == "status":
         data["formal_runs"] = run_store.debug_formal_runs(session_id)

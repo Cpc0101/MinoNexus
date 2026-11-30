@@ -33,7 +33,7 @@ _SUMMARY_FIELDS = frozenset({
     "task_id", "run_id", "session_id", "attempt_id", "case_id", "owner_user_id", "node_id", "sn", "platform",
     "revision", "script_path", "state", "status", "summary", "reason_code", "failure_stage", "elapsed_ms",
     "execution_started", "started_at", "finished_at", "summary_version", "last_event_seq", "sealed",
-    "detail_availability", "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "resource_isolated", "test_report",
+    "detail_availability", "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "resource_isolated", "test_report", "phases",
     "execution_stopped", "browser_closed", "scout_process_generation", "data_outputs", "data_missing", "run_purpose",
 })
 

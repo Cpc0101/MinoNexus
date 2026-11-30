@@ -116,6 +116,9 @@ def run_cases(
     case_inputs: Optional[dict[str, Any]] = None,
     case_matrix: Optional[dict[str, Any]] = None,
     case_wall_budget_sec: int = 0,
+    run_wall_budget_sec: int = 0,
+    max_parallelism: int = 0,
+    phase_budgets: Optional[dict[str, int]] = None,
     source_context: Optional[dict[str, Any]] = None,
     debug: Optional[dict[str, Any]] = None,
     debug_origin: Optional[dict[str, Any]] = None,
@@ -180,6 +183,12 @@ def run_cases(
     case_wall_budget_sec = int(case_wall_budget_sec or 0)
     if not 0 <= case_wall_budget_sec <= 86400:
         raise ValueError("case_wall_budget_invalid")
+    if type(run_wall_budget_sec) is not int or not 0 <= run_wall_budget_sec <= 86400:
+        raise ValueError("run_wall_budget_invalid")
+    if type(max_parallelism) is not int or not 0 <= max_parallelism <= 64:
+        raise ValueError("run_parallelism_invalid")
+    from mino_nexus.core.protocol import validate_phase_budgets
+    phase_budgets = validate_phase_budgets(phase_budgets)
     case_inputs = validate_case_inputs(case_inputs)
     from mino_nexus.casework.data_matrix import validate as validate_matrix, expand as expand_matrix
     case_matrix = validate_matrix(case_matrix)
@@ -205,7 +214,7 @@ def run_cases(
         "requirement_id": requirement_id, "release_id": release_id, "slot_id": slot_id,
         "provider_id": provider_id, "playwright_headless": playwright_headless, "env_profile": env_profile,
         "env_surface": env_surface, "action_scheme": action_scheme, "execution_mode": execution_mode, "expected_build": expected_build,
-        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "case_matrix": case_matrix, "case_wall_budget_sec": case_wall_budget_sec, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
+        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "case_matrix": case_matrix, "case_wall_budget_sec": case_wall_budget_sec, "run_wall_budget_sec": run_wall_budget_sec, "max_parallelism": max_parallelism, "phase_budgets": phase_budgets, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
     if client_request_id:
         from mino_nexus.core.database import session_scope
         from mino_nexus.models.run_admission import RunAdmission
@@ -349,8 +358,16 @@ def run_cases(
             raise ValueError("debug_origin_case_mismatch")
     if source_context:
         parent = run_store.get(source_context["parent_task_id"])
-        if not parent or parent.get("owner_user_id") != require_user_id() or parent.get("project_id") != project_id or parent.get("env_profile") != resolved_env:
+        if not parent or parent.get("owner_user_id") != require_user_id() or parent.get("project_id") != project_id or parent.get("app_id") != str(app["id"]) or parent.get("env_profile") != resolved_env or parent.get("env_surface") != env_surface_id:
             raise ValueError("source_context_scope_mismatch")
+        if source_context.get("purpose") == "resume":
+            from mino_nexus.loop.debug_cases import _leases_released
+            from mino_nexus.resources.scout_record_store import for_task, release_evidence_confirmed
+            if run_store.task_is_live(parent) or any(not release_evidence_confirmed(row) for row in for_task(parent["run_id"])):
+                raise ValueError("source_context_parent_not_stopped")
+            aliases = [str(c.get("session_id") or c.get("report_run_id") or "") for c in parent.get("cases") or []]
+            if not all(_leases_released(parent["run_id"], sid, require_user_id()) for sid in aliases or [""]):
+                raise ValueError("source_context_resources_not_released")
     for c in cases:
         c["inputs"] = case_inputs.get(str(c.get("script_path") or ""), case_inputs.get(str(c.get("case_id") or ""), {}))
     cases = expand_matrix(cases, case_matrix)
@@ -381,7 +398,12 @@ def run_cases(
 
     provider, gate = resolve_regression_provider(str(provider_id or "").strip() or None)
     from mino_nexus.loop.step_pointer import compute_case_wall_budget_sec
-    batch_budget = sum(compute_case_wall_budget_sec(case) + 130 for case in seeded)
+    parallelism = max_parallelism or (4 if case_matrix else 0)
+    # Admission can grant one lane; default SLA is safe for that fallback.
+    # Explicit run SLA remains independent of per-case/phase budgets.
+    from mino_nexus.contract.batch_policy import batch_budget_seconds
+    batch_budget = run_wall_budget_sec or batch_budget_seconds(
+        seeded, platforms_by_sn, 1, compute_case_wall_budget_sec)
     mark("assembled")
     doc: dict[str, Any] = {
         "run_id": run_id,
@@ -406,7 +428,8 @@ def run_cases(
         **({"execution_kind": "debug", "workspace": debug["workspace"], "debug_app_key": debug["app_key"], "debug_node_id": debug["node_id"], "debug_start_request": debug.get("request", {})} if debug else {}),
         "execution_policy": {"version": 1, "batch_deadline_at": 0 if debug else time.time() + batch_budget,
             "batch_budget_seconds": batch_budget, "cleanup_seconds": 10,
-            "case_wall_budget_sec": case_wall_budget_sec},
+            "case_wall_budget_sec": case_wall_budget_sec, "run_wall_budget_sec": run_wall_budget_sec,
+            "max_parallelism": parallelism, "phase_budgets": phase_budgets},
         "task_id": run_id,
         "engine": "agent",
         "execution_mode": execution_mode,

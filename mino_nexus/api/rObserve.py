@@ -123,6 +123,23 @@ def scout_artifact_chunk(session_id: str, artifact_id: str,
         raise HTTPException(exc.status_code, detail=exc.detail) from exc
 
 
+@router.get("/sessions/{session_id:path}/network")
+def session_network(session_id: str, after_seq: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+                    method: str = "", url_contains: str = Query("", max_length=2048),
+                    status_code: Optional[int] = Query(None, ge=0, le=599), phase: str = Query("", max_length=80),
+                    _sess: dict = Depends(current_session)):
+    record = scout_record_proxy.find_record(session_id, str(_sess["user_id"]))
+    if record is None:
+        raise HTTPException(404, detail={"reason_code": "record_not_found"})
+    try:
+        return ok(scout_record_proxy.read_network(record, after_seq=after_seq, limit=limit, method=method,
+                  url_contains=url_contains, status_code=status_code, phase=phase))
+    except scout_record_proxy.RecordReadError as exc:
+        raise HTTPException(exc.status_code, detail=exc.detail) from exc
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
 @router.get("/sessions/{session_id:path}/events")
 def session_events(
     session_id: str,

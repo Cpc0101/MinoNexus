@@ -32,6 +32,7 @@ _ERRORS = {
     "artifact_not_found": (404, "执行证据不存在"),
     "artifact_expired": (410, "执行证据已过期"),
     "record_owner_mismatch": (403, "没有这份执行记录的读取权限"),
+    "flow_record_runtime_required": (409, "原执行节点不支持网络/等待记录合同，需升级后读取"),
     "record_unavailable": (503, "执行记录暂不可读取"),
     "evidence_temporarily_unavailable": (503, "原执行节点暂不可用"),
     "record_contract_invalid": (502, "执行节点返回的记录不完整"),
@@ -85,6 +86,9 @@ def _request(record: dict[str, Any], capability_id: str, params: dict[str, Any] 
     scope["owner_user_id"] = wire_owner(record, node)
     if not node.alive or node.send is None:
         raise RecordReadError("evidence_temporarily_unavailable")
+    if capability_id in {"record.network", "record.wait"} and not P.supports_flow_feature(
+            getattr(node, "runtime_capabilities", None), capability_id):
+        raise RecordReadError("flow_record_runtime_required")
     request = P.Execute(
         run_id=str((record.get("payload") or {}).get("run_id") or record["task_id"]),
         step_idx=-1, sn=str(record.get("sn") or ""), capability_id=capability_id,
@@ -233,3 +237,20 @@ def read_screenshot(record: dict[str, Any], seq: int) -> dict[str, Any]:
         raise RecordReadError("record_contract_invalid")
     return {"session_id": record["session_id"], "seq": seq, "source": "scout", "record_source": "scout",
             "artifact_id": artifact_id, "mimeType": mime, "image_base64": base64.b64encode(raw).decode(), "truncated": False}
+
+
+def read_network(record: dict[str, Any], *, after_seq=0, limit=50, method='', url_contains='', status_code=None, phase=''):
+    if not _integer(after_seq) or not _integer(limit, 1) or limit > 200 or method not in {'', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'}:
+        raise ValueError('network_query_invalid')
+    if status_code is not None and (not _integer(status_code) or status_code > 599) or len(url_contains) > 2048 or len(phase) > 80:
+        raise ValueError('network_query_invalid')
+    data = _request(record, 'record.network', dict(after_seq=after_seq, limit=limit, method=method,
+                    url_contains=url_contains, status_code=status_code, phase=phase))
+    if (not isinstance(data.get('items'), list) or len(data['items']) > limit
+            or any(not isinstance(item, dict) or not isinstance(item.get('request_id'), str) or not item['request_id'] for item in data['items'])
+            or not _integer(data.get('next_seq'), after_seq) or type(data.get('has_more')) is not bool
+            or type(data.get('sealed')) is not bool or data.get('task_id') != record['task_id']
+            or data.get('attempt_id') != record['attempt_id'] or data.get('read_only') is not True
+            or len(json.dumps(data, ensure_ascii=False).encode()) > 200000):
+        raise RecordReadError('record_contract_invalid')
+    return {**data, 'record_source': 'scout'}

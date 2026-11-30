@@ -1,0 +1,21 @@
+id: session.network
+title: 网络证据
+description: 只读查询原 Scout 执行网络证据，按游标、URL、方法、响应码、阶段过滤。敏感字段脱敏；curl仅导出，不执行。body_omitted/capture_gap不代表完整请求。继续使用next_seq；运行中记录更新可能再次返回同一request_id，应按ID合并。
+route: GET /case-runner/sessions/{session_id}/network
+risk: read
+async: false
+params_schema:
+  type: object
+  properties:
+    session_id: {type: string}
+    after_seq: {type: integer, minimum: 0, default: 0}
+    limit: {type: integer, minimum: 1, maximum: 200, default: 50}
+    method: {type: string, enum: ['', GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}
+    url_contains: {type: string, maxLength: 2048}
+    status_code: {type: integer, minimum: 0, maximum: 599}
+    phase: {type: string, maxLength: 80}
+  required: [session_id]
+param_resolvers: {}
+result_pick: [data]
+surfaces: [mcp]
+enabled: true

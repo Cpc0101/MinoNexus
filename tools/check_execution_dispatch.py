@@ -179,6 +179,13 @@ def main():
             assert row['payload']['execution_contract'] == case['execution_contract']
             assert row['context']['device_hint']['package'] == doc['package']
             checks.append('production durable dispatch persists build, contract and target hint in isolated SQLite')
+            from mino_nexus.casework import run_store
+            phase_doc = {**doc, 'execution_policy': {'phase_budgets': {'generate': 240}}}
+            with patch.object(run_store, 'get', return_value=phase_doc):
+                outcome = sync.dispatch_script_case(**arguments)
+            assert outcome['reason_code'] == 'flow_phase_budgets_runtime_required'
+            assert outcome['execution_started'] == 'no' and len(sent) == 1
+            checks.append('record API v1 Scout without phase capability is rejected before business dispatch')
             node.runtime_capabilities = []
             outcome = sync.dispatch_script_case(**arguments)
             assert outcome['reason_code'] == 'case_execution_runtime_required'

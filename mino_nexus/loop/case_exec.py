@@ -41,7 +41,8 @@ def _web_workers_for(run_id: str, sn: str, cases: list[dict], doc: dict) -> int:
         lanes = reserved_web_lanes_for_run(run_id, sn)
     except Exception:
         return 1
-    return max(1, min(int(lanes or 0), len(cases)))
+    return max(1, min(int(lanes or 0), len(cases),
+                      int((doc.get("execution_policy") or {}).get("max_parallelism") or 64)))
 
 
 def _case_groups_for_run(
@@ -437,7 +438,7 @@ def _run_case_list(
                 reason_code=str(result.get("reason_code") or ""),
                 failure_stage=str(result.get("failure_stage") or ""),
                 case_step=int(result.get("case_step") or 0),
-                **{key: result[key] for key in ("run_purpose", "test_report", "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "execution_evidence", "case_body_started", "tested_build", "accepted_differences", "started_at", "finished_at", "sealed", "last_event_seq") if key in result},
+                **{key: result[key] for key in ("run_purpose", "test_report", "phases", "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "execution_evidence", "case_body_started", "tested_build", "accepted_differences", "started_at", "finished_at", "sealed", "last_event_seq") if key in result},
                 **_case_trace_fields(run_id, case),
                 execution_unit_id=str(case.get("execution_unit_id") or ""),
             )
@@ -493,8 +494,6 @@ def _run_case_list(
 
 @owned_job()
 def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id: str) -> None:
-    from mino_nexus.loop.case_runner import _worker_sns_for_cases
-
     doc = run_store.get(run_id)
     if not doc or not run_store.task_is_live(doc):
         return
@@ -505,7 +504,6 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
         if not for_task(run_id):
             mark_web_run_devices(run_id, "guest", source="task_start", package=package, doc=doc)
         cases = [case for case in doc.get("cases") or [] if case.get("status") in {None, "pending", "running"}]
-        worker_sns = _worker_sns_for_cases(cases, doc)
         list_kwargs = {
             "run_id": run_id,
             "package": package,
@@ -513,22 +511,55 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             "provider_id": provider_id,
             "doc": doc,
         }
-        groups = _case_groups_for_run(run_id, cases, doc, worker_sns)
-        if len(groups) == 1:
-            _run_case_list(cases=groups[0][1], **list_kwargs)
-        else:
-            threads: list[threading.Thread] = []
-            for label, subset in groups:
-                t = user_thread(
-                    target=_run_case_list,
-                    kwargs={**list_kwargs, "cases": subset},
-                    daemon=True,
-                    name=f"case-run-{run_id}-{label}",
-                )
+        from queue import Queue, Empty
+        queues = {}
+        for case in cases:
+            target = str(case.get("sn") or doc.get("sn") or "")
+            queues.setdefault(target, []).append(case)
+        threads: list[threading.Thread] = []
+        worker_errors = []
+
+        def sequential(subset):
+            try:
+                _run_case_list(cases=subset, **list_kwargs)
+            except Exception as exc:
+                worker_errors.append(type(exc).__name__ + ': ' + str(exc)[:200])
+
+        def consume(pending):
+            while _task_still_running(run_id):
+                try:
+                    case = pending.get_nowait()
+                except Empty:
+                    return
+                try:
+                    _run_case_list(cases=[case], **list_kwargs)
+                except Exception as exc:
+                    worker_errors.append(type(exc).__name__ + ": " + str(exc)[:200])
+                    return
+                finally:
+                    pending.task_done()
+
+        for sn, subset in queues.items():
+            platform = str((doc.get("platforms_by_sn") or {}).get(sn) or doc.get("platform") or "")
+            if platform != "web":
+                # Native device continuity stays inside its sequential list.
+                t = user_thread(target=sequential, args=(subset,),
+                                daemon=True, name=f"case-run-{run_id}-{sn}")
                 threads.append(t)
-                t.start()
-            for t in threads:
-                t.join()
+                continue
+            pending = Queue()
+            from mino_nexus.loop.step_pointer import compute_case_wall_budget_sec
+            for case in sorted(subset, key=compute_case_wall_budget_sec, reverse=True):
+                pending.put(case)
+            for index in range(_web_workers_for(run_id, sn, subset, doc)):
+                threads.append(user_thread(target=consume, args=(pending,), daemon=True,
+                                           name=f"case-run-{run_id}-{sn}-{index}"))
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        if worker_errors:
+            raise RuntimeError("case_worker_failed: " + worker_errors[0])
         if not _task_still_running(run_id):
             return
         latest = run_store.get(run_id) or doc

@@ -1,0 +1,42 @@
+{
+  "id": "debug.case.wait",
+  "title": "只读等待原调试请求的进度版本或完成",
+  "description": "只读等待原调试请求的进度版本或完成，最长30秒。超时不取消、不重新提交；继续传next_version，禁止shell sleep轮询。",
+  "route": "POST /case-runner/debug/{session_id}/wait",
+  "risk": "read",
+  "async": false,
+  "params_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "client_request_id": {
+        "type": "string"
+      },
+      "after_version": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "wait_timeout_sec": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 30,
+        "default": 20
+      }
+    },
+    "required": [
+      "session_id"
+    ]
+  },
+  "param_resolvers": {},
+  "result_pick": [
+    "data"
+  ],
+  "surfaces": [
+    "mcp"
+  ],
+  "enabled": true,
+  "timeout_sec": 40
+}

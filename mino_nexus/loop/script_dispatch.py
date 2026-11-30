@@ -81,6 +81,10 @@ def dispatch_script_case(
     # Persist admission before the short ACK. Long execution belongs to Scout.
     from mino_nexus.resources.node_registry import get_registry
     node, node_reason = get_registry().resolve(sn)
+    if (node is not None and (doc.get("execution_policy") or {}).get("phase_budgets")
+            and not P.supports_flow_feature(getattr(node, "runtime_capabilities", None), "phase_budgets")):
+        return _outcome("blocked", "目标 Scout 不支持阶段预算，未开始执行", t0,
+                        reason_code="flow_phase_budgets_runtime_required", failure_stage="admission", started="no")
     if node is not None:
         holder_error = _asset_holder_error(project_id, node, case.get("inputs") or {})
         if holder_error:
@@ -181,7 +185,7 @@ def dispatch_script_case(
                         source_context=doc.get("source_context") or {},
                         web_capabilities=capabilities,
                         expected_build=str(case.get("expected_build") or doc.get("expected_build") or ""),
-                        execution_contract=case.get("execution_contract") or {},
+                        execution_contract=case.get("execution_contract") or {}, phase_budgets=(doc.get("execution_policy") or {}).get("phase_budgets") or {},
                     )))
                     body = P.dump_script_run(payload)
                     admission = ScriptAdmission(

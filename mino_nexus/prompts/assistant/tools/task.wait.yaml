@@ -1,0 +1,41 @@
+{
+  "id": "task.wait",
+  "title": "等待原任务进度版本变化或终态",
+  "description": "等待原任务进度版本变化或终态，最长30秒，返回有界快照与version。不是执行器暂停/恢复，不改变原任务，不用shell sleep。",
+  "route": "GET /case-runner/tasks/{task_id}/wait",
+  "risk": "read",
+  "async": false,
+  "params_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "task_id": {
+        "type": "string"
+      },
+      "after_version": {
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^$|^[a-f0-9]{64}$"
+      },
+      "timeout_sec": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 30,
+        "default": 20
+      }
+    },
+    "required": [
+      "task_id"
+    ]
+  },
+  "param_resolvers": {},
+  "result_pick": [
+    "data"
+  ],
+  "surfaces": [
+    "im",
+    "mcp"
+  ],
+  "enabled": true,
+  "timeout_sec": 40
+}

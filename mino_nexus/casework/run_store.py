@@ -225,6 +225,18 @@ def _upsert_run(doc: dict[str, Any]) -> None:
         if reconciliations:
             doc["write_reconciliation"] = reconciliations
         admit_in_transaction(db, doc)
+        if previous is None and doc.get('execution_policy'):
+            from collections import Counter
+            from mino_nexus.models.device_reservation import DeviceReservation
+            from mino_nexus.contract.batch_policy import finalize_admitted_budget
+            from mino_nexus.contract.step_pointer import compute_case_wall_budget_sec
+            db.flush()
+            reservations = db.query(DeviceReservation).filter_by(run_id=doc['run_id']).all()
+            lanes = Counter()
+            for row in reservations:
+                if row.resource_key.startswith('web:') and ':lane:' in row.resource_key:
+                    lanes[row.resource_key[4:].rsplit(':lane:', 1)[0]] += 1
+            finalize_admitted_budget(doc, lanes, compute_case_wall_budget_sec)
         if doc.get('workflow_binding'):
             from mino_nexus.casework.workflow_gate import register_task
             register_task(doc['owner_user_id'], doc, db=db)
@@ -548,7 +560,7 @@ _CASE_BRIEF_KEYS = (
     "case_id", "name", "title", "sn", "status", "summary", "report_run_id", "matrix_variant_id",
     "session_id", "duration_ms", "attempt_id", "record_source", "record_node_id",
     "detail_availability", "status_sync_at", "summary_version", "assertions", "source_coverage",
-    "elapsed_ms", "module", "platform", "hitl", "test_report", "run_purpose",
+    "phases", "elapsed_ms", "module", "platform", "hitl", "test_report", "run_purpose",
     "execution_started", "started_at", "finished_at", "sealed", "last_event_seq", "reason_code", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "script_path", "revision",
     "failure_stage", "case_step", "session_state", "session_age_ms", "command", "active_command",
 )
@@ -980,7 +992,7 @@ def refresh_scout_case(record: dict[str, Any], **fields: Any) -> dict[str, Any]:
         "session_state", "session_age_ms", "command", "active_command",
         "summary", "reason_code", "failure_stage", "elapsed_ms", "execution_started",
         "started_at", "finished_at", "sealed", "last_event_seq", "run_purpose", "revision",
-        "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "resource_isolated", "test_report",
+        "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "resource_isolated", "test_report", "phases",
         "data_outputs", "data_missing", "resource_resolution", "session_id", "attempt_id",
         "record_node_id", "record_source", "detail_availability", "status_sync_at", "summary_version", "status",
     }

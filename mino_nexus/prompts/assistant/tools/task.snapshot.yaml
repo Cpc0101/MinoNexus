@@ -1,0 +1,58 @@
+{
+  "id": "task.snapshot",
+  "title": "立即读取已持久化的当前阶段结果与失败清单",
+  "description": "立即读取已持久化的当前阶段结果与失败清单，不触发新执行，不补跑或重新抓证据。",
+  "route": "GET /case-runner/tasks/{task_id}/snapshot",
+  "risk": "read",
+  "async": false,
+  "params_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "task_id": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string"
+      },
+      "phase": {
+        "type": "string"
+      },
+      "offset": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 200
+      },
+      "phase_status": {
+        "type": "string",
+        "enum": [
+          "",
+          "running",
+          "observed",
+          "completed",
+          "reconciled",
+          "failed",
+          "blocked",
+          "unknown"
+        ]
+      }
+    },
+    "required": [
+      "task_id"
+    ]
+  },
+  "param_resolvers": {},
+  "result_pick": [
+    "data"
+  ],
+  "surfaces": [
+    "im",
+    "mcp"
+  ],
+  "enabled": true,
+  "timeout_sec": 40
+}

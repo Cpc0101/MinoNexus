@@ -29,6 +29,10 @@ jobs:
         # 函数体内的 import 编译期看不见，第一次走到那行才炸（2026-10-22 的 collab 500）。
         # 逐条解析 4000+ 条函数内 import，名字不存在 → 非 0 退出。
         run: python tools/check_lazy_imports.py
+      - name: Check batch progress and phase capability admission
+        run: |
+          python -B tools/check_batch_progress.py
+          python -B tools/check_execution_dispatch.py
       - name: Check execution admission contracts
         run: |
           python -B tools/check_execution_contracts.py

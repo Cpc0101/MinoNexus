@@ -73,7 +73,7 @@ def _web_lane_demand(db, group: str, legacy_ids: set[str]) -> int:
     over-admitted before its rows commit.
     """
     rows = db.query(DeviceReservation).filter(
-        DeviceReservation.resource_key.like(group + ":lane:%")).all()
+        DeviceReservation.resource_key.startswith(group + ":lane:", autoescape=True)).all()
     per_run: dict[str, int] = {}
     for row in rows:
         if row.run_id:
@@ -103,12 +103,24 @@ def _web_pool_context(db, sn: str, legacy_ids: set[str]) -> tuple[dict, int]:
         # evidence. fallback_active already equals this count, so subtracting
         # the overlap again would turn one run into two.
         return pool, demand
-    scout_ids = {str(item.run_id) for item in workloads
-                 if item.sn == sn and item.run_id}
-    # ``active`` covers unnamed/transient lane holders. The union covers Nexus
-    # reservations made between Scout heartbeats. Taking the larger value avoids
-    # double-counting a run that appears in both snapshots.
-    committed = max(int(pool["active"]), demand, len(scout_ids))
+    from collections import Counter
+    reported = Counter(str(item.run_id) for item in workloads
+                       if item.sn == sn and item.run_id
+                       and item.capability_id.startswith("web.lane.")
+                       and item.capability_id != "web.lane.capacity")
+    if not reported:
+        # Older heartbeats identify jobs, not individual claims. Count each
+        # named run once and retain anonymous aggregate occupancy below.
+        reported.update({str(item.run_id): 1 for item in workloads
+                         if item.sn == sn and item.run_id})
+    reservations = db.query(DeviceReservation).filter(
+        DeviceReservation.resource_key.startswith(group + ":lane:", autoescape=True)).all()
+    reserved = Counter(row.run_id for row in reservations if row.run_id)
+    for rid in legacy_ids:
+        reserved[rid] = max(1, reserved[rid])
+    anonymous = max(0, int(pool["active"]) - sum(reported.values()))
+    committed = anonymous + sum(max(reserved[rid], reported[rid])
+                                for rid in reserved.keys() | reported.keys())
     return pool, committed
 
 
@@ -118,7 +130,7 @@ def busy_for(row: dict, *, headless=True) -> str:
     from mino_nexus.models.run import AppRegressionRun
     with session_scope() as db:
         if group.startswith("web:"):
-            reservations = db.query(DeviceReservation).filter(DeviceReservation.resource_key.like(group + ":lane:%")).all()
+            reservations = db.query(DeviceReservation).filter(DeviceReservation.resource_key.startswith(group + ":lane:", autoescape=True)).all()
         else:
             found = db.get(DeviceReservation, group)
             reservations = [found] if found else []
@@ -222,10 +234,11 @@ def admit_in_transaction(db, doc: dict) -> None:
                                      if str(case.get("sn") or "").strip() == sn))
             # Reserve one lane per parallel case, capped by the run limit and
             # by what the shared pool can actually give this run.
-            take = min(cases_on_sn, _run_lane_limit(), available)
+            take = min(cases_on_sn, _run_lane_limit(),
+                       int((doc.get("execution_policy") or {}).get("max_parallelism") or 64), available)
             if take < 1:
                 raise ResourceBusy(sn, legacy_id)
-            occupied = {r.resource_key for r in db.query(DeviceReservation).filter(DeviceReservation.resource_key.like(group + ":lane:%"))}
+            occupied = {r.resource_key for r in db.query(DeviceReservation).filter(DeviceReservation.resource_key.startswith(group + ":lane:", autoescape=True))}
             picked = [f"{group}:lane:{i}" for i in range(limit) if f"{group}:lane:{i}" not in occupied][:take]
             if len(picked) < take:
                 raise ResourceBusy(sn, legacy_id)

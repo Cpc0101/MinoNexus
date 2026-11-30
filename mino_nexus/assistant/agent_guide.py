@@ -174,5 +174,16 @@ def agent_guide() -> dict[str, Any]:
         "allure": "结束任务自动生成 Allure 源数据，task_report 汇总并由 Scout 本地渲染。所有文件和本地附件归资产库 reports，不进 Nexus 或脚本仓。Workbench Allure 为报告主入口；缺实例证据为 broken/skipped，不用摘要补 PASS。渲染器需本节点具备受支持运行时，源码隔离验证不代表节点已安装。",
         "defects": "Scout 对封存的正式业务失败自动排队 Jira/Meego 写回，task_defects_status 读回执，task_defects_sync 核验队列。准备、编写、基础设施故障不建产品缺陷。未知建单/评论/附件结果只读核验，不能盲重发；附件与队列在本机资产库。不同账号节点凭据不共享。",
     }
+    guide["testing_extensions"]["long_running_matrix"] = (
+        "先锁定原文全集、输入素材要求与账号资源，再在Scout用case.flow.validate_inputs核验输入；"
+        "公共环境阻塞用case.flow.require(name, probe, shared=True)保存一次真实失败证据。"
+        "代表性debug路径验证后关闭调试取得停止证据，固定完整commit，使用case_run.case_matrix正式派单，Web并发先2–4。"
+        "run_wall_budget_sec、case_wall_budget_sec和phase_budgets分别控制任务/单例/阶段；自动任务预算在准入事务按实际保留lane冻结，不用短超时冒充成功。"
+        "只读报告先task_snapshot，活跃任务用task_wait(after_version=version,timeout_sec=20)；debug用debug_case_wait，"
+        "wait超时不取消、不重复execute，不用shell sleep轮询。缺工具时回退原只读status，不能重复派单。"
+        "session_network分页读取脱敏网络证据，curl仅导出不执行，capture_gap/body_omitted不是完整回执。"
+        "case.flow.phase记录阶段与本轮ID；completed/observed不是整例通过。resume仅用新任务和显式source_context，"
+        "阶段reconcile须本次真实读取并断言；历史写未知先查原业务对象，再确认worker停止与资源释放，不盲重发。"
+    )
     guide.update(agent_contract())
     return guide

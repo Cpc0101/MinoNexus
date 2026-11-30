@@ -44,6 +44,8 @@ class DebugControlRequest(BaseModel):
     evidence_request_id: str = ""
     checkpoint_id: str = ""
     timeout_sec: float = Field(default=60, ge=1, le=3600)
+    after_version: int = Field(default=0, ge=0)
+    wait_timeout_sec: float = Field(default=20, ge=0, le=30)
 
 
 @router.post("/debug")
@@ -150,6 +152,9 @@ class RunRequest(BaseModel):
     # run after matrix expansion. Data-sweep runs use a short cap so one
     # stuck product cannot consume the whole batch window.
     case_wall_budget_sec: int = Field(default=0, ge=0, le=86400)
+    run_wall_budget_sec: int = Field(default=0, ge=0, le=86400)
+    max_parallelism: int = Field(default=0, ge=0, le=64)
+    phase_budgets: dict[str, int] = Field(default_factory=dict)
 
 
 class ScriptTarget(BaseModel):
@@ -290,6 +295,9 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
             case_inputs=body.case_inputs,
             case_matrix=body.case_matrix,
             case_wall_budget_sec=body.case_wall_budget_sec,
+            run_wall_budget_sec=body.run_wall_budget_sec,
+            max_parallelism=body.max_parallelism,
+            phase_budgets=body.phase_budgets,
             source_context=body.source_context,
             debug_origin=body.debug_origin,
             quality_baseline_id=body.quality_baseline_id,
@@ -370,6 +378,38 @@ def get_task(task_id: str, _sess: dict = Depends(current_session)):
     if doc is None:
         raise HTTPException(status_code=404, detail=f"task not found: {task_id}")
     return ok(run_store.to_task_json(doc))
+
+
+@router.get("/tasks/{task_id}/snapshot")
+def task_snapshot(task_id: str, status: str = "", phase: str = "", phase_status: str = "", offset: int = Query(0, ge=0),
+                  limit: int = Query(100, ge=1, le=200), _sess: dict = Depends(current_session)):
+    from mino_nexus.casework.task_snapshot import snapshot
+    doc = run_store.get(task_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="task_not_found")
+    try:
+        return ok(snapshot(doc, status=status, phase=phase, phase_status=phase_status, offset=offset, limit=limit))
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+@router.get("/tasks/{task_id}/wait")
+async def wait_task(task_id: str, after_version: str = Query("", max_length=64, pattern="^$|^[a-f0-9]{64}$"), timeout_sec: float = Query(20, ge=0, le=30),
+                    _sess: dict = Depends(current_session)):
+    import asyncio
+    import time
+    from mino_nexus.casework.task_snapshot import snapshot
+    end = time.monotonic() + timeout_sec
+    while True:
+        doc = await asyncio.to_thread(run_store.get, task_id)
+        if doc is None:
+            raise HTTPException(status_code=404, detail="task_not_found")
+        result = await asyncio.to_thread(snapshot, doc)
+        changed = result["version"] != after_version
+        if changed or not result["execution_pending"] or time.monotonic() >= end:
+            return ok({**result, "changed": changed,
+                       "wait_timed_out": not changed and result["execution_pending"]})
+        await asyncio.sleep(min(0.25, max(0, end - time.monotonic())))
 
 
 @router.get("/requests/{request_id}")

@@ -72,6 +72,26 @@ params_schema:
       type: string
       description: 正式脚本执行的 Agent workflow id。只要传了 script_targets 就必填：服务端用 case_source_read
         的成功回执、锁定的 expected_units 和项目一致性做硬门禁，未绑定或 case_ids 越界直接拒绝本次下发。
+    case_wall_budget_sec:
+      type: integer
+      minimum: 0
+      maximum: 86400
+      description: 单例总预算秒，0使用脚本规划预算。
+    run_wall_budget_sec:
+      type: integer
+      minimum: 0
+      maximum: 86400
+      description: 全任务SLA秒，含调度等待；0在准入事务内按实际保留lane估算，未知时按1路。
+    max_parallelism:
+      type: integer
+      minimum: 0
+      maximum: 64
+      description: 每个Web目标并发上限；矩阵默认4，实际受lane与账号资源限制。
+    phase_budgets:
+      type: object
+      maxProperties: 64
+      additionalProperties: {type: integer, minimum: 1, maximum: 86400}
+      description: 阶段预算秒，脚本case.flow.phase启用；不替代单例或任务总预算。
     case_matrix:
       type: object
       description: 显式数据矩阵，按用例ID或脚本路径映射到[{id, inputs}]。每行独立执行和报告，不默认展开全部维度组合。
