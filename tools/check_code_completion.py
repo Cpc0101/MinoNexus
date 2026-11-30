@@ -59,7 +59,11 @@ def main():
         canonical={'read_id':'read','project_id':'p','expected_units':units,
             'source':{'kind':'fixture','reference':'loopback','content_hash':'b'*64},'content_hash':'b'*64,'case_sources':sources}
         target={'app_id':'app','platform':'android','environment':'test','surface':'','build':''}
-        init={'scope':'synthetic large source','source_read_id':'read','target_matrix':[{'case_ids':units,**target}]}
+        init={'scope':'synthetic large source','source_read_id':'read','target_matrix':[{'case_ids':units,**target}],
+              'reuse_plan':{'ok':True,'env':'test','requirement':'REQ','scope':'full','case_count':len(units),
+                  'cases':{unit:f'tests/REQ/{unit}.py' for unit in units},
+                  'source':{'content_sha256':'b'*64,'requirement_id':'REQ','sheet_id':'','range':'A1:T60','range_rows':len(units)},
+                  'fixtures':[],'blockers':[]}}
         app=FastAPI();app.include_router(router);app.dependency_overrides[current_session]=lambda:{'user_id':'owner'}
         base='/assistant/workflows/w'
         with patch('mino_nexus.casework.case_sources.resolve_successful_read',return_value=canonical),TestClient(app) as client:

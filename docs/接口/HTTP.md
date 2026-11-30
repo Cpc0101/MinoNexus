@@ -467,7 +467,7 @@ Workbench 入口：项目配置 → 「项目维护者」。
 | POST | `/assistant/workflows/{workflow_id}/context` | context_id/category/content/reference/affected_units/evidence；分类 requirement/configuration/environment/data/hardcoding/product/decision |
 | POST | `/assistant/workflows/{workflow_id}/report` | final=false 阶段报告；final=true 仅在 testing_closed=true 且无未知写入时封存完整判定；缺口返回422。closeout 是可选审核附注，不覆盖执行结论 |
 | GET | `/assistant/workflows/{workflow_id}` | MCP agent_workflow_get；当前登录用户的四阶段进度、预算、尝试历史与原任务引用 |
-| POST | `/assistant/workflows/{workflow_id}/init` | MCP agent_workflow_init；scope、units、stage_budget（默认6）、total_budget（默认24）。重复初始化不修改范围或预算 |
+| POST | `/assistant/workflows/{workflow_id}/init` | MCP agent_workflow_init；scope、units、stage_budget（默认6）、total_budget（默认24）。另接受 `requirement_id`、`selection`（`kind=full\|smoke`、`case_ids`、`reason`）、`reuse_plan`（单对象或按环境数组）。target matrix 每组用例必须等于锁定选择；同一需求只能绑定一个来源；smoke 不得关闭全量。重复初始化不修改范围或预算，已登记复用计划不一致时拒绝，只允许 smoke→full 扩围 |
 | POST | `/assistant/workflows/{workflow_id}/start` | MCP agent_workflow_start；attempt_id/unit/stage/action、evidence/blocker/writes，原子消耗调查预算，返回 allowed/reason/next |
 | POST | `/assistant/workflows/{workflow_id}/finish` | MCP agent_workflow_finish；outcome/evidence/blocker/task_id/write_outcome/note，固定结果，同内容幂等 |
 | POST | `/assistant/workflows/{workflow_id}/resolve` | MCP agent_workflow_resolve；只追加同一原 task_id 的核对证据，保留未知写入历史 |

@@ -17,7 +17,7 @@ FIELDS = {"name", "precondition", "steps_raw", "expected_raw", "platform", "modu
 
 def view(row):
     return {key: deepcopy(getattr(row, key)) for key in (
-        "source_id", "project_id", "generation", "kind", "configuration",
+        "source_id", "project_id", "requirement_id", "generation", "kind", "configuration",
         "active_read_id", "failures", "last_receipt")}
 
 
@@ -55,9 +55,21 @@ def validate_configuration(kind, config):
 
 def save(project_id, body, source_id=""):
     configuration = validate_configuration(body.kind, body.configuration)
+    requirement_id = str(getattr(body, "requirement_id", "") or "").strip()
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         actor = owned(db, project_id)
+        if requirement_id:
+            from mino_nexus.resources import requirement_store
+            requirement_store.get(db, project_id, requirement_id)
+        conflict = None
+        if requirement_id:
+            query = db.query(CaseSource).filter_by(project_id=project_id, requirement_id=requirement_id)
+            if source_id:
+                query = query.filter(CaseSource.source_id != source_id)
+            conflict = query.first()
+        if conflict is not None:
+            raise ValueError("source_requirement_conflict")
         if configuration.get("app_id"):
             from mino_nexus.models.project import App
             app = db.get(App, configuration["app_id"])
@@ -73,7 +85,9 @@ def save(project_id, body, source_id=""):
             if row.generation != body.expected_generation:
                 raise ValueError("source_generation_conflict")
             rebinding = row.kind != body.kind or row.configuration != configuration
-            if rebinding and not body.confirm_rebind:
+            prior_requirement = str(row.requirement_id or "")
+            requirement_rebinding = prior_requirement != requirement_id and (prior_requirement or requirement_id)
+            if (rebinding or requirement_rebinding) and not body.confirm_rebind:
                 raise ValueError("source_rebind_confirmation_required")
             if rebinding:
                 row.generation += 1
@@ -82,7 +96,7 @@ def save(project_id, body, source_id=""):
             row = CaseSource(source_id=prefixed("src"), project_id=project_id,
                 owner_user_id=actor, generation=1)
             db.add(row)
-        row.kind, row.configuration = body.kind, configuration
+        row.kind, row.configuration, row.requirement_id = body.kind, configuration, requirement_id
         db.flush()
         return view(row)
 
@@ -143,6 +157,7 @@ def _canonical_source(source):
     out = {
         "source_id": source.source_id,
         "kind": source.kind,
+        "requirement_id": str(getattr(source, "requirement_id", "") or ""),
         "reference": reference,
         "revision": str(source.generation),
         "content_hash": source.content_digest,
@@ -213,6 +228,7 @@ def _resolve_successful_read(db, read_id, owner_user_id):
         "generation": source.generation,
         "content_hash": content_hash,
         "kind": source.kind,
+        "requirement_id": str(getattr(source, "requirement_id", "") or ""),
         "source": _canonical_source(source),
         "expected_units": expected_units,
         "receipt": receipt,

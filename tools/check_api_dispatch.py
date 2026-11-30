@@ -107,10 +107,16 @@ def main():
                 env['profiles']['test'][channel['id']]['base_url'] = actual['url']
                 source = actual['source']; source_hash = 'b' * 64
                 sources = {'C1': {'text': source, 'text_hash': P.execution_digest(source)}}
+                reuse_plan = {'ok': True, 'env': 'test', 'requirement': 'API', 'scope': 'full',
+                              'selected': ['C1'], 'case_count': 1, 'cases': {'C1': 'tests/API/C1.py'},
+                              'source': {'content_sha256': source_hash, 'read_id': 'fixture-read',
+                                         'expected_units': ['C1'], 'content_sha256_source': 'receipt',
+                                         'requirement_id': 'API', 'sheet_id': '', 'range': '', 'range_rows': 1},
+                              'identity': [], 'fixtures': [], 'questions': [], 'blockers': [], 'next_action': 'run'}
                 state = transition(None, 'init', 'fixture-workflow', {'scope': 'isolated API HTTP', 'project_id': 'api-project',
                     'source_read_id': 'fixture-read', 'source': {'kind': 'file', 'reference': 'fixture', 'content_hash': source_hash},
                     'expected_units': ['C1'], 'target_matrix': [{'case_ids': ['C1'], 'app_id': 'api-app', 'platform': 'api',
-                        'environment': 'test', 'surface': channel['id'], 'build': ''}]}, now)[0]
+                        'environment': 'test', 'surface': channel['id'], 'build': ''}], 'reuse_plan': [reuse_plan]}, now)[0]
                 state['obligation_index'] = source_index(sources)
                 state['verification_plans'] = {'C1': actual['verification_plan']}
                 with session_scope() as db:

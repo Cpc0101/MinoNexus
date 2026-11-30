@@ -38,7 +38,9 @@ def main():
                 assert not reason or reason in str(exc),(reason,str(exc))
             else: raise AssertionError('missing rejection: '+reason)
         initial=transition(None,'init','fixture-workflow',{'target_matrix': [{'case_ids': ['C1'], 'app_id':'fixture-app', 'platform':'android', 'environment':'test', 'surface':'', 'build':''}], 'scope':'Synthetic scope','project_id':'fixture-project',
-            'source_read_id':'fixture-read','source':{'kind':'file','reference':'offline','content_hash':'b'*64},'expected_units':['C1']},AT)[0]
+            'source_read_id':'fixture-read','source':{'kind':'file','reference':'offline','content_hash':'b'*64},'expected_units':['C1'],
+            'reuse_plan':{'ok':True,'env':'test','requirement':'REQ','scope':'full','case_count':1,'cases':{'C1':'tests/REQ/C1.py'},
+                'source':{'content_sha256':'b'*64,'requirement_id':'REQ','sheet_id':'','range':'A1:T1','range_rows':1},'fixtures':[],'blockers':[]}},AT)[0]
         from hardening_fixture import attach_plan
         plan = {'review_ref':'offline', 'items':[{'id':'E1','source_ref':'E1','text':'READY is displayed','object':{'app_key':'sample','control':'','field':'text_present','text':'READY'},'triggers':[],'knowledge_refs':[]}]}
         initial['verification_plans'] = {'C1':plan}
@@ -152,8 +154,14 @@ def main():
                 state['obligation_index'] = source_index(read['case_sources'])
                 state['verification_plans'] = {'C1': {'review_ref':'offline', 'items':[{'id':'E1','source_ref':'E1','text':'READY is displayed','object':{'app_key':'sample','control':'','field':'text_present','text':'READY'},'triggers':[],'knowledge_refs':[]}]}}
                 row.state = state
-            require_run_scope('fixture-owner','fixture-workflow',project_id='fixture-project',targets=[{'case_ids':['C1']}])
-            check('expanded scope rejects out-of-range B',lambda:reject(lambda:require_run_scope('fixture-owner','fixture-workflow',project_id='fixture-project',targets=[{'case_ids':['C1','B']}]),'expected_units'))
+            require_run_scope('fixture-owner','fixture-workflow',project_id='fixture-project',targets=[{'case_ids':['C1']}],environment='test')
+            from mino_nexus.casework.workflow_gate import RunScopeRejected
+            def out_of_selection():
+                try: require_run_scope('fixture-owner','fixture-workflow',project_id='fixture-project',targets=[{'case_ids':['C1','B']}],environment='test')
+                except RunScopeRejected as exc:
+                    assert exc.reason_code=='case_not_in_selection_scope',exc.reason_code
+                else: raise AssertionError('missing rejection: case_not_in_selection_scope')
+            check('expanded scope rejects out-of-range B',out_of_selection)
         # Atomic persistence: a rejected target may not leave a live run awaiting recovery.
         invalid=task('invalid-admission');invalid['cases'][0]['execution_contract']['target']['environment']='other'
         invalid['cases'][0]['execution_contract']['verification_plan'] = state['verification_plans']['C1']

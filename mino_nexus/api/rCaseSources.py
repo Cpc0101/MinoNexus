@@ -13,6 +13,7 @@ router = APIRouter(prefix="/project/{project_id}/case-sources", tags=["Case Sour
 class SourceBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: str
+    requirement_id: str = ""
     configuration: dict[str, Any]
     expected_generation: int = Field(default=0, ge=0)
     confirm_rebind: bool = False

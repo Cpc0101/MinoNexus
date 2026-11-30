@@ -8,6 +8,7 @@ class CaseSource(Base):
     source_id = Column(String, primary_key=True)
     project_id = Column(String, nullable=False, index=True)
     owner_user_id = Column(String, nullable=False, index=True)
+    requirement_id = Column(String, nullable=False, default="", index=True)
     generation = Column(Integer, nullable=False, default=1)
     kind = Column(String, nullable=False)
     configuration = Column(JSON, nullable=False, default=dict)

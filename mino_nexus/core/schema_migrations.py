@@ -9,7 +9,7 @@ from __future__ import annotations
 from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 NAV_ENTRY_TABLES = (
     "nav_page_entries",
@@ -114,6 +114,16 @@ def apply_additive_migrations(engine: Engine, metadata) -> None:
                 if table is None:
                     raise RuntimeError(f"schema_model_not_registered:{name}")
                 table.create(bind=conn, checkfirst=True)
+            if "case_sources" in inspect(conn).get_table_names():
+                columns = {column["name"] for column in inspect(conn).get_columns("case_sources")}
+                if "requirement_id" not in columns:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE case_sources ADD COLUMN requirement_id VARCHAR NOT NULL DEFAULT ''"
+                    )
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_case_sources_requirement_id "
+                    "ON case_sources (requirement_id)"
+                )
             conn.exec_driver_sql(f"PRAGMA user_version = {SCHEMA_VERSION}")
             version = SCHEMA_VERSION
         # Same-generation databases may lack additive tables; newer generations

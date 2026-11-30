@@ -104,6 +104,34 @@ finish可在blocked/deferred时保存help_request，必须有question、missing�
 
 账号创建来源审计、业务基线验证和客户端回执显示仍需各自运行证据；这些行为规范不能被描述成服务端已硬性阻止所有账号幻觉或已证明历史数据正确。
 
+### 5. 唯一用例源与跨环境复用计划
+
+同一需求在 test 已验证后迁到 pre 应复用同一份脚本和同一份用例源。应用身份（`platform` / `package` / `bundle_id` / `url`）以 `apps.<key>` 为默认值，`envs.<env>` 只写这个环境真实不同的字段；缺 `envs.<env>` 块不是错误，直接继承 app 级配置。已配置的项目和应用不再重复索要包名或 URL。账号由 Nexus 号池按环境租用，凭据不写脚本仓；fixture/权限选择器只在环境确实不同时覆盖。为阻止“每个环境各写一套”“只锁部分用例”，本次把约束前移到初始化与派单之前，不再等挂机跑完才发现范围错。
+
+唯一用例源：
+
+- `case_sources.requirement_id`：一个需求只能绑定一个成功读取的来源；同项目内第二个来源绑定同一需求返回 `source_requirement_conflict`。改绑/解绑必须显式 `confirm_rebind`，不会静默覆盖。
+- `agent.workflow.init` 从成功来源收据派生 `requirement_id`，外部传入必须与来源绑定一致；未绑定来源时传 requirement 返回 `source_requirement_unbound`，不一致返回 `source_requirement_mismatch`。
+- 来源读取记录 `requested_range`/`actual_range`/`row_count`，Scout 生成规范化全表哈希 `table_sha256`；设备动作前哈希不符返回 `source_content_changed`，不会用旧脚本跑新原文。
+
+范围锁定：
+
+- `selection.kind=full` 时必须覆盖锁定原文全集；`kind=smoke` 必须带 reason 且 `case_ids` 是 `expected_units` 的子集。
+- target matrix 每组的 `case_ids` 必须等于本次选择。31 条对 80 条原文直接返回 `workflow_target_matrix_incomplete`，不允许“按环境缩表”。
+- `coverage.testing_closed` 与 `all_verified` 在 smoke 下强制为 false，并标 `smoke_cannot_close_full=true`；结论首行写明“smoke 子集 N 条，不构成需求全量通过”。部分批次写入 `partial_batches`。
+
+派单前复用计划：
+
+- 派单 `require_run_scope` 在没有登记 `reuse_plan` 时返回 `workflow_reuse_plan_required`；指定 environment 无对应计划返回 `workflow_reuse_plan_env_mismatch`。
+- 计划必须带 `source.content_sha256`（与当前原文一致）、`cases`（覆盖本次选择）、`identity`（每个应用实际解析出的平台身份及继承层）、`fixtures`（依赖是否可解析）、`questions`/`next_action`（缺口要问谁）和 `blockers=[]`。哈希不符 `workflow_reuse_plan_source_mismatch`，31 条计划对 80 条选择 `workflow_reuse_plan_incomplete`，scope 不符 `workflow_reuse_plan_scope_mismatch`。
+- 请求用例必须同时落在锁定选择与计划内，否则 `case_not_in_selection_scope`；无计划、缺数据、缺权限在派单前拒绝，不靠长时间执行后才发现。
+- 缺 fixture 值或平台必需身份时，blocker 带 `action=ask_user`、准确的 `config` 路径和一条可直接转述给用户的问题；`next_action=ask_user` 表示先问，不猜、不换环境借用、不空跑。
+- Scout 侧 `reuse-plan` 生成同一结构，覆盖 `config_invalid`、`cases_missing`、`identity_missing`、`fixture_missing`、`fixture_dynamic`、需求级分叉/重复实现等 blocker；`CASE_SOURCE.range` 覆盖行数少于锁定用例数时标 `source_range_too_small`。同一缺值只产生一条 question。
+
+环境差异只落 `config.yaml`：app 级声明应用身份，`envs.<env>` 只覆盖真实差异；脚本通过 `case.config.<APP>` 读取 `fixture` 和权限选择器，不写 `if env ==` 分支；Scout 静态检查对需求内同 ID 多实现、跨环境分叉和环境分支返回 `case_duplicate_implementation`/`requirement_env_fork`/`env_branch`。
+
+实跑数据约定的工具侧边界：fixture 和权限选择器的真实值必须来自环境所有者或已确认的环境配置，工具只校验“是否声明且可解析”，不会猜测或补造 pre 数据；缺值在设备动作前以 `reuse-plan` 的 question 返回。账号凭据仍由 Nexus 号池按 env 租用，不放进脚本仓。
+
 ## 验证记录
 
 实际运行，不使用pytest，不写tests/test_*.py，不访问真实业务数据库：

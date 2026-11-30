@@ -1,10 +1,10 @@
 id: agent.workflow.init
 title: 初始化 Agent 进度
-description: 从成功 source_read_id 锁定原文全集、完整目标矩阵和调查预算；预算不关闭未测范围，不取消已提交测试。
+description: 从成功 source_read_id 锁定需求原文全集、本次 selection、完整目标矩阵与逐环境复用计划；smoke 子集不能关闭需求全量，预算不关闭未测范围。
 route: POST /assistant/workflows/{workflow_id}/init
 risk: write
 async: false
-version: 3
+version: 4
 params_schema:
   type: object
   additionalProperties: false
@@ -22,6 +22,33 @@ params_schema:
       minLength: 1
       maxLength: 128
       description: case.source.read 成功回执中的 read_id；Nexus 会校验 owner、generation、内容哈希与完整用例行
+    requirement_id:
+      type: string
+      maxLength: 128
+      description: 需求 ID。必须与 case.source.save 时绑定的 requirement_id 一致；一个需求只能有一个唯一用例源
+    selection:
+      type: object
+      additionalProperties: false
+      description: 本次执行范围。expected_units 永远是需求原文全集；selection 只能缩小本次运行，不能缩小原文锁定范围
+      properties:
+        kind:
+          type: string
+          enum: [full, smoke]
+          description: full 跑完整 expected_units；smoke 只跑明确列出的子集，且永远不能关闭全量
+        case_ids:
+          type: array
+          maxItems: 1000
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+          description: smoke 必填且必须属于 expected_units；full 省略或传完整 expected_units
+        reason:
+          type: string
+          maxLength: 500
+          description: smoke 必填，说明为什么只跑该子集
+      required: [kind]
     units:
       type: array
       maxItems: 1000
@@ -29,8 +56,7 @@ params_schema:
         type: string
         minLength: 1
         maxLength: 128
-      description: 首批 delivery hint，必须是服务端 expected_units 的子集；省略时登记全部，后续 start 可继续
-        expected_units 内条目
+      description: 首批 delivery hint，必须是服务端 expected_units 的子集；省略时登记全部，后续 start 可继续在 expected_units 内追加条目
     stage_budget:
       type: integer
       minimum: 1
@@ -69,6 +95,7 @@ params_schema:
             - ios
             - mac
             - win
+            - api
           environment:
             type: string
             maxLength: 200
@@ -83,6 +110,7 @@ params_schema:
             minItems: 1
             maxItems: 1000
             uniqueItems: true
+            description: 每个 environment/app 目标分组都必须是完整 selection.case_ids；31 条不能冒充 80 条原文全集
             items:
               type: string
               minLength: 1
@@ -98,6 +126,321 @@ params_schema:
         - environment
         - surface
         - build
+    reuse_plan:
+      description: 逐环境复用计划，必须来自 mino-scout reuse-plan --env <env> --requirement <REQ> --json；每个 target_matrix.environment 恰好一个计划，source.content_sha256 必须等于本次 source_read_id 的内容哈希，cases 必须覆盖 selection。正式派单前缺计划会被硬门禁拒绝。
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+          - ok
+          - env
+          - requirement
+          - scope
+          - case_count
+          - cases
+          - source
+          - identity
+          - fixtures
+          - blockers
+          - questions
+          - next_action
+        properties:
+          ok:
+            type: boolean
+          env:
+            type: string
+            minLength: 1
+            maxLength: 200
+          requirement:
+            type: string
+            minLength: 1
+            maxLength: 128
+          scope:
+            type: string
+            enum: [full, smoke]
+          selected:
+            type: array
+            maxItems: 1000
+            items:
+              type: string
+              minLength: 1
+              maxLength: 128
+          case_count:
+            type: integer
+            minimum: 0
+            maximum: 1000
+          cases:
+            type: object
+            maxProperties: 1000
+            additionalProperties:
+              type: string
+              minLength: 1
+              maxLength: 2000
+          source:
+            type: object
+            additionalProperties: true
+            properties:
+              content_sha256:
+                type: string
+                minLength: 1
+                maxLength: 128
+              requirement_id:
+                type: string
+                maxLength: 128
+              sheet_id:
+                type: string
+                maxLength: 200
+              range:
+                type: string
+                maxLength: 200
+              range_rows:
+                anyOf:
+                - type: integer
+                  minimum: 0
+                - type: 'null'
+              read_id:
+                type: string
+                maxLength: 128
+              expected_units:
+                type: array
+                maxItems: 1000
+                items:
+                  type: string
+              content_sha256_source:
+                type: string
+                maxLength: 32
+            required: [content_sha256]
+          fixtures:
+            type: array
+            maxItems: 500
+            items:
+              type: object
+              additionalProperties: false
+              properties:
+                app:
+                  type: string
+                fixture:
+                  type: string
+                layers:
+                  type: array
+                  items:
+                    type: string
+                resolved:
+                  type: boolean
+              required: [app, fixture, layers, resolved]
+          identity:
+            type: array
+            maxItems: 64
+            items:
+              type: object
+              additionalProperties: false
+              properties:
+                app:
+                  type: string
+                  minLength: 1
+                platform:
+                  type: string
+                  maxLength: 64
+                package:
+                  type: string
+                bundle_id:
+                  type: string
+                url:
+                  type: string
+                layers:
+                  type: array
+                  items:
+                    type: string
+                env_block:
+                  type: boolean
+              required: [app, platform, layers]
+          questions:
+            type: array
+            maxItems: 500
+            items:
+              type: object
+              additionalProperties: false
+              properties:
+                code:
+                  type: string
+                app:
+                  type: string
+                config:
+                  type: string
+                question:
+                  type: string
+                  minLength: 1
+              required: [question]
+          next_action:
+            type: string
+            enum: [run, ask_user, fix_config, fix_script, provide_source]
+          blockers:
+            type: array
+            maxItems: 500
+            items:
+              oneOf:
+              - type: string
+                maxLength: 2000
+              - type: object
+                additionalProperties: true
+      - type: array
+        minItems: 1
+        maxItems: 64
+        items:
+          type: object
+          additionalProperties: false
+          required:
+            - ok
+            - env
+            - requirement
+            - scope
+            - case_count
+            - cases
+            - source
+            - identity
+            - fixtures
+            - blockers
+            - questions
+            - next_action
+          properties:
+            ok:
+              type: boolean
+            env:
+              type: string
+              minLength: 1
+              maxLength: 200
+            requirement:
+              type: string
+              minLength: 1
+              maxLength: 128
+            scope:
+              type: string
+              enum: [full, smoke]
+            selected:
+              type: array
+              maxItems: 1000
+              items:
+                type: string
+                minLength: 1
+                maxLength: 128
+            case_count:
+              type: integer
+              minimum: 0
+              maximum: 1000
+            cases:
+              type: object
+              maxProperties: 1000
+              additionalProperties:
+                type: string
+                minLength: 1
+                maxLength: 2000
+            source:
+              type: object
+              additionalProperties: true
+              properties:
+                content_sha256:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                requirement_id:
+                  type: string
+                  maxLength: 128
+                sheet_id:
+                  type: string
+                  maxLength: 200
+                range:
+                  type: string
+                  maxLength: 200
+                range_rows:
+                  anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: 'null'
+                read_id:
+                  type: string
+                  maxLength: 128
+                expected_units:
+                  type: array
+                  maxItems: 1000
+                  items:
+                    type: string
+                content_sha256_source:
+                  type: string
+                  maxLength: 32
+              required: [content_sha256]
+            fixtures:
+              type: array
+              maxItems: 500
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  app:
+                    type: string
+                  fixture:
+                    type: string
+                  layers:
+                    type: array
+                    items:
+                      type: string
+                  resolved:
+                    type: boolean
+                required: [app, fixture, layers, resolved]
+            identity:
+              type: array
+              maxItems: 64
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  app:
+                    type: string
+                    minLength: 1
+                  platform:
+                    type: string
+                    maxLength: 64
+                  package:
+                    type: string
+                  bundle_id:
+                    type: string
+                  url:
+                    type: string
+                  layers:
+                    type: array
+                    items:
+                      type: string
+                  env_block:
+                    type: boolean
+                required: [app, platform, layers]
+            questions:
+              type: array
+              maxItems: 500
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  code:
+                    type: string
+                  app:
+                    type: string
+                  config:
+                    type: string
+                  question:
+                    type: string
+                    minLength: 1
+                required: [question]
+            next_action:
+              type: string
+              enum: [run, ask_user, fix_config, fix_script, provide_source]
+            blockers:
+              type: array
+              maxItems: 500
+              items:
+                oneOf:
+                - type: string
+                  maxLength: 2000
+                - type: object
+                  additionalProperties: true
   required:
   - workflow_id
   - scope

@@ -14,7 +14,7 @@ TERMINAL_STATUSES = set()
 DISPOSITIONS = {"verified", "product_mismatch", "bug", "accepted_difference", "script_repair", "source_repair",
                 "precondition_creatable", "precondition_historical", "build_mismatch", "unconfirmed"}
 FINDING_FIELDS = ("finding_id", "kind", "strict", "case_id", "title", "steps", "case_text", "expected", "actual", "evidence")
-SOURCE_FIELDS = {"source_id", "kind", "url", "reference", "spreadsheet_token", "sheet_id", "range", "revision", "content_hash"}
+SOURCE_FIELDS = {"source_id", "kind", "url", "reference", "spreadsheet_token", "sheet_id", "range", "revision", "content_hash", "requirement_id"}
 
 
 def text(value: Any, name: str, limit: int = 2000, required: bool = True) -> str:
@@ -267,8 +267,23 @@ def _effective(attempts: list[dict], unit: str, observed: dict, receipts=None) -
     return raw
 
 
+def _scope(state: dict) -> dict:
+    """The source scope and this workflow's declared run scope are different facts."""
+    expected = list(state.get("expected_units") or state["units"])
+    selection = state.get("selection")
+    if isinstance(selection, dict) and selection.get("kind") in {"full", "smoke"}:
+        kind = selection["kind"]
+        selected = [unit for unit in selection.get("case_ids") or [] if unit in expected]
+        reason = str(selection.get("reason") or "")
+    else:
+        kind, selected, reason = "full", list(expected), ""
+    return {"kind": kind, "selected": selected, "reason": reason, "expected": expected}
+
+
 def coverage(state: dict) -> dict:
+    scope = _scope(state)
     expected = state["expected_units"] if "expected_units" in state else state["units"]
+    selected = set(scope["selected"])
     declared = set(state["units"])
     attempts = state["attempts"]
     observed = state.get("observed_dispositions") or {}
@@ -330,9 +345,19 @@ def coverage(state: dict) -> dict:
     formal_verified = sum(verified[unit] for unit in expected)
     disposition_counts = {name: len(units) for name, units in groups.items()}
     disposition_counts["verified"] = formal_verified
-    testing_closed = bool(expected) and all(closed.values()) and not any(not a.get("outcome") for a in attempts) and not any(
-        a.get("write_outcome") == "unknown" and a["attempt_id"] not in state.get("resolutions", {}) for a in attempts)
+    smoke = scope["kind"] == "smoke"
+    # A smoke selection can never close the requirement: the untouched rows are
+    # still unverified source scope, not "not applicable".
+    testing_closed = (not smoke and bool(expected) and all(closed.values())
+                      and not any(not a.get("outcome") for a in attempts) and not any(
+        a.get("write_outcome") == "unknown" and a["attempt_id"] not in state.get("resolutions", {}) for a in attempts))
     return {
+        "scope_kind": scope["kind"],
+        "selected": len(scope["selected"]),
+        "selected_units": sorted(scope["selected"]),
+        "selection_reason": scope["reason"],
+        "smoke_cannot_close_full": smoke,
+        "partial_batches": len(state.get("partial_batches") or {}),
         "obligations": obligations,
         "pending_dependencies": deepcopy(pending_dependencies),
         "expected": len(expected),
@@ -359,7 +384,7 @@ def coverage(state: dict) -> dict:
         "implementation_complete": implementation_complete,
         "verification_complete": verification_complete,
         "all_implemented": bool(expected) and implemented == len(expected),
-        "all_verified": bool(expected) and formal_verified == len(expected) and not blocked,
+        "all_verified": not smoke and bool(expected) and formal_verified == len(expected) and not blocked,
         "complete": implementation_complete,
         "accounted": not missing,
         "next_units": next_units,
@@ -411,7 +436,12 @@ def summary(state: dict, now: str | None = None) -> dict:
     if draft and draft[-1].get("help_request"):
         requests.append({"unit": "source-drafting", "attempt_id": draft[-1]["attempt_id"], **deepcopy(draft[-1]["help_request"])})
     progress = coverage(state)
+    locked_scope = _scope(state)
     result = {"workflow_id": state["workflow_id"], "scope": state["scope"],
+            "scope_kind": locked_scope["kind"], "selection": deepcopy(state.get("selection")),
+            "requirement_id": state.get("requirement_id", ""),
+            "selected_units": sorted(locked_scope["selected"]), "selected": len(locked_scope["selected"]),
+            "reuse_plan": deepcopy(state.get("reuse_plan")),
             "draft_actions": deepcopy(draft),
             "decisions": [{"attempt_id": key, **deepcopy(value),
                            "question": next((a.get("help_request", {}).get("question", "")
@@ -437,6 +467,179 @@ def summary(state: dict, now: str | None = None) -> dict:
         from mino_nexus.contract.workflow_results import conclusion, closeout_text
         result['closeout'] = closeout_text(conclusion(result), result['findings'])
     return result
+
+
+def selection_spec(value: Any, expected_units: list[str]) -> dict:
+    """Normalize the run scope. The full source scope stays locked even for smoke."""
+    if value is None:
+        return {"kind": "full", "case_ids": sorted(expected_units), "reason": ""}
+    if not isinstance(value, dict) or set(value) - {"kind", "case_ids", "reason"}:
+        raise ValueError("workflow_selection_invalid")
+    kind = value.get("kind")
+    if kind not in {"full", "smoke"}:
+        raise ValueError("workflow_selection_invalid")
+    case_ids = unit_list(value.get("case_ids") or [], "selection.case_ids", required=False)
+    reason = text(value.get("reason", ""), "selection.reason", 500, required=False)
+    if kind == "smoke":
+        if not case_ids:
+            raise ValueError("workflow_selection_smoke_empty")
+        if not set(case_ids) <= set(expected_units):
+            raise ValueError("workflow_selection_outside_source")
+        if not reason:
+            raise ValueError("workflow_selection_smoke_reason_required")
+    else:
+        if case_ids and set(case_ids) != set(expected_units):
+            raise ValueError("workflow_selection_full_incomplete")
+        case_ids = sorted(expected_units)
+    return {"kind": kind, "case_ids": case_ids, "reason": reason}
+
+
+REUSE_PLAN_FIELDS = {"ok", "env", "requirement", "scope", "selected", "case_count", "cases",
+                     "source", "identity", "fixtures", "blockers", "questions", "next_action"}
+REUSE_NEXT_ACTIONS = {"run", "ask_user", "fix_config", "fix_script", "provide_source"}
+
+
+def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expected_units: list[str],
+                     selected_units: list[str], scope_kind: str, sheet_id: str = "",
+                     source_read_id: str = "") -> dict[str, dict]:
+    """Normalize one reuse plan per target environment.
+
+    A plan is useful only if it names the exact cases that will run and binds
+    them to the same requirement source hash. A 31-case plan cannot authorize
+    an 80-case source merely by declaring ``case_count=31``.
+    """
+    values = [value] if isinstance(value, dict) else value
+    if not isinstance(values, list) or not values or len(values) > 64:
+        raise ValueError("workflow_reuse_plan_invalid")
+    expected = set(expected_units)
+    selected = set(selected_units)
+    plans: dict[str, dict] = {}
+    for item in values:
+        if not isinstance(item, dict) or not item or set(item) - REUSE_PLAN_FIELDS:
+            raise ValueError("workflow_reuse_plan_invalid")
+        if item.get("ok") is not True or item.get("blockers"):
+            raise ValueError("workflow_reuse_plan_blocked")
+        env = text(item.get("env"), "reuse_plan.env", 200)
+        requirement = text(item.get("requirement", ""), "reuse_plan.requirement", 128, required=False)
+        if requirement_id and requirement and requirement != requirement_id:
+            raise ValueError("workflow_reuse_plan_requirement_mismatch")
+        if not requirement and not requirement_id:
+            raise ValueError("workflow_reuse_plan_requirement_mismatch")
+        plan_scope = item.get("scope", "full")
+        if plan_scope not in {"full", "smoke"}:
+            raise ValueError("workflow_reuse_plan_invalid")
+        if scope_kind == "full" and plan_scope != "full":
+            raise ValueError("workflow_reuse_plan_scope_mismatch")
+        cases = item.get("cases")
+        if not isinstance(cases, dict) or len(cases) > 1000:
+            raise ValueError("workflow_reuse_plan_invalid")
+        normalized_cases = {}
+        for case_id, path in cases.items():
+            case_id = text(case_id, "reuse_plan.cases.case_id", 128)
+            normalized_cases[case_id] = text(path, f"reuse_plan.cases.{case_id}", 2000)
+        if not set(normalized_cases) <= expected:
+            raise ValueError("workflow_reuse_plan_scope_mismatch")
+        if scope_kind == "full" and set(normalized_cases) != expected:
+            raise ValueError("workflow_reuse_plan_incomplete")
+        if scope_kind == "smoke" and not selected <= set(normalized_cases):
+            raise ValueError("workflow_reuse_plan_scope_mismatch")
+        case_count = item.get("case_count")
+        if type(case_count) is not int or case_count != len(normalized_cases):
+            raise ValueError("workflow_reuse_plan_incomplete")
+        source = item.get("source")
+        if not isinstance(source, dict):
+            raise ValueError("workflow_reuse_plan_invalid")
+        plan_hash = text(source.get("content_sha256"), "reuse_plan.source.content_sha256", 128)
+        if plan_hash != content_hash:
+            raise ValueError("workflow_reuse_plan_source_mismatch")
+        # The receipt read_id and the full unit list are the same identity
+        # proof as content_hash: a plan computed for an older read, or from a
+        # different unit list, cannot authorize this workflow.
+        plan_read_id = str(source.get("read_id") or "")
+        if source_read_id and plan_read_id and plan_read_id != source_read_id:
+            raise ValueError("workflow_reuse_plan_source_mismatch")
+        plan_units = source.get("expected_units")
+        if plan_units is not None:
+            if (not isinstance(plan_units, list) or len(plan_units) > 2000
+                    or any(not isinstance(unit, str) or not unit.strip() for unit in plan_units)
+                    or len(set(plan_units)) != len(plan_units)
+                    or set(plan_units) != expected):
+                raise ValueError("workflow_reuse_plan_source_mismatch")
+        plan_requirement = str(source.get("requirement_id") or "")
+        if requirement_id and plan_requirement and plan_requirement != requirement_id:
+            raise ValueError("workflow_reuse_plan_requirement_mismatch")
+        plan_sheet = str(source.get("sheet_id") or "")
+        if sheet_id and plan_sheet and plan_sheet != sheet_id:
+            raise ValueError("workflow_reuse_plan_source_mismatch")
+        range_rows = source.get("range_rows")
+        receipt_bound = bool(plan_read_id and isinstance(plan_units, list) and set(plan_units) == expected)
+        if not (range_rows is None and receipt_bound):
+            if type(range_rows) is not int or range_rows < len(expected_units):
+                raise ValueError("workflow_reuse_plan_source_mismatch")
+        fixtures = item.get("fixtures") or []
+        if not isinstance(fixtures, list) or len(fixtures) > 500 or any(
+                not isinstance(fixture, dict) or not fixture.get("app") or not fixture.get("fixture")
+                for fixture in fixtures):
+            raise ValueError("workflow_reuse_plan_invalid")
+        identity = item.get("identity") or []
+        if not isinstance(identity, list) or len(identity) > 64 or any(
+                not isinstance(entry, dict) or not isinstance(entry.get("app"), str) or not entry["app"]
+                or not isinstance(entry.get("platform"), str)
+                or not isinstance(entry.get("layers") or [], list)
+                or any(not isinstance(layer, str) for layer in entry.get("layers") or [])
+                or any(field in entry and not isinstance(entry[field], str)
+                       for field in ("package", "bundle_id", "url"))
+                for entry in identity):
+            raise ValueError("workflow_reuse_plan_invalid")
+        questions = item.get("questions") or []
+        if not isinstance(questions, list) or len(questions) > 500 or any(
+                not isinstance(question, dict) or not isinstance(question.get("question"), str)
+                or not question["question"].strip()
+                for question in questions):
+            raise ValueError("workflow_reuse_plan_invalid")
+        next_action = item.get("next_action", "run")
+        if next_action not in REUSE_NEXT_ACTIONS:
+            raise ValueError("workflow_reuse_plan_invalid")
+        if next_action != "run":
+            raise ValueError("workflow_reuse_plan_blocked")
+        if env in plans:
+            raise ValueError("workflow_reuse_plan_duplicate_env")
+        plans[env] = {
+            "ok": True, "env": env, "requirement": requirement or requirement_id,
+            "scope": plan_scope, "case_count": case_count,
+            "cases": dict(sorted(normalized_cases.items())),
+            "source": {"content_sha256": plan_hash,
+                       "read_id": plan_read_id,
+                       "expected_units": sorted(plan_units) if isinstance(plan_units, list) else [],
+                       "content_sha256_source": str(source.get("content_sha256_source") or ""),
+                       "requirement_id": plan_requirement or requirement or requirement_id,
+                       "sheet_id": plan_sheet,
+                       "range": str(source.get("range") or ""),
+                       "range_rows": range_rows},
+            "identity": [{"app": text(entry["app"], "reuse_plan.identity.app", 128),
+                          "platform": text(entry.get("platform", ""), "reuse_plan.identity.platform", 64,
+                                           required=False),
+                          "package": str(entry.get("package") or ""),
+                          "bundle_id": str(entry.get("bundle_id") or ""),
+                          "url": str(entry.get("url") or ""),
+                          "layers": [text(layer, "reuse_plan.identity.layer", 64)
+                                     for layer in (entry.get("layers") or []) if isinstance(layer, str)],
+                          "env_block": entry.get("env_block") is True}
+                         for entry in identity],
+            "fixtures": [{"app": text(fixture["app"], "reuse_plan.fixture.app", 128),
+                          "fixture": text(fixture["fixture"], "reuse_plan.fixture", 128),
+                          "layers": [text(layer, "reuse_plan.fixture.layer", 64)
+                                     for layer in (fixture.get("layers") or []) if isinstance(layer, str)],
+                          "resolved": fixture.get("resolved") is not False}
+                         for fixture in fixtures],
+            "questions": [{"code": str(question.get("code") or ""),
+                           "app": str(question.get("app") or ""),
+                           "config": str(question.get("config") or ""),
+                           "question": text(question["question"], "reuse_plan.question", 2000)}
+                          for question in questions],
+            "next_action": next_action,
+        }
+    return dict(sorted(plans.items()))
 
 
 def transition(old: dict | None, operation: str, workflow_id: str, args: dict, now: str) -> tuple[dict, dict]:
@@ -470,9 +673,20 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         )
         if not set(units) <= set(expected_units):
             raise ValueError("units must be a subset of expected_units")
+        selection = selection_spec(args.get("selection"), expected_units)
+        scope_kind = selection["kind"]
+        selected_units = selection["case_ids"]
+        requirement_id = text(args.get("requirement_id", ""), "requirement_id", 128, required=False)
         source = workflow_source(args.get("source"))
         if source is None:
             raise ValueError("Source is required")
+        # The source registration is the requirement identity. Legacy callers
+        # may omit it, but a reuse plan must agree with the identity already
+        # locked on the source/workflow rather than inventing a new one.
+        source_requirement = str(source.get("requirement_id") or "")
+        if source_requirement and requirement_id and source_requirement != requirement_id:
+            raise ValueError("workflow_reuse_plan_requirement_mismatch")
+        requirement_id = requirement_id or source_requirement or str((state or {}).get("requirement_id") or "")
         source_read_id = text(args.get("source_read_id", ""), "source_read_id", 128, required=False)
         if not source_read_id and not state:
             raise ValueError("source_read_id is required")
@@ -485,6 +699,7 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             if state and key in args and value != state.get(key, default):
                 raise ValueError("Existing workflow time budget differs")
             time_limits[key] = value
+        promoting_to_full = False
         if state:
             if state["scope"] != scope:
                 raise ValueError("Existing workflow scope differs")
@@ -495,6 +710,16 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                 raise ValueError("expected_units must contain existing units")
             if state.get("source") and source and state["source"] != source:
                 raise ValueError("Existing workflow source differs")
+            existing_selection = state.get("selection")
+            if existing_selection and existing_selection != selection:
+                # A smoke workflow may be promoted to the full source scope,
+                # never narrowed after the fact. This lets a smoke run close out
+                # its requirement without creating a second workflow.
+                if not (existing_selection.get("kind") == "smoke" and selection["kind"] == "full"):
+                    raise ValueError("Existing workflow selection differs")
+                promoting_to_full = True
+            if state.get("requirement_id") and requirement_id and state["requirement_id"] != requirement_id:
+                raise ValueError("Existing workflow requirement_id differs")
             existing_read_id = str(state.get("source_read_id") or "")
             if existing_read_id and source_read_id and existing_read_id != source_read_id:
                 raise ValueError("Existing workflow source_read_id differs")
@@ -509,6 +734,10 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             if state["total_budget"] < minimum_total:
                 raise ValueError("Existing workflow total_budget is below expected_units minimum")
             state["expected_units"] = expected_units
+            state["selection"] = selection
+            state["scope_kind"] = scope_kind
+            if requirement_id:
+                state["requirement_id"] = requirement_id
             state["source"] = state.get("source") or source
             state["source_read_id"] = existing_read_id or source_read_id
         else:
@@ -518,9 +747,12 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                     or not 1 <= stage_budget <= total_budget <= 10000 or total_budget < minimum_total):
                 raise ValueError("Invalid budgets")
             state = {"workflow_id": workflow_id, "scope": scope, "source_read_id": source_read_id,
-                     "expected_units": expected_units, "source": source,
+                     "expected_units": expected_units, "selection": selection, "scope_kind": scope_kind,
+                     "source": source,
                      "stage_budget": stage_budget, "total_budget": total_budget, "units": [], "attempts": [],
                      "resolutions": {}, "created_at": now}
+            if requirement_id:
+                state["requirement_id"] = requirement_id
         project_id = text(args.get("project_id", ""), "project_id", 128, required=False)
         if project_id:
             if state.get("project_id") and state["project_id"] != project_id:
@@ -542,11 +774,12 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             if not isinstance(matrix, list) or len(matrix) > 128:
                 raise ValueError("workflow_target_matrix_invalid")
             seen = set()
+            groups: dict[tuple, list[str]] = {}
             for target in matrix:
                 if not isinstance(target, dict) or not {'case_ids', 'app_id', 'platform', 'environment', 'surface', 'build'} <= set(target) or set(target) - {'case_ids', 'app_id', 'platform', 'environment', 'surface', 'build', 'inputs_hash'}:
                     raise ValueError('workflow_target_matrix_invalid')
                 ids = unit_list(target['case_ids'], 'target_matrix.case_ids')
-                if not set(ids) <= set(expected_units) or any(not isinstance(target[k], str) or len(target[k]) > 200
+                if not set(ids) <= set(selected_units) or any(not isinstance(target.get(k), str) or len(target.get(k, '')) > 200
                         for k in ('app_id', 'platform', 'environment', 'surface', 'build')):
                     raise ValueError('workflow_target_matrix_invalid')
                 if not target['app_id'].strip() or not target['environment'].strip() or target['platform'] not in {'android', 'ios', 'web', 'mac', 'win', 'api'}:
@@ -556,19 +789,65 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                     if not isinstance(target['inputs_hash'], str) or not re.fullmatch(r'[0-9a-f]{64}', target['inputs_hash']):
                         raise ValueError('workflow_target_inputs_hash_invalid')
                 key = tuple(target.get(k, '') for k in ('app_id', 'platform', 'environment', 'surface', 'build', 'inputs_hash'))
+                if key in groups:
+                    raise ValueError('workflow_target_matrix_duplicate')
+                groups[key] = ids
                 for unit in ids:
                     if (unit, key) in seen:
                         raise ValueError('workflow_target_matrix_duplicate')
                     if any(u == unit and prior[:5] == key[:5] and (not prior[5] or not key[5]) for u, prior in seen):
                         raise ValueError('workflow_target_matrix_ambiguous')
                     seen.add((unit, key))
-            if expected_units and not matrix:
+            if selected_units and not matrix:
                 raise ValueError('workflow_target_matrix_incomplete')
-            if matrix and {unit for unit, _ in seen} != set(expected_units):
-                raise ValueError('workflow_target_matrix_incomplete')
+            # Each declared environment/app target runs the same selection. A
+            # target that quietly carries fewer cases is a different scope, not
+            # an environment variant, and must be rejected before dispatch.
+            for key, ids in groups.items():
+                if set(ids) != set(selected_units):
+                    raise ValueError('workflow_target_matrix_incomplete')
             if state.get("target_matrix") and state["target_matrix"] != matrix:
-                raise ValueError("workflow_target_matrix_locked")
+                prior_matrix = state["target_matrix"]
+                prior_targets = {
+                    tuple(target.get(key, "") for key in ("app_id", "platform", "environment", "surface", "build", "inputs_hash"))
+                    for target in prior_matrix
+                }
+                # A smoke workflow may be promoted to the full selection. Only
+                # case coverage may grow then; changing or dropping the app,
+                # environment, or target identity still requires a new workflow.
+                if not promoting_to_full or not prior_targets <= set(groups):
+                    raise ValueError("workflow_target_matrix_locked")
             state["target_matrix"] = deepcopy(matrix)
+        matrix_environments = {str(target.get("environment") or "") for target in state.get("target_matrix", [])}
+        plan_value = args.get("reuse_plan")
+        if plan_value is not None:
+            plan_requirements = set()
+            raw_plans = [plan_value] if isinstance(plan_value, dict) else plan_value if isinstance(plan_value, list) else []
+            for raw_plan in raw_plans:
+                if not isinstance(raw_plan, dict):
+                    continue
+                plan_source = raw_plan.get("source") if isinstance(raw_plan.get("source"), dict) else {}
+                for candidate in (raw_plan.get("requirement"), plan_source.get("requirement_id")):
+                    if isinstance(candidate, str) and candidate.strip():
+                        plan_requirements.add(candidate.strip())
+            if requirement_id and plan_requirements - {requirement_id}:
+                raise ValueError("workflow_reuse_plan_requirement_mismatch")
+            if not requirement_id and len(plan_requirements) == 1:
+                requirement_id = next(iter(plan_requirements))
+                state["requirement_id"] = requirement_id
+            plans = reuse_plan_specs(
+                plan_value, content_hash=str((state.get("source") or {}).get("content_hash") or ""),
+                requirement_id=requirement_id, expected_units=expected_units,
+                selected_units=selected_units, scope_kind=scope_kind,
+                sheet_id=str((state.get("source") or {}).get("sheet_id") or ""),
+                source_read_id=str(state.get("source_read_id") or ""))
+            if set(plans) != matrix_environments:
+                raise ValueError("workflow_reuse_plan_env_mismatch")
+            record = {"envs": plans, "requirement_id": requirement_id, "recorded_at": now}
+            prior_plan = state.get("reuse_plan")
+            if prior_plan and prior_plan.get("envs") != plans and not promoting_to_full:
+                raise ValueError("workflow_reuse_plan_locked")
+            state["reuse_plan"] = record
         state.update(time_limits)
         state["units"] = sorted(set(state["units"]) | set(units))
         return state, summary(state, now)

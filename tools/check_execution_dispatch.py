@@ -58,9 +58,16 @@ def main():
 
         canonical = {'read_id': 'fixture-read', 'project_id': app['project_id'], 'content_hash': 'b'*64,
                      'expected_units': ['C1'], 'case_sources': {'C1': {'text': SOURCE, 'text_hash': P.execution_digest(SOURCE)}}}
+        reuse_plan = {'ok': True, 'env': 'test', 'requirement': 'REQ', 'scope': 'full',
+                      'selected': ['C1'], 'case_count': 1, 'cases': {'C1': 'tests/REQ/C1.py'},
+                      'source': {'content_sha256': 'b'*64, 'read_id': 'fixture-read',
+                                 'expected_units': ['C1'], 'content_sha256_source': 'receipt',
+                                 'requirement_id': 'REQ', 'sheet_id': '', 'range': 'A1:D2', 'range_rows': 1},
+                      'identity': [], 'fixtures': [], 'questions': [], 'blockers': [], 'next_action': 'run'}
         state = transition(None, 'init', 'fixture-workflow', {'target_matrix': [{'case_ids': ['C1'], 'app_id':'fixture-app', 'platform':'android', 'environment':'test', 'surface':'', 'build':''}], 'scope': 'Synthetic scope', 'project_id': app['project_id'],
-            'source_read_id': 'fixture-read', 'source': {'kind': 'file', 'reference': 'offline', 'content_hash': 'b'*64},
-            'expected_units': ['C1'], 'case_sources': canonical['case_sources']}, AT)[0]
+            'source_read_id': 'fixture-read', 'source': {'kind': 'file', 'reference': 'offline', 'content_hash': 'b'*64, 'requirement_id': 'REQ'},
+            'expected_units': ['C1'], 'case_sources': canonical['case_sources'], 'reuse_plan': [reuse_plan]}, AT)[0]
+        state['obligation_index'] = {'C1': []}
         state['verification_plans'] = {'C1': {'review_ref':'offline', 'items':[{'id':'E1','source_ref':'E1','text':'READY is displayed','object':{'app_key':'sample','control':'','field':'text_present','text':'READY'},'triggers':[],'knowledge_refs':[]}]}}
         state['target_matrix'][0]['build'] = '1.0'
         with session_scope() as db:
@@ -119,7 +126,7 @@ def main():
             try:
                 runner.run_cases(app, **kwargs)
             except ValueError as exc:
-                assert 'expected_units' in str(exc)
+                assert 'B' in str(exc) and ('selection' in str(exc) or 'expected_units' in str(exc))
             else:
                 raise AssertionError('expanded out-of-scope B was admitted')
             assert persisted.call_count == before

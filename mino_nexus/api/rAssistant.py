@@ -36,8 +36,11 @@ class WorkflowBody(BaseModel):
     source_read_id: str | None = None
     expected_units: list[str] | None = None
     units: list[str] | None = None
+    requirement_id: str | None = None
+    selection: dict[str, Any] | None = None
     source: dict[str, Any] | None = None
     target_matrix: list[dict[str, Any]] | None = None
+    reuse_plan: dict[str, Any] | list[dict[str, Any]] | None = None
     stage_budget: int | None = None
     total_budget: int | None = None
     stage_time_budget_sec: int | None = None

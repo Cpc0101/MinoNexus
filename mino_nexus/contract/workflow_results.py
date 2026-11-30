@@ -71,8 +71,13 @@ def conclusion(view):
         buckets[status].append(unit)
         rows.append({'unit': unit, 'status': status, 'executed': executed, 'fully_judged': judged,
                      'targets': deepcopy(receipts)})
-    return {'authority': 'admitted_scout_receipts', 'testing_closed': view['coverage']['testing_closed'],
-            'all_verified': view['coverage']['all_verified'], 'counts': {k: len(v) for k, v in buckets.items()},
+    scope_kind = str(view.get('scope_kind') or 'full')
+    smoke = scope_kind == 'smoke'
+    return {'authority': 'admitted_scout_receipts', 'scope_kind': scope_kind,
+            'selected_units': deepcopy(view.get('selected_units') or []),
+            'testing_closed': False if smoke else view['coverage']['testing_closed'],
+            'all_verified': False if smoke else view['coverage']['all_verified'],
+            'counts': {k: len(v) for k, v in buckets.items()},
             'units': buckets, 'items': rows, 'obligations': deepcopy(view['coverage']['obligations']),
             'remaining': deepcopy(view['coverage']['next_actions'])}
 
@@ -83,7 +88,11 @@ def closeout_text(result, findings):
     accepted = [r['case_id'] for r in findings if r['kind'] == 'accepted_difference']
     bugs = [r['case_id'] for r in findings if r['kind'] == 'bug']
     still = result['units']['partial'] + result['units']['not_executed']
-    return ('通过：' + ids(result['units']['verified']) + '\n'
+    scope = ''
+    if result.get('scope_kind') == 'smoke':
+        scope = ('范围：smoke 子集 ' + str(len(result.get('selected_units') or []))
+                 + ' 条，不构成需求全量通过\n')
+    return (scope + '通过：' + ids(result['units']['verified']) + '\n'
             + '可接受差异（草稿，待复核）：' + ids(accepted) + '\n'
             + '缺陷草稿（编辑中，未提交）：' + ids(bugs)
             + '；真实回执产品不符：' + ids(result['units']['product_mismatch']) + '\n'

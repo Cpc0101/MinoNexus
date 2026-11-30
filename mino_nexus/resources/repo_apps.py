@@ -17,8 +17,12 @@ _SECRET_WORDS = ("password", "passwd", "token", "otp", "secret", "key", "credent
 _MAX_APPS = 32
 
 
-def validate_apps(apps: Any) -> dict[str, dict[str, Any]]:
+def validate_apps(apps: Any, *, ignored: dict[str, list[str]] | None = None) -> dict[str, dict[str, Any]]:
     """返回清洗后的 apps；不合法抛 ValueError，message 指明哪个应用哪一项。
+
+    Nexus 只保存应用身份（platform / app_id / package / bundle_id / url）。脚本仓
+    config.yaml 里的 fixtures、权限选择器等非身份字段会被投影掉；传入 ``ignored``
+    时按应用收集字段名并回报，不因为整项同步而失败。
 
     app_id 可选：缺省时由 save() 按 key 对齐或创建 Nexus 应用后回填。
     """
@@ -43,20 +47,25 @@ def validate_apps(apps: Any) -> dict[str, dict[str, Any]]:
             if not isinstance(app_id, str) or not _APP_ID.match(app_id.strip()):
                 raise ValueError(f"应用 {name}：app_id 不合法")
             clean["app_id"] = app_id.strip()
-        _identity(name, row, clean, allowed={"platform", "app_id", "envs", *_IDENTITY})
+        _identity(name, row, clean, allowed={"platform", "app_id", "envs", *_IDENTITY},
+                  ignored=ignored, ignored_prefix="")
         envs = row.get("envs")
         if envs is not None:
             if not isinstance(envs, dict):
                 raise ValueError(f"应用 {name}：envs 必须是对象")
-            clean["envs"] = {}
+            env_out: dict[str, dict[str, Any]] = {}
             for env, block in envs.items():
                 label = f"{name}.envs.{env}"
                 if not isinstance(block, dict):
                     raise ValueError(f"应用 {label}：内容必须是对象")
                 _no_secrets(label, block)
                 picked: dict[str, Any] = {}
-                _identity(label, block, picked, allowed=set(_IDENTITY))
-                clean["envs"][str(env)] = picked
+                _identity(label, block, picked, allowed=set(_IDENTITY),
+                          ignored=ignored, ignored_prefix=f"envs.{env}.")
+                if picked:
+                    env_out[str(env)] = picked
+            if env_out:
+                clean["envs"] = env_out
         out[name] = clean
     return out
 
@@ -70,12 +79,16 @@ def _no_secrets(label: str, row: dict) -> None:
             )
 
 
-def _identity(label: str, row: dict, into: dict, *, allowed: set[str]) -> None:
+def _identity(label: str, row: dict, into: dict, *, allowed: set[str],
+              ignored: dict[str, list[str]] | None = None, ignored_prefix: str = "") -> None:
     for field in row:
         if field not in allowed:
-            raise ValueError(
-                f"应用 {label}：不支持的字段 {field}，只允许 platform / app_id / package / bundle_id / url / envs"
-            )
+            if ignored is None:
+                continue
+            bucket = ignored.setdefault(label.split(".envs.", 1)[0], [])
+            name = f"{ignored_prefix}{field}"
+            if name not in bucket:
+                bucket.append(name)
     for field in _IDENTITY:
         if field not in row:
             continue
@@ -115,7 +128,8 @@ def save(project_id: str, revision: str, branch: str, apps: Any, synced_by: str,
     drop = [str(key) for key in (remove or [])] if isinstance(remove, (list, tuple)) else []
     if remove is not None and not isinstance(remove, (list, tuple)):
         raise ValueError("remove 必须是应用 key 的数组")
-    changed = validate_apps(apps) if apps else {}
+    ignored_fields: dict[str, list[str]] = {}
+    changed = validate_apps(apps, ignored=ignored_fields) if apps else {}
     if not changed and not drop:
         raise ValueError("apps 和 remove 不能同时为空")
     overlap = sorted(set(changed) & set(drop))
@@ -140,7 +154,10 @@ def save(project_id: str, revision: str, branch: str, apps: Any, synced_by: str,
         row.synced_by = str(synced_by or "")[:120]
         row.synced_at = int(time.time())
         db.flush()
-    return get(pid)
+    result = get(pid)
+    if ignored_fields:
+        result["ignored_fields"] = {key: sorted(value) for key, value in sorted(ignored_fields.items())}
+    return result
 
 
 def _bind_app_ids(

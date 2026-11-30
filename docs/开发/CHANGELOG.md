@@ -1,3 +1,12 @@
+## 0.1.158 · 2026-11-30
+
+- 唯一用例源：`case_source.save` 必须绑定 `requirement_id`，同一需求只能有一个来源，冲突返回 `source_requirement_conflict`，改绑需要 `confirm_rebind`；schema v18 为 `case_sources` 增加 `requirement_id`。
+- 锁定全集：`agent.workflow.init` 只认成功的 `case_source_read` 回执，`expected_units` 由回执派生，外部自报不一致返回 `source_requirement_mismatch` / `source_requirement_unbound`；target matrix 每组 `case_ids` 必须等于选择范围。
+- smoke 不能收口全集：`kind=smoke` 时 `testing_closed` / `all_verified` 恒为 false，返回 `smoke_cannot_close_full`；正式派单再校验 `canonical.expected_units == locked`，不一致 `workflow_scope_source_mismatch`。
+- 派单前置复用计划：没有 `reuse_plan` 返回 `workflow_reuse_plan_required`，计划环境与本次环境不一致返回 `workflow_reuse_plan_env_mismatch`，都不进入设备动作。
+- `repo.apps.sync` 接受 `config.yaml` 里的 `fixtures`、权限选择器等非身份字段，投影掉后在 `ignored_fields` 回报，不再整项失败；Nexus 只保存 platform / app_id / package / bundle_id / url。
+- 同步 Scout 0.1.182：应用身份 app 级继承、`envs.<env>` 只写差异、fixture 缺失即 blocker，错误码与文档对照修正（`source_range_too_small`）。
+
 ## 0.1.152 · 2026-11-28
 
 - 空格、大小写和连写不能存成缺陷。结束报告必须带通过、可接受差异、缺陷草稿、仍未测四段，不能用 PASS/FAIL 数量收口。

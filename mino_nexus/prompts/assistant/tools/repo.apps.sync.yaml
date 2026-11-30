@@ -1,6 +1,6 @@
 id: repo.apps.sync
 title: 同步脚本仓库的应用清单
-description: 脚本仓库根目录 config.yaml 的 apps 改动并 push 后必须调用。revision 填 push 后的 commit，branch 填分支。差异更新：apps 只填这次新增或修改的应用（取自 config.yaml，按 key 整项替换；每个应用要有 platform，身份字段只有 package / bundle_id / url，可带 envs；不要传 app_id、不要传 otp）。未带 app_id 时 Nexus 按 key 对齐或自动创建应用并回填。删除的应用 key 填进 remove；没出现的应用保持不变。不能含账号密码或 otp。Nexus 不读仓库，凭此知道项目能测哪些应用，并在 Workbench 只读展示。
+description: 脚本仓库根目录 config.yaml 的 apps 改动并 push 后必须调用。revision 填 push 后的 commit，branch 填分支。差异更新：apps 只填这次新增或修改的应用（取自 config.yaml，按 key 整项替换；每个应用要有 platform，Nexus 只保存 package / bundle_id / url 身份，可带 envs；不要传 app_id、不要传 otp）。应用身份以 app 级为默认，envs.<env> 只写真实差异；缺 env 块直接继承。fixtures、权限选择器等非身份字段不写入 Nexus，整项传入时会被忽略并在 ignored_fields 回报，不因此失败。未带 app_id 时 Nexus 按 key 对齐或自动创建应用并回填。删除的应用 key 填进 remove；没出现的应用保持不变。不能含账号密码或 otp。Nexus 不读仓库，凭此知道项目能测哪些应用，并在 Workbench 只读展示。
 route: PUT /project/{project_id}/repo-apps
 risk: write
 async: false
@@ -18,7 +18,7 @@ params_schema:
       type: string
     apps:
       type: object
-      description: 本次新增或修改的应用（只含 platform 与 package/bundle_id/url/envs；不要 otp；app_id 可省略）
+      description: 本次新增或修改的应用（platform 与 package/bundle_id/url/envs 会被保存；fixtures/权限等非身份字段忽略并回报；不要 otp；app_id 可省略）
     remove:
       type: array
       items:

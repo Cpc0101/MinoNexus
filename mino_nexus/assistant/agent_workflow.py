@@ -44,6 +44,14 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
             from mino_nexus.casework.case_sources import resolve_successful_read
 
             canonical = resolve_successful_read(source_read_id, owner, db=db)
+            source_requirement = str(canonical.get("requirement_id") or
+                                     (canonical.get("source") or {}).get("requirement_id") or "")
+            supplied_requirement = text(args.get("requirement_id", ""), "requirement_id", 128,
+                                        required=False)
+            if supplied_requirement and not source_requirement:
+                raise ValueError("source_requirement_unbound")
+            if supplied_requirement and source_requirement != supplied_requirement:
+                raise ValueError("source_requirement_mismatch")
             expected_units = canonical["expected_units"]
             if "expected_units" in args and args["expected_units"] is not None:
                 supplied_units = unit_list(args["expected_units"], "expected_units", required=False)
@@ -56,8 +64,10 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
             # Use only the validated receipt snapshot. The transition still
             # compares it with any already-locked workflow identity.
             args = {**args, "source_read_id": canonical["read_id"],
-                    "expected_units": expected_units, "source": canonical["source"], "project_id": canonical["project_id"],
-                    "case_sources": canonical.get("case_sources", {})}
+                    "expected_units": expected_units, "source": canonical["source"],
+                    "project_id": canonical["project_id"], "case_sources": canonical.get("case_sources", {})}
+            if source_requirement:
+                args["requirement_id"] = source_requirement
         if operation == 'plan':
             if not old:
                 raise ValueError('Unknown workflow')

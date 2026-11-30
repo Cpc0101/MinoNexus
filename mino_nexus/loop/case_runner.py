@@ -129,6 +129,24 @@ def run_cases(
     if quality_binding and quality_baseline_id:
         raise ValueError("quality_binding_conflict")
     targets = normalize_script_targets(script_targets)
+    # Resolve the run environment before anything is selected or leased: the
+    # reuse-plan gate is per environment, so a mismatched env must fail here
+    # instead of after devices were picked and a run was expanded.
+    from mino_nexus.resources.project_env import resolve_run_env_profile
+
+    cfg = aas.get_automation_config(app)
+    project_id = str(app.get("project_id") or "")
+    env_doc: dict[str, Any] = {}
+    if project_id:
+        try:
+            env_doc = ps.project_env(project_id)
+        except KeyError:
+            env_doc = {}
+    resolved_env = resolve_run_env_profile(
+        env_doc,
+        requested=str(env_profile or "").strip(),
+        automation_default=str(cfg.get("env_profile") or "").strip(),
+    )
     workflow_binding: dict[str, Any] = {}
     if targets and not debug:
         from mino_nexus.casework.workflow_gate import require_run_scope
@@ -136,7 +154,8 @@ def run_cases(
         workflow_binding = require_run_scope(
             require_user_id(plugin_user_id or None),
             workflow_id,
-            project_id=str(app.get("project_id") or ""),
+            project_id=project_id,
+            environment=resolved_env,
             targets=targets,
         )
     include_tags = normalize_case_tags(include_tags)
@@ -250,16 +269,6 @@ def run_cases(
     elif len(set(platforms_by_sn.values())) > 1:
         task_platform = "mixed"
 
-    cfg = aas.get_automation_config(app)
-    project_id = str(app.get("project_id") or "")
-    env_doc: dict[str, Any] = {}
-    if project_id:
-        try:
-            env_doc = ps.project_env(project_id)
-        except KeyError:
-            env_doc = {}
-    from mino_nexus.resources.project_env import resolve_run_env_profile
-
     repo_public_url, repo_branch = "", ""
     if project_id and not debug:
         from mino_nexus.casework.script_workspace import get_repo, public_url
@@ -271,11 +280,6 @@ def run_cases(
         from mino_nexus.loop.script_dispatch import resolve_script_revision
         revision = resolve_script_revision(sn=device_sns[0] if device_sns else "", platform=platforms_by_sn.get(device_sns[0], task_platform) if device_sns else task_platform,
             repo_url=repo_public_url, branch=repo_branch, revision=str(revision or "").strip())
-    resolved_env = resolve_run_env_profile(
-        env_doc,
-        requested=str(env_profile or "").strip(),
-        automation_default=str(cfg.get("env_profile") or "").strip(),
-    )
     from mino_nexus.resources.device_targets import bind_targets
     device_targets = bind_targets(app, device_targets, profile=resolved_env, env_doc=env_doc)
     surfaces = {str(target.get("target_surface") or "") for target in device_targets.values()}
@@ -301,7 +305,8 @@ def run_cases(
             revision=str(revision or "").strip(),
         )
         workflow_binding = require_run_scope(require_user_id(plugin_user_id or None), workflow_id,
-            project_id=project_id, targets=[{"requirement_id": requirement_id or targets[0]["requirement_id"],
+            project_id=project_id, environment=resolved_env,
+            targets=[{"requirement_id": requirement_id or targets[0]["requirement_id"],
                 "case_ids": [str(c["case_id"]) for c in cases]}])
         requested_total = len(cases)
         cases, execution_selection = select_cases_by_tags(cases, source_revision=revision)
@@ -310,7 +315,8 @@ def run_cases(
     if not debug and not targets and any(c.get('script_path') for c in cases):
         from mino_nexus.casework.workflow_gate import require_run_scope
         workflow_binding = require_run_scope(require_user_id(plugin_user_id or None), workflow_id,
-            project_id=project_id, targets=[{'case_ids':[str(c['case_id']) for c in cases]}])
+            project_id=project_id, environment=resolved_env,
+            targets=[{'case_ids':[str(c['case_id']) for c in cases]}])
     if workflow_binding and any(not c.get('script_path') for c in cases):
         raise ValueError('workflow_non_script_execution_not_supported')
     if quality_binding:

@@ -22,6 +22,7 @@ def require_run_scope(
     *,
     project_id: str,
     targets: list[dict[str, Any]],
+    environment: str = "",
 ) -> dict[str, Any]:
     workflow_id = str(workflow_id or "").strip()
     if not workflow_id:
@@ -51,6 +52,21 @@ def require_run_scope(
             raise RunScopeRejected(
                 f"workflow 来源回执已失效：{exc}", reason_code="workflow_source_unverified"
             ) from exc
+        # The receipt is the only authoritative case list. A workflow may never
+        # lock a subset of it: that is how pre "locked 31" while test had 80.
+        canonical_units = sorted(str(unit) for unit in canonical.get("expected_units") or [])
+        locked_sorted = sorted(locked)
+        if not canonical_units or canonical_units != locked_sorted:
+            canonical_set, locked_set = set(canonical_units), set(locked_sorted)
+            missing = sorted(canonical_set - locked_set)
+            extra = sorted(locked_set - canonical_set)
+            raise RunScopeRejected(
+                "workflow expected_units 与成功来源回执不一致："
+                f"receipt={len(canonical_units)} locked={len(locked_sorted)}"
+                + (f" missing={', '.join(missing[:10])}" if missing else "")
+                + (f" extra={', '.join(extra[:10])}" if extra else ""),
+                reason_code="workflow_scope_source_mismatch",
+            )
         for source_project in (state.get("project_id"), canonical.get("project_id")):
             if source_project and str(source_project) != str(project_id or ""):
                 raise RunScopeRejected("workflow 来源项目与本次执行应用不一致", reason_code="workflow_project_mismatch")
@@ -58,15 +74,80 @@ def require_run_scope(
             raise RunScopeRejected('workflow_target_matrix_required')
         if set(state.get('obligation_index', {})) != set(locked):
             raise RunScopeRejected('workflow_obligation_source_incomplete')
+        selection = state.get('selection') if isinstance(state.get('selection'), dict) else {}
+        selection_kind = selection.get('kind') if selection.get('kind') in {'full', 'smoke'} else 'full'
+        selected = [str(unit) for unit in (selection.get('case_ids') or [])] if selection_kind == 'smoke' else list(locked)
+        if not selected or not set(selected) <= set(locked):
+            raise RunScopeRejected('workflow_selection_invalid')
         requested = {str(cid) for target in targets for cid in target.get("case_ids") or []}
-        unknown = sorted(requested - set(locked))
+        unknown = sorted(requested - set(selected))
         if unknown:
             raise RunScopeRejected(
-                "本次用例不在 workflow expected_units 内：" + ", ".join(unknown),
-                reason_code="case_not_in_workflow_scope",
+                "本次用例不在 workflow selection 内：" + ", ".join(unknown),
+                reason_code="case_not_in_selection_scope",
             )
         if not requested:
             raise RunScopeRejected('formal_case_ids_required')
+        # A run is admitted only against a machine-generated reuse plan for its
+        # environment. This catches scripts that exist but belong to a different
+        # requirement, source revision, or selection before a device is touched.
+        plan_record = state.get('reuse_plan') if isinstance(state.get('reuse_plan'), dict) else {}
+        plans = plan_record.get('envs') if isinstance(plan_record.get('envs'), dict) else {}
+        if not plans:
+            raise RunScopeRejected(
+                'workflow_reuse_plan_required',
+                reason_code='workflow_reuse_plan_required',
+            )
+        plan_env = str(environment or '').strip()
+        if plan_env:
+            candidate = plans.get(plan_env)
+            if not isinstance(candidate, dict):
+                raise RunScopeRejected(
+                    f'workflow 复用计划缺少环境 {plan_env}',
+                    reason_code='workflow_reuse_plan_env_mismatch',
+                )
+            candidates = [candidate]
+        else:
+            candidates = [plan for plan in plans.values() if isinstance(plan, dict)]
+        content_hash = str(canonical.get('content_hash') or '')
+        if not content_hash:
+            raise RunScopeRejected('workflow_reuse_plan_source_mismatch', reason_code='workflow_reuse_plan_source_mismatch')
+        for plan in candidates:
+            source = plan.get('source') if isinstance(plan.get('source'), dict) else {}
+            if str(source.get('content_sha256') or '') != content_hash:
+                raise RunScopeRejected(
+                    'workflow 复用计划与当前用例源哈希不一致',
+                    reason_code='workflow_reuse_plan_source_mismatch',
+                )
+            plan_read = str(source.get('read_id') or '')
+            if plan_read and plan_read != read_id:
+                raise RunScopeRejected(
+                    'workflow 复用计划来自另一份来源回执',
+                    reason_code='workflow_reuse_plan_source_mismatch',
+                )
+            plan_units = source.get('expected_units')
+            if isinstance(plan_units, list) and plan_units:
+                if set(map(str, plan_units)) != set(locked):
+                    raise RunScopeRejected(
+                        'workflow 复用计划锁定的 expected_units 与当前来源不一致',
+                        reason_code='workflow_reuse_plan_source_mismatch',
+                    )
+            if plan.get('scope') != selection_kind:
+                raise RunScopeRejected(
+                    'workflow 复用计划与本次 selection 范围不一致',
+                    reason_code='workflow_reuse_plan_scope_mismatch',
+                )
+            planned = set((plan.get('cases') or {}).keys()) if isinstance(plan.get('cases'), dict) else set()
+            if not set(selected) <= planned:
+                raise RunScopeRejected(
+                    'workflow 复用计划未覆盖 selected_units',
+                    reason_code='workflow_reuse_plan_incomplete',
+                )
+            if not requested <= planned:
+                raise RunScopeRejected(
+                    'workflow 复用计划未覆盖本次派单用例',
+                    reason_code='workflow_reuse_plan_incomplete',
+                )
         if not requested <= set(state.get('verification_plans', {})):
             raise RunScopeRejected('verification_plan_required')
         return {
@@ -74,8 +155,11 @@ def require_run_scope(
             "workflow_id": workflow_id,
             "source_read_id": read_id,
             "expected_units": locked,
+            "selected_units": sorted(selected),
+            "selection_kind": selection_kind,
             "requested_units": sorted(requested),
-            "source_content_hash": canonical["content_hash"],
+            "reuse_plan_env": plan_env,
+            "source_content_hash": content_hash,
             "case_sources": canonical.get("case_sources", {}),
         }
 
@@ -105,10 +189,14 @@ def register_task(owner_user_id, task, *, db=None):
         raise RunScopeRejected('workflow_admission_scope_mismatch')
     if not state.get('target_matrix'):
         raise RunScopeRejected('workflow_target_matrix_required')
+    selection = state.get('selection') if isinstance(state.get('selection'), dict) else {}
+    selected = [str(unit) for unit in (selection.get('case_ids') or [])] if selection.get('kind') == 'smoke' else list(state['expected_units'])
+    if not selected or not set(selected) <= set(state['expected_units']):
+        raise RunScopeRejected('workflow_selection_invalid')
     executions = []
     for case in task['cases']:
-        if case['case_id'] not in state['expected_units']:
-            raise RunScopeRejected('case_not_in_workflow_scope')
+        if case['case_id'] not in selected:
+            raise RunScopeRejected('case_not_in_selection_scope')
         contract = case['execution_contract']
         if contract.get('verification_plan') != state.get('verification_plans', {}).get(case['case_id']) or not contract.get('verification_plan'):
             raise RunScopeRejected('verification_plan_admission_mismatch')
@@ -124,6 +212,13 @@ def register_task(owner_user_id, task, *, db=None):
         if contexts[task_id]['executions'] != executions:
             raise RunScopeRejected('workflow_admission_conflict')
         return
+    admitted = {execution['unit'] for execution in executions}
+    if admitted != set(selected):
+        state.setdefault('partial_batches', {})[task_id] = {
+            'admitted': sorted(admitted), 'missing': sorted(set(selected) - admitted),
+            'selected': len(selected), 'admitted_count': len(admitted),
+            'started_at': task['started_at'],
+        }
     contexts[task_id] = {'sequence': max((c.get('sequence', 0) for c in contexts.values()), default=0) + 1,
                         'executions': executions, 'revision': task['revision'], 'app_id': task['app_id'],
                         'env_profile': task['env_profile'], 'admitted_at': task['started_at']}

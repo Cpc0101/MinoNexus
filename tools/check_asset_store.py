@@ -24,6 +24,7 @@ def main():
         from mino_nexus.resources import asset_preparation as prep
         from mino_nexus.contract.ownership import execution_user
         from sqlalchemy import inspect
+        from mino_nexus.core.schema_migrations import SCHEMA_VERSION
         metadata = database.Base.metadata
         metadata.create_all(database.engine, tables=[t for n, t in metadata.tables.items() if n not in ASSET_TABLES])
         with database.engine.begin() as connection:
@@ -32,7 +33,7 @@ def main():
         initialize_current_schema(database.engine, metadata)
         assert set(ASSET_TABLES) <= set(inspect(database.engine).get_table_names())
         with database.engine.connect() as connection:
-            assert connection.exec_driver_sql("PRAGMA user_version").scalar() == 15
+            assert connection.exec_driver_sql("PRAGMA user_version").scalar() == SCHEMA_VERSION
         database._ready = True
         sess = {"user_id": "owner"}
         with database.session_scope() as db:
