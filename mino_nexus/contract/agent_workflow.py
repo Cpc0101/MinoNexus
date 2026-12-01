@@ -649,9 +649,12 @@ def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expe
         if not requirement and not requirement_id:
             raise ValueError("workflow_reuse_plan_requirement_mismatch")
         plan_scope = item.get("scope", "full")
-        if plan_scope not in {"full", "smoke", "environment"}:
+        if plan_scope not in {"full", "smoke", "environment", "batch"}:
             raise ValueError("workflow_reuse_plan_invalid")
-        if scope_kind == "full" and plan_scope != "full" and not (environment_units is not None and plan_scope == "environment"):
+        batch = plan_scope == 'batch'
+        if batch and (environment_units is not None or scope_kind != 'full'):
+            raise ValueError('workflow_reuse_plan_scope_mismatch')
+        if scope_kind == "full" and plan_scope not in {"full", "batch"} and not (environment_units is not None and plan_scope == "environment"):
             raise ValueError("workflow_reuse_plan_scope_mismatch")
         cases = item.get("cases")
         if not isinstance(cases, dict) or len(cases) > 1000:
@@ -666,6 +669,13 @@ def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expe
             wanted = set(environment_units.get(env, []))
             if plan_scope != "environment" or set(normalized_cases) != wanted or set(item.get("selected", [])) != wanted:
                 raise ValueError("workflow_environment_reuse_scope_mismatch")
+        elif batch:
+            batch_selected = item.get('selected')
+            if (not normalized_cases or not isinstance(batch_selected, list)
+                    or any(not isinstance(cid, str) for cid in batch_selected)
+                    or sorted(batch_selected) != sorted(normalized_cases)
+                    or not set(normalized_cases) <= selected):
+                raise ValueError('workflow_batch_reuse_selection_mismatch')
         elif scope_kind == "full" and set(normalized_cases) != expected:
             raise ValueError("workflow_reuse_plan_incomplete")
         if environment_units is None and scope_kind == "smoke" and not selected <= set(normalized_cases):
@@ -700,6 +710,8 @@ def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expe
             raise ValueError("workflow_reuse_plan_source_mismatch")
         range_rows = source.get("range_rows")
         receipt_bound = bool(plan_read_id and isinstance(plan_units, list) and set(plan_units) == expected)
+        if batch and not receipt_bound:
+            raise ValueError('workflow_reuse_plan_source_mismatch')
         if not (range_rows is None and receipt_bound):
             if type(range_rows) is not int or range_rows < len(expected_units):
                 raise ValueError("workflow_reuse_plan_source_mismatch")
@@ -735,6 +747,8 @@ def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expe
         if script_revision is not None and (not isinstance(script_revision, str)
                 or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", script_revision)):
             raise ValueError("workflow_reuse_plan_script_revision_invalid")
+        if batch and not script_revision:
+            raise ValueError('workflow_reuse_plan_script_revision_invalid')
         plans[env] = {
             **({"script_revision": script_revision} if script_revision else {}),
             "ok": True, "env": env, "requirement": requirement or requirement_id,
@@ -995,7 +1009,13 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             record = {"envs": plans, "requirement_id": requirement_id, "recorded_at": now}
             prior_plan = state.get("reuse_plan")
             if prior_plan and prior_plan.get("envs") != plans and not promoting_to_full:
-                raise ValueError("workflow_reuse_plan_locked")
+                old_plans = prior_plan.get('envs') or {}
+                if not (old_plans.keys() == plans.keys() and all(
+                    old == plans[env] or (old.get('scope') == 'batch' and plans[env]['scope'] in {'batch', 'full'}
+                        and plans[env].get('script_revision') and old['source'] == plans[env]['source']
+                        and old['cases'].items() <= plans[env]['cases'].items())
+                    for env, old in old_plans.items())):
+                    raise ValueError("workflow_reuse_plan_locked")
             state["reuse_plan"] = record
         state.update(time_limits)
         state["units"] = sorted(set(state["units"]) | set(units))

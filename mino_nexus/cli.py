@@ -566,7 +566,7 @@ def _serve(args) -> int:
     import uvicorn
 
     from mino_nexus.catalog import registry as catalog
-    from mino_nexus.core.mdns import http_origin, node_ws_url, set_bind
+    from mino_nexus.core.mdns import public_urls, set_bind
 
     set_bind(args.host, args.port)
 
@@ -584,8 +584,13 @@ def _serve(args) -> int:
             "文档库 PDF 不可用：当前 Python 未安装 pypdf，请在本环境执行 pip install -e . 后重启",
         )
 
-    SLog.i(TAG, f"MinoNexus 对外 {http_origin(args.port)}")
-    SLog.i(TAG, f"  UI  → HTTP + WS /ws    Scout → {node_ws_url(args.port)}")
+    endpoints = public_urls(args.port)
+    SLog.i(TAG, f"MinoNexus 内部监听 {args.host}:{args.port}")
+    if endpoints["http_url"]:
+        SLog.i(TAG, f"MinoNexus 对外 {endpoints['http_url']}")
+        SLog.i(TAG, f"  UI → {endpoints['ui_ws_url']}    Scout → {endpoints['node_ws_url']}")
+    else:
+        SLog.w(TAG, "未配置有效的 MINO_NEXUS_PUBLIC_URL，不提供推测的客户端入口")
     server = uvicorn.Server(uvicorn.Config("mino_nexus.app:app", host=args.host, port=args.port, log_level="warning"))
     server.run()
     return 0

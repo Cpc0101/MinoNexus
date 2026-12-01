@@ -79,7 +79,12 @@ def main():
     if args.infer:
         if not args.data_dir or not args.user_id:
             raise ValueError('explicit_execution_user_and_data_dir_required')
-        os.environ['MINO_NEXUS_DATA_DIR'] = str(args.data_dir.resolve(strict=True))
+        from mino_nexus.core.runtime_mode import is_development
+        variable = 'MINO_NEXUS_DEV_DATA_DIR' if is_development() else 'MINO_NEXUS_DATA_DIR'
+        os.environ[variable] = str(args.data_dir.resolve(strict=True))
+        from mino_nexus.core.paths import data_dir
+        if data_dir() != args.data_dir.resolve(strict=True):
+            raise ValueError('calibration_data_dir_mismatch')
         from mino_nexus.core.execution_user import execution_user
         from mino_nexus.ai.planner import assert_visual
         from mino_nexus.ai.dispatch_log import bind, reset, get_call

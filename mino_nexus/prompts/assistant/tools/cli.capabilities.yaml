@@ -1,0 +1,23 @@
+id: cli.capabilities
+version: 1
+title: 读取当前 CLI 命令契约
+description: >-
+  在本人 Scout 上读取已安装飞书/Meego CLI 的版本和选定命令 --help，返回实际参数与 schema_hash。
+  command 是命令名称数组，不带程序名、参数或 --help。缓存同一节点/命令的契约；
+  command_supported=false 或帮助被截断时不猜参数，不无限重复发现。
+  不执行业务命令，也不安装、登录或升级。操作用 cli.query/cli.execute，官方 skill 不替代当前版本契约。
+route: POST /runtime/cli/capabilities
+risk: read
+async: false
+timeout_sec: 50
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    plugin: {type: string, enum: [feishu, meego]}
+    node_id: {type: string, maxLength: 128}
+    command: {type: array, items: {type: string}, minItems: 1, maxItems: 8, default: [help]}
+  required: [plugin]
+result_pick: [data]
+surfaces: [im, mcp]
+enabled: true

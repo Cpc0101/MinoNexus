@@ -208,6 +208,10 @@ def sanitize_plugins(raw: Any) -> list[dict[str, Any]] | None:
         status = _plugin_status(row.get("status"))
         if kind == 'cli' and pid == 'meego' and type(row.get('attachment_upload_version')) is int and row['attachment_upload_version'] == 1:
             item['attachment_upload_version'] = 1
+        for field, supported in (('design_read_version', kind == 'mcp' and pid == 'figma'),
+                                 ('cli_knowledge_version', kind == 'cli' and pid in {'feishu', 'meego'})):
+            if supported and type(row.get(field)) is int and row[field] == 1:
+                item[field] = 1
         if status:
             item["status"] = status
         values = _plain_values(row.get("values"))

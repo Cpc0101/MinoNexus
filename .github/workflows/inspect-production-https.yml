@@ -10,8 +10,24 @@ jobs:
     env:
       TENCENT_HOST: ${{ vars.TENCENT_HOST }}
       TENCENT_USER: ${{ vars.TENCENT_USER }}
+      MINO_NEXUS_PUBLIC_URL: ${{ vars.MINO_NEXUS_PUBLIC_URL || 'https://nexus.minocc.top' }}
+      MINO_WORKBENCH_PUBLIC_URL: ${{ vars.MINO_WORKBENCH_PUBLIC_URL || 'https://workbench.minocc.top' }}
       HOST_FINGERPRINT: ${{ vars.TENCENT_HOST_KEY_FINGERPRINT }}
     steps:
+      - name: Validate canonical production endpoints
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from urllib.parse import urlsplit
+          with open(os.environ['GITHUB_ENV'], 'a') as stream:
+              for variable, key in [('MINO_NEXUS_PUBLIC_URL', 'NEXUS_HOST'), ('MINO_WORKBENCH_PUBLIC_URL', 'WORKBENCH_HOST')]:
+                  value = os.environ[variable].rstrip('/')
+                  url = urlsplit(value)
+                  assert url.scheme == 'https' and url.hostname and url.port is None
+                  assert re.fullmatch(r'[A-Za-z0-9.-]+', url.hostname)
+                  assert url.path == '' and not (url.username or url.password or url.query or url.fragment)
+                  stream.write(key + '=' + url.hostname + '\n')
+          PY
       - name: Configure authenticated read-only inspection
         env:
           DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
@@ -25,8 +41,8 @@ jobs:
           test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}')" = "$HOST_FINGERPRINT"
       - name: Compare HTTPS configuration and deployment backups
         run: |
-          ssh -i ~/.ssh/inspect -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" 'python3 -' <<'PY'
-          import datetime, difflib, hashlib, pathlib, re, subprocess
+          ssh -i ~/.ssh/inspect -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" "env NEXUS_HOST='$NEXUS_HOST' WORKBENCH_HOST='$WORKBENCH_HOST' python3 -" <<'PY'
+          import datetime, difflib, hashlib, pathlib, re, subprocess, os
           result = subprocess.run(['nginx', '-T'], capture_output=True, text=True)
           print('NGINX config exit:', result.returncode)
           allowed = re.compile(r'^\s*(listen |server_name |ssl_(?:certificate |protocols |ciphers |reject_handshake |conf_command )|root |alias |proxy_pass |return |location )')
@@ -46,18 +62,18 @@ jobs:
                   for line in difflib.unified_diff(old, new, fromfile=backup.name, tofile=config.name):
                       if line.startswith(('---', '+++', '@@')) or allowed.search(line.lstrip('+- ')):
                           print(line)
-          for path in ('/etc/letsencrypt/live/nexus.minocc.top/fullchain.pem',):
+          for path in ('/etc/letsencrypt/live/' + os.environ['NEXUS_HOST'] + '/fullchain.pem',):
               if pathlib.Path(path).is_file():
                   subprocess.run(['openssl', 'x509', '-in', path, '-noout', '-subject', '-issuer', '-dates', '-fingerprint', '-sha256', '-ext', 'subjectAltName'])
           print('TCP capture available:', subprocess.run(['sh', '-c', 'command -v tcpdump'], capture_output=True, text=True).stdout.strip())
-          for host, path in [('nexus.minocc.top', '/health'), ('workbench.minocc.top', '/BUILD.json')]:
-              probe = subprocess.run(['curl', '--fail', '--silent', '--show-error', '--max-time', '10', '--resolve', host+':8443:127.0.0.1', 'https://'+host+':8443'+path], capture_output=True, text=True)
+          for host, path in [(os.environ['NEXUS_HOST'], '/health'), (os.environ['WORKBENCH_HOST'], '/BUILD.json')]:
+              probe = subprocess.run(['curl', '--fail', '--silent', '--show-error', '--max-time', '10', '--resolve', host+':443:127.0.0.1', 'https://'+host+':443'+path], capture_output=True, text=True)
               print('Local verified TLS:', host, 'exit:', probe.returncode, 'body:', probe.stdout[:1200], 'error:', probe.stderr[:300])
           PY
       - name: Audit host proxy and filtering configuration
         run: |
-          ssh -i ~/.ssh/inspect -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" 'python3 -' <<'PY'
-          import datetime, hashlib, pathlib, re, subprocess
+          ssh -i ~/.ssh/inspect -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" "env NEXUS_HOST='$NEXUS_HOST' WORKBENCH_HOST='$WORKBENCH_HOST' python3 -" <<'PY'
+          import datetime, hashlib, pathlib, re, subprocess, os
           def run(args):
               result = subprocess.run(args, capture_output=True, text=True, timeout=20)
               print('Command:', args, 'exit:', result.returncode)
@@ -78,8 +94,8 @@ jobs:
           containers = subprocess.run(['docker', 'ps', '--filter', 'label=com.docker.compose.service=nexus', '--format', '{{.ID}}'], capture_output=True, text=True).stdout.split()
           for container in containers:
               run(['docker', 'inspect', '--format', '{{.Config.Image}} {{json .NetworkSettings.Ports}}', container])
-          certificate = '/etc/letsencrypt/live/nexus.minocc.top/fullchain.pem'
-          key = '/etc/letsencrypt/live/nexus.minocc.top/privkey.pem'
+          certificate = '/etc/letsencrypt/live/' + os.environ['NEXUS_HOST'] + '/fullchain.pem'
+          key = '/etc/letsencrypt/live/' + os.environ['NEXUS_HOST'] + '/privkey.pem'
           for path in [certificate, key]:
               p = pathlib.Path(path).resolve()
               print('TLS file metadata:', p, datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc).isoformat())
@@ -99,14 +115,15 @@ jobs:
           PY
       - name: Verify deployed frontend login asset integrity
         run: |
-          ssh -i ~/.ssh/inspect -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" 'python3 -' <<'PY'
-          import datetime, hashlib, pathlib, re, subprocess
+          ssh -i ~/.ssh/inspect -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" "env NEXUS_HOST='$NEXUS_HOST' WORKBENCH_HOST='$WORKBENCH_HOST' python3 -" <<'PY'
+          import datetime, hashlib, pathlib, re, subprocess, os
           root = pathlib.Path('/var/www/mino-workbench')
-          for relative in ['index.html', 'BUILD.json', 'assets/LoginPage-D4YjBDnT.js']:
+          for relative in ['index.html', 'BUILD.json']:
               path = root / relative
               print('Frontend file:', relative, 'exists:', path.is_file())
               if path.is_file():
                   print('Metadata:', path.stat().st_size, datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc).isoformat(), hashlib.sha256(path.read_bytes()).hexdigest())
+          entries = []
           if (root / 'index.html').is_file():
               html = (root / 'index.html').read_text()
               entries = re.findall(r'(?:src|href)=["\'](/assets/[^"\']+)["\']', html)
@@ -119,8 +136,8 @@ jobs:
                       login = re.findall(r'LoginPage-[A-Za-z0-9_-]+\.js', text)
                       print('Entry login imports:', login)
                       print('Missing relative JS imports:', sorted({name for name in re.findall(r'["\']\./([^"\']+\.js)["\']', text) if not (path.parent / name).is_file()}))
-          for relative in ['/login', '/assets/LoginPage-D4YjBDnT.js']:
-              probe = subprocess.run(['curl', '--silent', '--show-error', '--max-time', '10', '--resolve', 'workbench.minocc.top:8443:127.0.0.1', '--output', '/dev/null', '--write-out', '%{http_code} %{content_type} %{size_download}', 'https://workbench.minocc.top:8443'+relative], capture_output=True, text=True)
+          for relative in ['/login', *entries]:
+              probe = subprocess.run(['curl', '--silent', '--show-error', '--max-time', '10', '--resolve', os.environ['WORKBENCH_HOST']+':443:127.0.0.1', '--output', '/dev/null', '--write-out', '%{http_code} %{content_type} %{size_download}', 'https://'+os.environ['WORKBENCH_HOST']+relative], capture_output=True, text=True)
               print('Frontend verified TLS:', relative, 'exit:', probe.returncode, 'result:', probe.stdout, 'error:', probe.stderr[:300])
           PY
       - name: Trace standard HTTPS requests at ingress
@@ -129,7 +146,7 @@ jobs:
           client_ip=$(curl --fail --silent --show-error --max-time 10 https://api.ipify.org)
           [[ "$client_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
           ssh -i ~/.ssh/inspect -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "timeout 30 tcpdump -l -n -tttt -i any 'tcp port 8443 and host $client_ip'" > ingress.txt 2>&1 &
+            "timeout 30 tcpdump -l -n -tttt -i any 'tcp port 443 and host $client_ip'" > ingress.txt 2>&1 &
           capture=$!
           ready=0
           for attempt in {1..15}; do
@@ -138,7 +155,7 @@ jobs:
             sleep 1
           done
           test "$ready" = 1 || { cat ingress.txt; echo 'Capture did not start; ingress result is unknown'; exit 1; }
-          for url in https://nexus.minocc.top:8443/health https://workbench.minocc.top:8443/BUILD.json; do
+          for url in "$MINO_NEXUS_PUBLIC_URL/health" "$MINO_WORKBENCH_PUBLIC_URL/BUILD.json"; do
             echo "Verified public TLS request: $url"
             curl --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}\n' "$url" || true
           done
@@ -146,10 +163,10 @@ jobs:
           import os, socket, ssl
           context = ssl.create_default_context()
           context.check_hostname = False
-          with socket.create_connection((os.environ['TENCENT_HOST'], 8443), timeout=8) as raw:
+          with socket.create_connection((os.environ['TENCENT_HOST'], 443), timeout=8) as raw:
               with context.wrap_socket(raw) as connection:
                   names = connection.getpeercert().get('subjectAltName', ())
-                  assert ('DNS', 'nexus.minocc.top') in names
+                  assert ('DNS', os.environ['NEXUS_HOST']) in names
                   print('Control TLS without SNI: valid certificate chain and expected domain; protocol:', connection.version())
           PY
           wait "$capture" || true

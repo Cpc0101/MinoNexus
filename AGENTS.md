@@ -21,7 +21,7 @@ Mino 的服务端中枢：持有数据、准入、会话与协议，把用例脚
 | 1 | **不碰设备** —— 不 import `adbutils` / `uiautomator2` / `playwright` / `facebook-wda` / `appium` / `pywinauto`，不 `subprocess` 调 `adb` | 设备操作全部经协议委托给 Scout。直连设备就没法上云、没法多节点 | code review + 依赖清单 |
 | 2 | **不含图像算法依赖** —— 不 import `torch` / `open_clip` / `paddleocr` / `ultralytics` / `cv2` | 拆分时已确认批次路径零调用，引回来等于把 45% 旧代码拖回来 | `pyproject.toml` 依赖审查 |
 | 3 | **不 import Scout** | 依赖必须单向 | `tools/arch_report.py --check` |
-| 4 | **协议两仓一致** | `docs/接口/协议.md` 两份必须逐字相同，两份 `protocol.py` 必须能往返同一份载荷 | 见 §4 |
+| 4 | **协议两仓一致** | `docs/接口/协议.md` 与 Scout `docs/PROTOCOL.md` 必须逐字相同，两份 `protocol.py` 必须能往返同一份载荷 | 见 §4 |
 | 5 | **不写单元测试** —— 禁止新增 / 修改 `tests/test_*.py`，禁止为「验证修复」跑 pytest | 跑批 / 登录问题以 `session_events` + `session_meta` 为准；缺字段就补 session 写入 | 见 [排查](docs/排查/Session日志与数据库.md) |
 | 6 | **不碰业务库** —— 调试时禁止对 `mino.db` 增删改 | 本机库常等同团队测试真源，不是沙箱 | — |
 
@@ -76,7 +76,7 @@ api/                     12   HTTP `r*.py` · WS `ws/observers.py`（UI）· `ws
 
 ## 4. 协议同步
 
-两份 `docs/接口/协议.md`（本仓一份、`../MinoScout` 一份）**必须逐字相同**，两份 `protocol.py` 必须一致。
+本仓 `docs/接口/协议.md` 与 `../MinoScout/docs/PROTOCOL.md`**必须逐字相同**，两份 `protocol.py` 必须一致。
 
 改协议在**同一个 PR 周期内**完成：
 

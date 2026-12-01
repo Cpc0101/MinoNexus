@@ -10,7 +10,7 @@ from fastapi import Query, WebSocket, WebSocketDisconnect
 
 from mino_nexus.platform import auth_store
 from mino_nexus.core.log import SLog
-from mino_nexus.core.mdns import http_origin, mdns_status, public_urls
+from mino_nexus.core.mdns import mdns_status, public_urls
 from mino_nexus.resources.node_registry import get_registry
 from mino_nexus.resources.ui_devices import ui_devices, ui_nodes
 from mino_nexus.api.ws.node import NEXUS_VERSION
@@ -108,7 +108,7 @@ def _server_info() -> dict[str, Any]:
         "lan_host": urls["lan_host"],
         "http_url": urls["http_url"],
         "node_ws_url": urls["node_ws_url"],
-        "candidate_urls": [http_origin()],
+        "candidate_urls": [urls["http_url"]] if urls["http_url"] else [],
         "token": "",
         "mdns": mdns_status(),
         "node_count": len(nodes),

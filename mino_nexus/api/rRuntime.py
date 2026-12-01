@@ -112,6 +112,60 @@ class CliCommandBody(BaseModel):
     attachments: list[CliAttachmentBody] = Field(default_factory=list, max_length=4)
 
 
+class CliCapabilitiesBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    plugin: Literal['feishu', 'meego']
+    node_id: str = Field(default='', max_length=128)
+    command: list[str] = Field(default_factory=lambda: ['help'], min_length=1, max_length=8)
+
+
+class FigmaReadBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    node_id: str = Field(default='', max_length=128)
+    operation: Literal['check', 'index', 'snapshot', 'images', 'comments', 'versions'] = 'index'
+    url: str = Field(default='', max_length=2000)
+    file_key: str = Field(default='', max_length=128)
+    node_ids: list[str] = Field(default_factory=list, max_length=20)
+    version: str = Field(default='', max_length=128)
+    cursor: str = Field(default='', max_length=128)
+    section: Literal['nodes', 'interactions', 'flow_starting_points', 'gaps'] = 'nodes'
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+def _read_plugin(kind, plugin, capability, params, node_id, sess):
+    from mino_nexus.platform.identity import execution_user
+    from mino_nexus.resources.node_plugin_call import call_plugin, PluginCallError
+    try:
+        with execution_user(str(sess.get('user_id') or '')):
+            data = call_plugin(kind=kind, plugin_id=plugin, capability_id=capability,
+                               params=params, node_id=node_id, timeout=100)
+        if not isinstance(data, dict) or type(data.get('ok')) is not bool:
+            raise HTTPException(502, detail={'reason_code': 'source_response_invalid', 'message': '资料插件返回的回执无效'})
+        if data.get('ok') is False:
+            status = data.get('status', 422)
+            if type(status) is not int:
+                status = 502
+            data = {**data, 'message': data.get('summary') or data.get('reason_code') or '资料读取失败'}
+            raise HTTPException(status if status in {401, 403, 404, 409, 422, 429, 502, 503, 504} else 502,
+                                detail=data)
+        return data
+    except PluginCallError as exc:
+        raise HTTPException(409, detail={'reason_code': 'source_plugin_unavailable', 'message': str(exc)}) from exc
+
+
+@router.post('/cli/capabilities')
+def cli_capabilities(body: CliCapabilitiesBody, sess: dict = Depends(current_session)):
+    return ok(_read_plugin('cli', body.plugin, 'plugin.cli.' + body.plugin,
+        {'action': 'capabilities', 'command': body.command}, body.node_id, sess))
+
+
+@router.post('/figma/read')
+def read_figma(body: FigmaReadBody, sess: dict = Depends(current_session)):
+    return ok(_read_plugin('mcp', 'figma', 'plugin.mcp.figma',
+        body.model_dump(exclude={'node_id'}), body.node_id, sess))
+
+
 class CaseApiReadBody(BaseModel):
     """MCP 读取用例服务 API；配置里的密钥仍只留在节点上。"""
     model_config = ConfigDict(extra='forbid')
@@ -876,7 +930,7 @@ async def call_node_plugin(
     cap = str(body.capability_id or "").strip()
     if not cap:
         raise HTTPException(status_code=400, detail="capability_id 不能为空")
-    kind = "cli" if cap.startswith("plugin.cli.") else "bot"
+    kind = 'mcp' if cap == 'plugin.mcp.figma' else "cli" if cap.startswith("plugin.cli.") else "bot"
     plugin_id = cap.rsplit(".", 1)[-1]
     if cap == "plugin.bot.send":
         plugin_id = str((body.params or {}).get("kind") or "")

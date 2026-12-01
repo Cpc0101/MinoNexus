@@ -1,41 +1,16 @@
 """从真实发布清单生成跨机器安装命令。"""
 from __future__ import annotations
 
-import ipaddress
-import os
 import shlex
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 
-from mino_nexus.core.mdns import bind_port, http_origin
-
-
-def _local_host(origin: str) -> bool:
-    hostname = (urlsplit(origin).hostname or "").lower()
-    local = hostname == "localhost" or hostname.endswith(".localhost")
-    try:
-        address = ipaddress.ip_address(hostname)
-        local = local or address.is_loopback or address.is_unspecified
-    except ValueError:
-        pass
-    return local
-
 
 def public_nexus_url(request: Request) -> str:
-    from mino_nexus.core.url_norm import canonical_origin
-
-    configured = str(os.environ.get("MINO_NEXUS_PUBLIC_URL") or "").strip()
-    if configured:
-        base = canonical_origin(configured)
-        if not base:
-            raise HTTPException(status_code=503, detail="Nexus 对外地址无效，请检查 MINO_NEXUS_PUBLIC_URL")
-        if _local_host(base):
-            raise HTTPException(status_code=503, detail="Nexus 对外地址不能是 localhost，请配置目标电脑可访问的域名")
-        return base
-    base = canonical_origin(str(request.base_url))
-    if not base or _local_host(base):
-        return http_origin(bind_port())
+    from mino_nexus.core.public_endpoints import nexus_base
+    base = nexus_base()
+    if not base:
+        raise HTTPException(status_code=503, detail="Nexus 公网入口未配置或无效，请检查 MINO_NEXUS_PUBLIC_URL")
     return base
 
 

@@ -1,3 +1,16 @@
+# Nexus CHANGELOG
+
+Nexus 发布变更日志真源；版本真源为 `mino_nexus/VERSION`。只记录源码与实际验证，部署及真实业务验收另行确认。
+
+## 0.1.174 — 2026-12-02
+
+- MCP 渐进式发现：`tool_search` / `tool_invoke`、有界初始工具列表与调用上下文统计，减少首轮 schema 与渐进会话开销。
+- `agent_guide` 支持 section/topic 与压缩 brief；`task.snapshot` 增加 summary 视图和默认上限，`task.wait` 返回有界摘要。
+- batch reuse-plan 绑定来源回执、脚本修订与解锁/晋升规则；固定跨环境完整适用范围。
+- 公共入口统一解析，生产禁用 mDNS 与非公开地址；报告 URL 使用 Workbench 公共基址。
+- 新增 Figma 只读插件和 `/figma/read`、质量文档导入；版本、作用域、哈希与设计变更影响可追踪，设计资料不冒充运行时验证。
+- 增加 CLI capabilities 查询与飞书 URL/身份校验，新增环境边界、产品上下文、渐进 MCP 与消息源检查。
+
 ## 0.1.163 · 2026-12-01
 
 - workflow summary 新增 `continuation` 续接信封：`required`、`workflow_id`、`original_goal`、`plan_hash`、`current_phase`、`next_action`、`next_units`、`must_continue_without_user_confirmation`、`terminal`、`paused`、`blocked`、`reason`、`delivery_status`、`state_token`、`server_can_autostart=false`。用户在长任务中途补充或追问时，客户端据此把该消息当作引导而不是取消，继续原任务。
@@ -51,10 +64,6 @@
 
 - Route attempt-scoped Scout isolation through sealed record and epoch recovery without inventing legacy action identities.
 - Sealing alone is not stop evidence; preserve recovered ledgers against late projections and expose record identities in safety status.
-
-# Nexus CHANGELOG
-
-Nexus 发布变更日志真源；版本真源为 `mino_nexus/VERSION`。只记录源码与实际验证，部署及真实业务验收另行确认。
 
 ## 0.1.143 — 2026-11-26
 

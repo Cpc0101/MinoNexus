@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from mino_nexus.core.http_util import ok
-from mino_nexus.core.mdns import LAN_HOST, mdns_status, node_ws_url, public_urls
+from mino_nexus.core.mdns import mdns_status, public_urls
 from mino_nexus.resources.node_registry import get_registry
 from mino_nexus.resources.ui_devices import ui_nodes
 from mino_nexus.core.version import VERSION as NEXUS_VERSION
@@ -27,9 +27,8 @@ def sys_server_info():
 
 @router.get("/sys/runtime")
 def sys_runtime(request: Request):
-    port = request.url.port or 50104
-    host = request.url.hostname or LAN_HOST
-    urls = public_urls(port)
+    from mino_nexus.core.runtime_mode import is_development
+    urls = public_urls()
     nodes = get_registry().nodes()
     alive = sum(1 for n in nodes if n.alive)
     from mino_nexus.ai.job_store import startup_health
@@ -38,11 +37,11 @@ def sys_runtime(request: Request):
     return ok({
         "electron": {"online": False, "pid": None, "version": None, "platform": "web"},
         "embeddedServer": {"running": True, "pid": None},
-        "endpoints": [{"name": LAN_HOST, "url": urls["http_url"], "online": True}],
-        "isLocalGateway": host in ("127.0.0.1", "localhost", LAN_HOST),
+        "endpoints": [{"name": "nexus", "url": urls["http_url"], "online": True}] if urls["http_url"] else [],
+        "isLocalGateway": is_development(),
         "lan_host": urls["lan_host"],
         "http_url": urls["http_url"],
-        "node_ws_url": node_ws_url(port),
+        "node_ws_url": urls["node_ws_url"],
         "mdns": mdns_status(),
         "node": {
             "role": "nexus",

@@ -1,0 +1,99 @@
+"""Bounded MCP catalog projections; invocation stays on the original guarded path."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+
+CORE_TOOLS = frozenset({'agent_guide', 'agent_workflow_get', 'task_snapshot', 'task_wait'})
+SEARCH_BYTES = 32768
+
+
+def entry_tools():
+    return [
+        {'name': 'tool_search', 'title': '按需查工具与参数',
+         'description': '先按query或group查名称；仅对选中的name取参数。结果分页，不扫描全集。',
+         'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+             'query': {'type': 'string'}, 'group': {'type': 'string'},
+             'name': {'type': 'string', 'description': '精确工具名；返回完整inputSchema'},
+             'offset': {'type': 'integer', 'default': 0},
+             'limit': {'type': 'integer', 'default': 5},
+             'catalog_version': {'type': 'string', 'description': '续页时沿用返回的目录版本'}}},
+         'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False}},
+        {'name': 'tool_invoke', 'title': '调用已查明参数的工具',
+         'description': '用tool_search返回的name和inputSchema调用原工具；保留原权限、任务绑定、幂等与证据门禁。',
+         'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
+             'name': {'type': 'string'}, 'arguments': {'type': 'object'},
+             'schema_hash': {'type': 'string', 'description': '可选；与tool_search返回值一致，否则拒绝执行'},
+             'agent_task_id': {'type': 'string', 'description': '测试动作的原业务任务ID'}},
+             'required': ['name', 'arguments']},
+         'annotations': {'readOnlyHint': False, 'destructiveHint': True, 'idempotentHint': False, 'openWorldHint': True}},
+    ]
+
+
+def schema_hash(row):
+    return hashlib.sha256(json.dumps(row['inputSchema'], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def search(rows, args):
+    allowed = {'query', 'group', 'name', 'offset', 'limit', 'catalog_version'}
+    if set(args) - allowed:
+        raise ValueError('tool_search_arguments_invalid')
+    for key in ('query', 'group', 'name', 'catalog_version'):
+        if key in args and (not isinstance(args[key], str) or len(args[key]) > 256):
+            raise ValueError('tool_search_arguments_invalid')
+    offset, limit = args.get('offset', 0), args.get('limit', 5)
+    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 10:
+        raise ValueError('tool_search_page_invalid')
+    rows = sorted(rows, key=lambda row: row['name'])
+    version = hashlib.sha256(json.dumps(rows, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    if args.get('catalog_version') and args['catalog_version'] != version:
+        return {'code': 'catalog_changed', 'catalog_version': version, 'retryable': True,
+                'items': [], 'hint': '目录已变更；重新查当前工具，不重放写操作。'}
+    name = args.get('name', '').replace('.', '_')
+    tokens = re.findall(r'[^\s]+', args.get('query', '').lower().replace('.', '_'))
+    group = args.get('group', '').replace('.', '_')
+    selected = [row for row in rows if (not name or row['name'] == name)
+                and (not group or row['name'].startswith(group + '_'))
+                and all(token in (row['name'] + ' ' + row.get('title', '') + ' ' + row.get('description', '')).lower() for token in tokens)]
+    items = []
+    for row in selected[offset:offset + limit]:
+        item = dict(row) if name else {key: row.get(key) for key in ('name', 'title', 'description', 'annotations')}
+        item['schema_hash'] = schema_hash(row)
+        if not name:
+            item['description'] = str(item['description'] or '')[:160]
+        if len(json.dumps(items + [item], ensure_ascii=False).encode()) > SEARCH_BYTES:
+            if not items:
+                return {'code': 'tool_schema_too_large', 'items': [], 'catalog_version': version,
+                        'retryable': False, 'hint': '工具schema超过有界目录预算；维护该工具的参数schema后再调用。'}
+            break
+        items.append(item)
+    end = offset + len(items)
+    return {'catalog_version': version, 'total': len(selected), 'items': items,
+            'next_offset': end, 'has_more': end < len(selected),
+            'groups': sorted({row['name'].split('_', 1)[0] for row in rows}),
+            'next_action': '按name精确读取inputSchema，然后tool_invoke；缓存同一schema_hash。'}
+
+
+def invocation(rows, args):
+    if set(args) - {'name', 'arguments', 'schema_hash', 'agent_task_id'}:
+        raise ValueError('tool_invoke_arguments_invalid')
+    name, arguments = args.get('name'), args.get('arguments')
+    if not isinstance(name, str) or not name or len(name) > 256 or not isinstance(arguments, dict):
+        raise ValueError('tool_invoke_arguments_invalid')
+    for key in ('schema_hash', 'agent_task_id'):
+        if key in args and (not isinstance(args[key], str) or len(args[key]) > 256):
+            raise ValueError('tool_invoke_arguments_invalid')
+    name = name.replace('.', '_')
+    row = next((row for row in rows if row['name'] == name), None)
+    if row is None:
+        raise ValueError('tool_not_found')
+    if args.get('schema_hash') and args['schema_hash'] != schema_hash(row):
+        raise ValueError('tool_schema_changed')
+    arguments = dict(arguments)
+    binding = args.get('agent_task_id')
+    if binding:
+        if not isinstance(binding, str) or arguments.get('agent_task_id', binding) != binding:
+            raise ValueError('agent_task_binding_conflict')
+        arguments['agent_task_id'] = binding
+    return name, arguments

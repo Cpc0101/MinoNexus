@@ -21,6 +21,8 @@ def rejects(fn, code):
 def main():
     with tempfile.TemporaryDirectory(prefix='mino-obligation-gates-') as tmp:
         os.environ['MINO_NEXUS_DATA_DIR'] = tmp
+        os.environ['MINO_NEXUS_DEV_DATA_DIR'] = tmp
+        os.environ['MINO_NEXUS_MODE'] = 'development'
         from mino_nexus.contract.agent_workflow import transition, coverage
         from mino_nexus.contract.workflow_dependencies import update
         from mino_nexus.contract.execution_evidence import bound, passed, judged

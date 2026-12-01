@@ -1,7 +1,7 @@
 {
   "id": "task.wait",
   "title": "等待原任务进度版本变化或终态",
-  "description": "等待原任务进度版本变化或终态，最长30秒，返回有界快照与version。不是执行器暂停/恢复，不改变原任务，不用shell sleep。",
+  "description": "按after_version等待原任务变化，最长30秒，仅返回摘要。changed=false不重读详情；changed=true按需task_snapshot分页。不是执行器暂停/恢复，不改变任务，不重派。",
   "route": "GET /case-runner/tasks/{task_id}/wait",
   "risk": "read",
   "async": false,

@@ -1,5 +1,21 @@
 # HTTP 接口
 
+## Figma 设计资料与工具知识
+
+| 接口 | 请求 | 回执 |
+|---|---|---|
+| `POST /runtime/cli/capabilities` | `plugin=feishu|meego`、可选node_id、command数组（默认help） | 当前安装版本、命令帮助与支持参数、help_complete、schema_hash |
+| `POST /runtime/figma/read` | operation（默认index）、url或file_key、node_id、node_ids、version、section、offset/limit、versions可选cursor | 节点/原型/起点/缺口分页，图片临时链接或当前评论/版本列表 |
+| `POST /project/{project_id}/quality/documents/figma` | request_id、title、url、固定version、node_ids或链接node-id、可选node_id；更新时document_id及expected_revision | 不可变资料修订；沿原document关联接口绑定role=design |
+
+以上接口要求当前会话；资料导入要求项目维护权限，插件只能使用当前执行账号已配置且在线的Scout。PAT不进入Nexus请求或文档；工作台“节点→设计资料”使用既有插件配置/检查接口。节点离线、未配置或多节点未指定返回409与具体原因；上游401/403/404/409/422/429/502/503/504保留原因及retry_after，不切换账号/节点绕过权限。
+
+Figma目录后续页固定首个返回版本。快照要求所选根范围，标准化正文上限1.5 MB；所选子树完整不等于全文件、全部交互或业务规则完整。comments/versions是当前列表；versions本页读完后沿next_cursor重置offset，all_pages_complete才表示上游列表耗尽。固定版本缓存不代表实时授权，图片URL会过期。
+
+导入重放同request_id返回原修订，不重新请求Figma；同ID换参数返回409。更新使用原document_id与expected_revision CAS。发布前验证快照SHA256、请求file/version/root scope及节点来源锚点；不满足时422，不发布部分或错源资料。无ORM迁移，不增加JSON业务真源。
+
+`quality_context_build`的固定包增加design_nodes、design_interactions、design_flows、design_gaps section_counts；既有GET上下文接口按section/offset分页读取。设计缺口独立于需求规则就绪，不代表测试失败或通过。`quality_impact`增加design_changes，比较节点、显式交互及起点；不同文件/根范围或无效资料落unknown_impacts，不能据此缩小回归范围。
+
 ## 停用接口收口（2026-12-01）
 
 - `GET/PUT /assistant/group-policies`、`GET /assistant/capabilities`、`GET/PUT /assistant/media-settings` 返回 410，不读取旧渠道、不保存配置。展示偏好、MCP 授权、执行记录与通知订阅保留。
@@ -26,7 +42,7 @@ Workbench 与 Nexus 独立部署。正式 Workbench 构建时用 `VITE_NEXUS_URL
 
 `/health`、`/packs`、`/flow-blocks` 保留为 API。对应 UI 页面为 `/admin/health`、`/admin/packs`、`/admin/flow-blocks`，防止浏览器刷新误取 API。`/static` 为上传资源，不被 SPA 覆盖；静态资源缺失返回 404。
 
-正式 Nexus 地址为 `http://服务器:50104/`；开发 Nexus 50101、Workbench Vite 60101。Nexus 在线更新 HTTP/MCP 工具已移除，改为安装 wheel 或更新容器 tag；Workbench 由自己的静态发布链路升级；`/releases/scout/*` 与 Scout 安装能力保留。
+正式 Nexus 通过无端口公网 HTTPS 域名提供服务，配置 `MINO_NEXUS_PUBLIC_URL`（例如 `https://nexus.minocc.top`）；内部监听端口不是客户端入口。开发 Nexus 50101、Workbench Vite 60101。Nexus 在线更新 HTTP/MCP 工具已移除，改为安装 wheel 或更新容器 tag；Workbench 由自己的静态发布链路升级；`/releases/scout/*` 与 Scout 安装能力保留。
 
 ## 会话执行证据
 
@@ -43,7 +59,7 @@ Workbench 与 Nexus 独立部署。正式 Workbench 构建时用 `VITE_NEXUS_URL
 
 `check` 可带项目级 `runtime` 及 `support.inspect_running/restart/restart_reason`。启动前检测当前 PyCharm 管理的已有项目实例；返回 `reused_existing=true` 时仅复用并验证，不再次执行启动配置。`probe` 检测到运行实例时也返回 `reused_existing=true`，无需额外激活；未配置健康地址仍可使用该实例并返回进程状态，不据此声称 HTTP 或业务功能正常。Workbench 默认显示“已使用现有实例”，刷新操作展示排队/加载、更新时间与完成反馈。开发联动按真实工具选择：`support.restart_mode=run_control_mcp` 时用社区 MCP Run Control 与 PyCharm 原生 MCP 按项目/配置/sessionId 控制普通 Run 和 Debug；`debugger_mcp` 仅用于已确认的调试会话。已有 Debugger 连接可自动复用已保存且属于同一 PyCharm 的原生连接，不重复导入、不猜测端口。`action=stop` 与启动/重启使用同一权限、revision 和互斥。缺少普通 Run 控制工具时返回 `restart=false/run_control_required`；连接成功不能冒充可重启，普通 Run 不再要求手工先切换为 Debug。停止后确认进程实际退出，再启动同一配置；不可调试配置不再被 canDebug 阻断普通 Run 控制。新运行状态可含 `scope=configuration`、`session_id/debug_state`，超时只读恢复原会话，不通过终端停止或自动重发。Workbench 按已保存的当前 revision 检查、配置名与权限恢复配置阶段；全部完成显示详情及三个已完成步骤，运行状态独立显示。
 
-UI **只**打 MinoNexus。没有公网域名时用内网名 `mino.local`：Nexus 进程启动后用 mDNS 注册，客户端不填 IP。
+UI **只**访问明确配置的 MinoNexus origin。正式环境不使用 mDNS、内网名或本机地址兜底；缺少有效公网 HTTPS 配置时拒绝生成客户端入口。mDNS 仅用于显式开发环境。
 
 ## 手动导入用例
 
@@ -105,7 +121,7 @@ Nexus 在每次发现项目、发现会话和读取用例时注入该地址；�
 导入弹窗在没有需求分组时显示名称输入和「添加分组」，默认名称为「导入用例」。成功后
 立即更新列表并选中新分组，继续选择文件或核对已选文件。失败时保留输入和文件状态。
 
-开发 / 内网默认：`http://mino.local:10104`。可用 `VITE_NEXUS_URL` 覆盖。
+开发 Workbench 显式配置 `VITE_NEXUS_URL=http://127.0.0.1:50101`；正式 Workbench 必须配置公网 HTTPS origin，不以网页来源或内网地址代替。
 
 ## 登录
 
@@ -859,3 +875,10 @@ GET workflow新增testing_plan/recovery/testing_preparations/testing_diagnoses/t
 coverage新增testing_plan分项统计、cumulative_all_verified和requirement_all_verified；testing_closed/all_verified只代表约定计划完整判定/通过，不把排除或不适用当通过。新报告template_version=4，旧模板/快照保持原语义。完整开发交付与未实现边界见`docs/专题/分项测试计划开发交付.md`。
 
 `execution.action=managed` 接受 enabled/reference/note，按当前冻结清单启用持久派单。修订后重新绑定代次；未知ACK只核对同一RunAdmission，不重新派单。完整判定自动封存模板4报告。`execution.action=notify` 接受 enabled/destination/note，destination为本人已绑定的channel/node_id/chat_id/sender_id/reply_ctx；重要事件沿用持久IM发送和披露策略。`diagnosis_candidates`分页只列真实未通过回执及待验证操作，不推断产品缺陷。
+
+
+## MCP 渐进式发现与任务摘要
+
+`POST /mcp` 默认仅公开六个入口；`tool_search` 分页查询名称，精确 name 获取一个 schema，`tool_invoke` 经原门禁调用。旧工具直接调用兼容，完整首屏可显式设置 `MINO_MCP_TOOL_MODE=full`。规则通过 `/assistant/agent-guide?section=...&topic=...` 按阶段读取；detail=full 保留兼容。
+
+`GET /case-runner/tasks/{task_id}/snapshot` 新增 `view=summary|page`，默认 page、limit=20，每页字节有界，保留 next_offset/has_more。`GET /case-runner/tasks/{task_id}/wait` 按 after_version 等待，超时或变化都仅返回摘要和 changed/wait_timed_out，不重复返回完整用例页。原证据与资源/写入未知边界不变。详见 [MCP渐进式上下文](../专题/MCP渐进式上下文.md)。

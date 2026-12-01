@@ -424,10 +424,11 @@ def _recompute(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def _report_url(doc: dict[str, Any]) -> str:
-    import os
     from urllib.parse import quote
-    from mino_nexus.core.mdns import http_origin, bind_port
-    origin = os.environ.get("MINO_WORKBENCH_PUBLIC_URL", "").strip().rstrip("/") or http_origin(bind_port())
+    from mino_nexus.core.public_endpoints import workbench_base
+    origin = workbench_base()
+    if not origin:
+        return ""
     project = str(doc.get("project_id") or "")
     if not project and doc.get("app_id"):
         from mino_nexus.resources.project_store import require_app

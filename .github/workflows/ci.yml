@@ -44,8 +44,12 @@ jobs:
         run: |
           python -B tools/check_versioned_quality.py
           python -B tools/check_schema_migrations.py
+      - name: Check environment boundary isolation
+        run: python -B tools/check_environment_boundaries.py
       - name: Check MCP public origins and response contracts
-        run: python -B tools/check_mcp_boundaries.py
+        run: |
+          python -B tools/check_mcp_boundaries.py
+          python -B tools/check_progressive_mcp.py
       - name: Check Agent task board contracts
         run: python -B tools/check_agent_task_board.py
       - name: Check requirement progress contracts

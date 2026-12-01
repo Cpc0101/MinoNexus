@@ -119,7 +119,8 @@ def main():
                     assert response.status_code == 200, response.text
                 assert client.get('/assistant/agent-guide', params={'detail': 'invalid'}).status_code == 422
                 assert client.get('/assistant/agent-guide').status_code == 200
-            tools = {tool['name']: tool['inputSchema'] for tool in rMcp._tools_payload()}
+            tools = {tool['name']: tool['inputSchema'] for tool in rMcp._catalog_payload()}
+            assert {'tool_search', 'tool_invoke'} <= {tool['name'] for tool in rMcp._tools_payload()}
             assert 'quality_context_id' in tools['agent_workflow_get']['properties']
             assert 'agent_task_id' in tools['case_sheet_writeback']['required']
             assert 'agent_task_id' not in tools['case_sheet_reconcile']['required']

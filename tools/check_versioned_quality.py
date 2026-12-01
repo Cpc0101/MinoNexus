@@ -202,7 +202,10 @@ def main():
         def rpc(method, ident, params=None):
             return req('POST', '/mcp', {'jsonrpc': '2.0', 'id': ident, 'method': method,
                 'params': params or {}}, token=mcp_token)['result']
-        specs = {tool['name']: tool['inputSchema'] for tool in rpc('tools/list', 'quality-list')['tools']}
+        assert {'tool_search', 'tool_invoke'} <= {tool['name'] for tool in rpc('tools/list', 'quality-list')['tools']}
+        definition = rpc('tools/call', 'quality-schema', {'name': 'tool_search', 'arguments': {'name': 'quality_baseline_publish'}})
+        assert not definition['isError'], definition
+        specs = {'quality_baseline_publish': json.loads(definition['content'][0]['text'])['items'][0]['inputSchema']}
         assert 'kind' in specs['quality_baseline_publish']['properties']
         assert 'script_commit' not in specs['quality_baseline_publish']['required']
         def mcp(name, args):

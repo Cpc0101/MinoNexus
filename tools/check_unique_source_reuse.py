@@ -184,6 +184,31 @@ def main():
             assert pinned_scope(fixed)['requested_units'] == ['C00']
             assert execution()['revision'] == pinned['revision']  # Readiness itself admits no task or write.
             results.append('execution view uses physical order, exposes missing script, and admits only its fixed SHA')
+            batch_cases = {'C00': 'tests/REQ/C00.py'}
+            batch = dict(plan(scope='batch', cases=batch_cases), selected=['C00'], script_revision=fixed)
+            expect(lambda: transition(None, 'init', 'batch-unpinned',
+                init_args([{k: v for k, v in batch.items() if k != 'script_revision'}]), AT),
+                'workflow_reuse_plan_script_revision_invalid')
+            expect(lambda: transition(None, 'init', 'batch-no-read',
+                init_args([{**batch, 'source': {**batch['source'], 'read_id': ''}}]), AT),
+                'workflow_reuse_plan_source_mismatch')
+            batch_state = make_workflow('w-exec', [batch])
+            expanded = {**batch, 'selected': ['C00', 'C79'], 'case_count': 2, 'script_revision': 'b' * 40,
+                        'cases': {**batch_cases, 'C79': 'tests/REQ/C79.py'}}
+            changed, _ = transition(batch_state, 'init', 'w-exec', init_args([expanded]), AT)
+            assert changed['expected_units'] == batch_state['expected_units']
+            replaced = {**expanded, 'cases': {**expanded['cases'], 'C00': 'tests/REQ/replaced.py'}}
+            expect(lambda: transition(batch_state, 'init', 'w-exec', init_args([replaced]), AT),
+                   'workflow_reuse_plan_locked')
+            mutate_workflow(lambda state: state.update(source=canonical['source']), 'w-exec')
+            assert execution()['next_action']['script_targets'][0]['case_ids'] == ['C00']
+            assert pinned_scope(fixed)['selected_units'] == sorted(units)
+            expect(lambda: require_run_scope('owner', 'w-exec', project_id='p', environment='pre',
+                targets=[{'case_ids': ['C79']}], revision=fixed), 'workflow_reuse_plan_incomplete')
+            expect(lambda: pinned_scope('b' * 40), 'workflow_reuse_plan_script_revision_mismatch')
+            mutate_workflow(lambda state: state['reuse_plan']['envs']['pre'].update(script_revision=''), 'w-exec')
+            expect(lambda: pinned_scope(fixed), 'workflow_batch_reuse_binding_incomplete')
+            results.append('explicit pinned batch dispatches implemented rows without shrinking locked coverage')
             receipt = dict(executed=True, judged=True, evidence_bound=True, receipt_id='r', task_id='t',
                            finished_at=AT, status='failed', disposition='product_mismatch')
             position = {'sheet_id': 'tab', 'row': 81}

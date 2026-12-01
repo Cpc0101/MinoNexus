@@ -15,6 +15,8 @@ def main():
     document = json.loads(Path(sys.argv[1]).read_text())
     with tempfile.TemporaryDirectory(prefix='nexus-stop-wire-') as root:
         os.environ['MINO_NEXUS_DATA_DIR'] = root
+        os.environ['MINO_NEXUS_DEV_DATA_DIR'] = root
+        os.environ['MINO_NEXUS_MODE'] = 'development'
         from mino_nexus.resources import scout_record_store as records
         from mino_nexus.loop import scout_stop_evidence as evidence
         from mino_nexus.platform.identity import execution_user

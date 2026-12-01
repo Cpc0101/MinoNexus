@@ -421,13 +421,13 @@ def get_task(task_id: str, _sess: dict = Depends(current_session)):
 
 @router.get("/tasks/{task_id}/snapshot")
 def task_snapshot(task_id: str, status: str = "", phase: str = "", phase_status: str = "", offset: int = Query(0, ge=0),
-                  limit: int = Query(100, ge=1, le=200), _sess: dict = Depends(current_session)):
+                  limit: int = Query(20, ge=1, le=200), view: str = Query("page", pattern="^(summary|page)$"), _sess: dict = Depends(current_session)):
     from mino_nexus.casework.task_snapshot import snapshot
     doc = run_store.get(task_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="task_not_found")
     try:
-        return ok(snapshot(doc, status=status, phase=phase, phase_status=phase_status, offset=offset, limit=limit))
+        return ok(snapshot(doc, status=status, phase=phase, phase_status=phase_status, offset=offset, limit=limit, view=view))
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
 
@@ -437,17 +437,16 @@ async def wait_task(task_id: str, after_version: str = Query("", max_length=64, 
                     _sess: dict = Depends(current_session)):
     import asyncio
     import time
-    from mino_nexus.casework.task_snapshot import snapshot
+    from mino_nexus.casework.task_snapshot import snapshot, wait_result
     end = time.monotonic() + timeout_sec
     while True:
         doc = await asyncio.to_thread(run_store.get, task_id)
         if doc is None:
             raise HTTPException(status_code=404, detail="task_not_found")
-        result = await asyncio.to_thread(snapshot, doc)
+        result = await asyncio.to_thread(snapshot, doc, view="summary")
         changed = result["version"] != after_version
         if changed or not result["execution_pending"] or time.monotonic() >= end:
-            return ok({**result, "changed": changed,
-                       "wait_timed_out": not changed and result["execution_pending"]})
+            return ok(wait_result(result, after_version))
         await asyncio.sleep(min(0.25, max(0, end - time.monotonic())))
 
 

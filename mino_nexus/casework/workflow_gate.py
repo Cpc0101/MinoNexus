@@ -147,7 +147,11 @@ def require_run_scope(
                         'workflow 复用计划锁定的 expected_units 与当前来源不一致',
                         reason_code='workflow_reuse_plan_source_mismatch',
                     )
-            if plan.get('scope') != ('environment' if state.get('testing_plan') else selection_kind):
+            batch = plan.get('scope') == 'batch' and not state.get('testing_plan') and selection_kind == 'full'
+            if batch and (not plan_env or not plan.get('script_revision') or plan_read != read_id
+                          or not isinstance(plan_units, list) or set(plan_units) != set(locked)):
+                raise RunScopeRejected('workflow_batch_reuse_binding_incomplete')
+            if not batch and plan.get('scope') != ('environment' if state.get('testing_plan') else selection_kind):
                 raise RunScopeRejected(
                     'workflow 复用计划与本次 selection 范围不一致',
                     reason_code='workflow_reuse_plan_scope_mismatch',
@@ -157,7 +161,7 @@ def require_run_scope(
                 env_selected = {cid for t in state['target_matrix'] if t['environment'] == plan.get('env') for cid in t['case_ids']}
                 if planned != env_selected:
                     raise RunScopeRejected('workflow_environment_reuse_scope_mismatch')
-            if not set(selected) <= planned:
+            if not batch and not set(selected) <= planned:
                 raise RunScopeRejected(
                     'workflow 复用计划未覆盖 selected_units',
                     reason_code='workflow_reuse_plan_incomplete',

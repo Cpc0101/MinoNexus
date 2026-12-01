@@ -97,8 +97,8 @@ jobs:
           import json, sqlite3
           from mino_nexus.core.build_info import BUILD
           from mino_nexus.core.schema_migrations import SCHEMA_VERSION, QUALITY_TABLES
-          from mino_nexus.api.rMcp import _tools_payload
-          tools = _tools_payload()
+          from mino_nexus.api.rMcp import _catalog_payload
+          tools = _catalog_payload()
           quality = [row['name'] for row in tools if row['name'].startswith('quality_')]
           with sqlite3.connect('file:/data/mino.db?mode=ro', uri=True) as db:
               version = db.execute('PRAGMA user_version').fetchone()[0]

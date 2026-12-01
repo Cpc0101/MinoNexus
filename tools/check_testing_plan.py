@@ -36,7 +36,7 @@ def main():
         from mino_nexus.models.agent_workflow import AgentWorkflow, WorkflowReport
         from mino_nexus.models.run import AppRegressionRun
         from mino_nexus.api.rAssistant import router, current_session
-        from mino_nexus.api.rMcp import _tools_payload
+        from mino_nexus.api.rMcp import _catalog_payload
         from mino_nexus.contract.workflow_delivery import seal_report
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
@@ -226,7 +226,7 @@ def main():
             check('unknown action returns validation failure',client.post(base+'/execution',json={'execution':{'action':'typo','request_id':'typo','expected_revision':4}}).status_code==422)
             app.dependency_overrides[current_session]=lambda:{'user_id':'another-owner'}
             check('other owner cannot read workflow',client.get(base).status_code==404)
-        tools={t['name']:t for t in _tools_payload()}
+        tools={t['name']:t for t in _catalog_payload()}
         check('new operation registered with task binding','agent_task_id' in tools['agent_workflow_execution']['inputSchema']['required'])
         check('part id wired into case_run','plan_part_id' in tools['case_run']['inputSchema']['properties'])
         print('PASS:',len(checks),'offline checks (HTTP/SQL/admission/evidence/generation/compatibility); not product verification')

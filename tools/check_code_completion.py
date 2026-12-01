@@ -35,7 +35,7 @@ def main():
         from mino_nexus.knowledge.quality_memory import public
         from mino_nexus.platform.identity import execution_user
         from mino_nexus.api.rAssistant import router, current_session
-        from mino_nexus.api.rMcp import _tools_payload
+        from mino_nexus.api.rMcp import _catalog_payload
         from mino_nexus.loop.workflow_wakes import tick
         from mino_nexus.contract.quality import now
         from fastapi import FastAPI
@@ -172,7 +172,7 @@ def main():
             wake['wake_id']='wake2';assert client.post(base+'/schedule',json={'wake':wake}).status_code==200
             tick(dispatch=lambda app,**args:calls.append(args));tick(dispatch=lambda app,**args:calls.append(args))
             assert len(calls)==2
-            tools={t['name'] for t in _tools_payload()};assert {'agent_workflow_plan','agent_workflow_schedule','agent_workflow_get'}<=tools
+            tools={t['name'] for t in _catalog_payload()};assert {'agent_workflow_plan','agent_workflow_schedule','agent_workflow_get'}<=tools
         from hardening_fixture import task
         from mino_nexus.contract.execution_evidence import judged
         fixture=task(); case=fixture['cases'][0]

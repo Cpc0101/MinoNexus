@@ -131,9 +131,14 @@ def project(db, row):
         phase = derived[0]
         action = ''
     active = (execution or {}).get('active_cases', [])
-    if active:
+    debug_sessions = {(c['case_id'], c['session_id']) for c in (execution or {}).get('debug_sessions', [])}
+    formal = [c for c in active if (c['case_id'], c['session_id']) not in debug_sessions]
+    if formal:
         phase = 'verification'
-        action = '；'.join(f"{c['case_id']}：{c['step'] or '设备未上报具体步骤'}" for c in active[:3])
+        action = '；'.join(f"{c['case_id']}：{c['step'] or '设备未上报具体步骤'}" for c in formal[:3])
+    elif active:
+        phase = state.get('phase', '') if not design_phase_stale else ''
+        action = 'Scout 调试取证中（非正式执行）'
     workflow_questions = [q for flow in workflows for q in flow['help_requests'] if not q.get('answer')]
     actionable = [q for q in state.get('questions', []) if not internal_question(q.get('missing'))]
     questions = [q for q in actionable if q['status'] == 'open']
@@ -162,6 +167,11 @@ def project(db, row):
         if not phase:
             phase = next((step for step in declared if progress.get(step, 'pending') != 'completed'), declared[0])
         action = ''
+    initial = intent == 'execute_only' and not phase and state['status'] not in {'completed', 'failed', 'cancelled'}
+    if initial:
+        phase = (declared or derived or ['preparation'])[0]
+        action = action or '任务已登记，尚未收到正式执行回执'
+        next_action = next_action or '核对已锁定工作流与首条用例的执行绑定；不能派单时报告具体缺口'
     if declared:
         activities = [{'phase': step, 'label': LABELS[step],
                        **({'status': state.get('activity_progress', {}).get(step, 'pending'),
@@ -175,7 +185,8 @@ def project(db, row):
     else:
         activities = []
     return {'activities': activities,
-            'target': target, 'phase': phase, 'phase_label': LABELS.get(phase, '阶段尚未上报'),
+            'target': target, 'phase': phase, 'phase_label': (LABELS[phase] + '（待开始）' if initial and not active
+                else LABELS.get(phase, '阶段尚未上报')),
             'action': action or '尚未收到业务进度上报', 'next_action': next_action or '下一步尚未上报',
             'scope': state.get('scope') or (workflows[0]['scope'] if workflows else state['title']),
             'environment': environment or '环境尚未上报',

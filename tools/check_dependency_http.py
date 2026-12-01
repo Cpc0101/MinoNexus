@@ -16,7 +16,7 @@ def main():
         from mino_nexus.core.database import ensure_db, session_scope, DB_PATH
         from mino_nexus.models.agent_workflow import AgentWorkflow
         from mino_nexus.api.rAssistant import router, current_session
-        from mino_nexus.api.rMcp import _tools_payload
+        from mino_nexus.api.rMcp import _catalog_payload
         from mino_nexus.assistant.agent_guide import agent_guide
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
@@ -50,7 +50,7 @@ def main():
                 assert len(row.state['dependencies'][0]['history']) == 1
                 assert row.state['dependencies'][0]['original_job_id'] == 'job99'
                 assert not any(r['final'] for r in row.state['reports'])
-        tools={t['name']:t for t in _tools_payload()}
+        tools={t['name']:t for t in _catalog_payload()}
         manifest=agent_guide()['knowledge_capabilities']
         assert not manifest['missing'] and len(manifest['available']) == 7
         assert all(name in tools for name in manifest['available'])

@@ -1,0 +1,30 @@
+id: figma.read
+version: 1
+title: 读取 Figma 设计与原型
+description: >-
+  通过本人 Scout 的只读 Figma API 读取设计资料。index 返回页面/顶层节点目录和固定 version；
+  index 的 section=flow_starting_points 读取页面级原型起点；complete 是本节分页结束，不表示全文件。
+  snapshot 必须选择节点，用相同 version 按 nodes/interactions/flow_starting_points/gaps 分页；
+  images 必须给节点与固定 version，返回临时 PNG 渲染链接，不是被测应用截图。
+  不从未配置的原型推断点击路径、权限、业务规则或运行通过；保存资料修订使用 quality.document.figma。
+route: POST /runtime/figma/read
+risk: read
+async: false
+timeout_sec: 110
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    node_id: {type: string, maxLength: 128}
+    operation: {type: string, enum: [check, index, snapshot, images, comments, versions], default: index}
+    url: {type: string, maxLength: 2000}
+    file_key: {type: string, maxLength: 128}
+    node_ids: {type: array, items: {type: string}, maxItems: 20}
+    version: {type: string, maxLength: 128}
+    cursor: {type: string, maxLength: 128, description: versions 返回的 next_cursor；当前页读完后传 cursor 并把 offset 归零}
+    section: {type: string, enum: [nodes, interactions, flow_starting_points, gaps], default: nodes}
+    offset: {type: integer, minimum: 0, default: 0}
+    limit: {type: integer, minimum: 1, maximum: 50, default: 20}
+result_pick: [data]
+surfaces: [im, mcp]
+enabled: true

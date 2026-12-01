@@ -9,6 +9,14 @@ params_schema:
   type: object
   additionalProperties: false
   properties:
+    section:
+      type: string
+      enum: ["", routing, startup, execution, boundaries, reporting, workflow, knowledge, extensions, rules]
+      default: ""
+      description: 按当前阶段获取规则，不一次读取全部。
+    topic:
+      type: string
+      description: section=extensions时只读所需主题，如api或network_conditions。
     detail:
       type: string
       enum: [brief, full]

@@ -328,7 +328,9 @@ def mutate(owner, task_id, operation, args):
                 state.update(extra)
                 if graph is not None:
                     state["activity_progress"] = event_progress
-                state["status"], state["current_action"] = status, payload["summary"]
+                state["status"] = status
+                if not extra.get("startup_delivered") or {"phase", "next_action", "activity_status"} & extra.keys():
+                    state["current_action"] = payload["summary"]
                 if status in {"paused", "running"}:
                     for call in state["active_calls"].values():
                         call["return_status"] = status

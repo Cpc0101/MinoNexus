@@ -19,6 +19,7 @@ from mino_nexus.resources.requirement_store import get as requirement_get
 from mino_nexus.knowledge.quality_memory import applicable, rows_at, public as memory_public, validate_binding
 from mino_nexus.knowledge.doc_store import _overlap_score
 from mino_nexus.knowledge.document_versions import pin_rule_sources
+from mino_nexus.knowledge import product_context
 from mino_nexus.casework.quality_baselines import get as baseline_get
 
 
@@ -124,7 +125,9 @@ def build(project_id, requirement_id, body):
         for reference in unresolved_legacy:
             if reference['url'] not in urls and (not body.app_id or reference['app_id'] == body.app_id):
                 issues.append({'kind': 'legacy_reference_not_read', **reference})
-        sections = bounded({'rules': [memory_public(r) for r in rules], 'documents': documents,
+        designs, design_issues = product_context.sections(db, project_id, documents)
+        issues.extend(design_issues)
+        sections = bounded({**designs, 'rules': [memory_public(r) for r in rules], 'documents': documents,
             'cases': [{'case_id': r.case_id, 'revision_id': r.id, 'revision': r.revision,
                        'content_hash': r.content_hash, 'snapshot': r.snapshot} for r in cases],
             'memories': [memory_public(r) for r in memory], 'issues': issues})
@@ -134,6 +137,7 @@ def build(project_id, requirement_id, body):
             'query': body.query, 'section_counts': {k: len(v) for k, v in sections.items()},
             'ready_for_generation': not issues, 'test_result': 'not_executed',
             'rules_policy': 'all_applicable_rules_no_semantic_top_k',
+            'design_policy': 'declared_design_is_not_runtime_or_business_rule_proof',
             'memory_total_applicable': sum(1 for r in revisions if applicable(r, feature_id=feature_id,
                 requirement_uid=req.uid, app_id=body.app_id, platform=body.platform, env=body.environment,
                 build=body.build, baseline_id=body.baseline_id, at=at, include_rules=False)),
@@ -228,6 +232,7 @@ def impact(project_id, body):
             left_rules = [r for r in left_rules if any(
                 all(t.get(k, '') == scoped[k] for k in ('app_id', 'platform', 'surface')) for t in r['targets'])]
         document_changes = _diff(_document_index(left_docs), _document_index(right_docs))
+        design_changes, design_gaps = product_context.changes(db, project_id, left_docs, right_docs)
         def rule_index(rows):
             keys = ('revision_id', 'content_hash', 'title', 'targets') if after else ('revision_id', 'content_hash', 'title')
             return {r['id']: {k: r[k] for k in keys} for r in rows}
@@ -287,6 +292,7 @@ def impact(project_id, body):
                 reasons[cid] = sorted(matched)
         unknown = [{'kind': 'document_change', 'id': r['id'], 'reason': 'document_behavior_impact_unreviewed'}
                    for r in document_changes]
+        unknown.extend({**gap, 'reason': gap['kind']} for gap in design_gaps)
         if after and before.manifest['targets'] != manifest['targets']:
             unknown.append({'kind': 'target_change', 'reason': 'target_impact_unreviewed'})
         if rule_changes:
@@ -305,6 +311,7 @@ def impact(project_id, body):
         requirement_id = manifest['requirement_id']
         return {'before_id': before.id, 'after_id': after.id if after else '',
             'after_context_id': context.id if context else '', 'documents': document_changes,
+            'design_changes': design_changes,
             'rules': rule_changes, 'cases': case_changes, 'code_mappings': mappings,
             'regression_cases': [{'case_id': cid, 'rule_ids': reasons.get(cid, []),
                 'revision_id': right_cases[cid]['revision_id']} for cid in sorted(affected_cases) if cid in right_cases],

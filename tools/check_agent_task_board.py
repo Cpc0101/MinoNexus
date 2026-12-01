@@ -51,6 +51,15 @@ def main():
             run_only = tasks.create('plan-owner', 'run-only', 'Existing assets',
                                     activity_plan=['preparation', 'verification', 'report'])
             assert [a['phase'] for a in run_only['presentation']['activities']] == ['preparation', 'verification', 'report']
+            startup = tasks.create('plan-owner', 'execute-startup', 'Execute startup', intent='execute_only',
+                                   activity_plan=['preparation', 'verification', 'report'])
+            assert '准备环境与数据（待开始）' in startup['startup_message'], startup
+            assert '核对已锁定工作流与首条用例的执行绑定' in startup['startup_message'], startup
+            assert not startup['phase'] and not startup['current_action'], startup
+            if startup['board_url']:
+                confirmed = tasks.mutate('plan-owner', 'execute-startup', 'event', {
+                    'event_id': 'startup', 'startup_delivered': True, 'summary': '看板 ' + startup['board_url']})
+                assert confirmed['startup_delivered'] and not confirmed['current_action'], confirmed
             try:
                 tasks.mutate('plan-owner', 'run-only', 'event',
                              {'event_id': 'outside-plan', 'summary': 'Out of scope', 'phase': 'analysis'})
@@ -131,6 +140,20 @@ def main():
             assert projected['next_action'] == '下一步尚未上报', projected
             assert [a['phase'] for a in projected['activities']] == \
                 ['preparation', 'verification', 'report'], projected['activities']
+            from types import SimpleNamespace
+            running = SimpleNamespace(owner_user_id='plan-owner', state={**_DeclaredRow.state,
+                'phase': 'preparation', 'links': [{'kind': 'execution', 'id': 'run'}]})
+            run_db = SimpleNamespace(get=lambda *_: SimpleNamespace(owner_user_id='plan-owner', payload={}))
+            debug_case = {'case_id': 'debug', 'session_id': 'debug-session', 'step': ''}
+            formal_case = {'case_id': 'C1', 'session_id': 'formal-session', 'step': 'Check result'}
+            with patch.object(projection_module, 'receipts', return_value={
+                    'active_cases': [debug_case], 'debug_sessions': [debug_case]}):
+                projected = project_task(run_db, running)
+                assert projected['phase'] == 'preparation' and '非正式执行' in projected['action'], projected
+            with patch.object(projection_module, 'receipts', return_value={
+                    'active_cases': [debug_case, formal_case], 'debug_sessions': [debug_case]}):
+                projected = project_task(run_db, running)
+                assert projected['phase'] == 'verification' and projected['action'] == 'C1：Check result', projected
             for bad in ({'event_id': 'design', 'summary': 'Re-read', 'phase': 'analysis'},
                         {'event_id': 'replan', 'summary': 'Replan',
                          'activity_plan': ['analysis', 'verification']}):

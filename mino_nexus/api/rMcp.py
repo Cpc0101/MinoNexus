@@ -31,11 +31,17 @@ PROTOCOL = "2025-03-26"
 RESPONSE_BYTES = 65536
 SESSION_EVENTS_BYTES = 49152
 # 跑批主路径必须能一次拿到逐条回执，否则要重查；这些工具保留更大的预算。
-_RESULT_BYTES = {"case.run": 131072, "task.get": 131072, "task.snapshot": 131072}
+_RESULT_BYTES = {"case.run": 131072, "task.get": 131072, "task.snapshot": 65536, "task.wait": 65536}
 
 
 def _result_budget(spec_id: str) -> int:
     return _RESULT_BYTES.get(str(spec_id or ""), RESPONSE_BYTES)
+
+
+def _context_usage(args, body):
+    return {"scope": "mcp_transport_only", "arguments_bytes": len(json.dumps(args, ensure_ascii=False, default=str).encode()),
+            "payload_bytes": len(json.dumps(body, ensure_ascii=False, default=str).encode()),
+            "external_agent_tokens": None}
 
 
 def _rpc_error(rid: Any, code: int, message: str) -> dict[str, Any]:
@@ -102,7 +108,7 @@ def _task_schema(spec):
     return _compact_schema(schema)
 
 
-def _tools_payload() -> list[dict[str, Any]]:
+def _catalog_payload() -> list[dict[str, Any]]:
     """工具表里的 Nexus 自有能力 + 两个转给 Scout 的转发入口。"""
     from mino_nexus.assistant.assistant_tools import forward_tool_specs
 
@@ -124,6 +130,40 @@ def _tools_payload() -> list[dict[str, Any]]:
     return rows + forwarded
 
 
+def _tools_payload() -> list[dict[str, Any]]:
+    from mino_nexus.assistant.tool_discovery import CORE_TOOLS, entry_tools
+    rows = _catalog_payload()
+    if os.environ.get("MINO_MCP_TOOL_MODE", "progressive") == "full":
+        return rows + entry_tools()
+    return [row for row in rows if row["name"] in CORE_TOOLS] + entry_tools()
+
+
+def _discovery_call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    from mino_nexus.assistant.tool_discovery import invocation, search
+    try:
+        if name == "tool_search":
+            import time
+            started = time.monotonic()
+            data = search(_catalog_payload(), args)
+            data["context_usage"] = _context_usage(args, data)
+            try:
+                assistant_store.save_turn({
+                    "turn_id": assistant_store.new_turn_id(), "user_id": uid, "surface": "mcp", "channel": "mcp",
+                    "status": "error" if "code" in data else "ok", "intent": "tool_search",
+                    "steps": [{"tool": "tool_search", "label": "工具目录", "status": "error" if "code" in data else "ok",
+                               "args_brief": "bounded catalog search", "context_usage": data["context_usage"]}],
+                    "elapsed_ms": int((time.monotonic() - started) * 1000)})
+            except Exception:
+                logging.getLogger(__name__).exception("MCP catalog history recording failed")
+            return {"isError": "code" in data, "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
+        target, arguments = invocation(_catalog_payload(), args)
+    except ValueError as exc:
+        return {"isError": True, "content": [{"type": "text", "text": json.dumps({"code": str(exc), "retryable": False,
+                "hint": "重新查询当前工具schema并修正参数；本次未执行。"}, ensure_ascii=False)}]}
+    # Resolve before tracked_mcp so the target's original binding and write gates apply.
+    return _call(uid, target, arguments)
+
+
 def _call_forward(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     """转发工具的执行与回包。错误码与工具表那批保持一致，方便客户端统一处理。"""
     import time
@@ -143,6 +183,7 @@ def _call_forward(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     # 离线/拒绝时 Scout 给的原始 code 优先透出，别被通用 code 盖掉。
     if not out.ok and isinstance(out.data, dict) and out.data.get("code"):
         body["code"] = str(out.data["code"])
+    body["context_usage"] = _context_usage(args, body)
     try:
         assistant_store.save_turn({
             "turn_id": assistant_store.new_turn_id(), "user_id": uid, "surface": "mcp", "channel": "mcp",
@@ -151,6 +192,7 @@ def _call_forward(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
             "steps": [{"tool": name, "label": str(args.get("capability_id") or name),
                        "status": "ok" if out.ok else "error",
                        "ms": int((time.time() - started) * 1000),
+                       "context_usage": body["context_usage"],
                        "args_brief": json.dumps({k: v for k, v in args.items() if k != "params"},
                                                  ensure_ascii=False)[:180]}],
             "elapsed_ms": int((time.time() - started) * 1000),
@@ -256,12 +298,13 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
         args_brief = json.dumps(brief, ensure_ascii=False)[:180]
     else:
         args_brief = json.dumps(args, ensure_ascii=False)[:180]
+    body["context_usage"] = _context_usage(args, body)
     try:
         assistant_store.save_turn({
             "turn_id": assistant_store.new_turn_id(), "user_id": uid, "surface": "mcp", "channel": "mcp",
             "status": "ok" if out.ok else "error", "intent": spec.get("title") or spec["id"],
             "steps": [{"tool": spec["id"], "label": spec.get("title") or spec["id"], "status": "ok" if out.ok else "error",
-                       "ms": out.elapsed_ms, "args_brief": args_brief}],
+                       "ms": out.elapsed_ms, "args_brief": args_brief, "context_usage": body["context_usage"]}],
             "elapsed_ms": int((time.time() - started) * 1000),
         })
     except Exception:
@@ -310,7 +353,7 @@ def _handle(uid: str, msg: dict[str, Any]) -> dict[str, Any] | None:
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str) or not name.strip() or not isinstance(arguments, dict):
             return _rpc_error(rid, -32602, "工具 name 必须是非空字符串，arguments 必须是对象")
-        return {"jsonrpc": "2.0", "id": rid, "result": _call(uid, name, arguments)}
+        return {"jsonrpc": "2.0", "id": rid, "result": (_discovery_call(uid, name, arguments) if name in {"tool_search", "tool_invoke"} else _call(uid, name, arguments))}
     return _rpc_error(rid, -32601, f"不支持的方法 {method}")
 
 

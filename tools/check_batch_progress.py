@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 def main():
     with tempfile.TemporaryDirectory(prefix='mino-batch-check-') as temp:
         os.environ['MINO_NEXUS_DATA_DIR']=temp
+        os.environ['MINO_NEXUS_DEV_DATA_DIR']=temp
+        os.environ['MINO_NEXUS_MODE'] = 'development'
         from sqlalchemy import create_engine
         from sqlalchemy.orm import Session
         from mino_nexus.core.database import Base

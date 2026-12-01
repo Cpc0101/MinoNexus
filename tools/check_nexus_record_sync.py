@@ -200,7 +200,7 @@ def check_callback_and_contract():
     from mino_nexus.assistant.agent_contract import AGENT_INSTRUCTIONS, agent_contract
     from mino_nexus.assistant.agent_guide import agent_guide
     from mino_nexus.assistant.agent_task_runtime import tracked_mcp
-    from mino_nexus.api.rMcp import _task_schema, _handle, _tools_payload
+    from mino_nexus.api.rMcp import _task_schema, _handle, _tools_payload, _catalog_payload
     req = P.Execute(run_id="fixture-run", step_idx=-1, sn="fixture-web", capability_id="case.account",
                     params={"session_id": "fixture-session", "password": "DO-NOT-LOG", "otp": "DO-NOT-LOG"})
     with patch.object(callback, "_require", side_effect=ValueError("account_slot_scope_mismatch")), patch.object(callback.SLog, "w") as log:
@@ -237,7 +237,8 @@ def check_callback_and_contract():
     assert "agent_task_id" in _task_schema({"id": "case.run"})["required"]
     initialized = _handle("fixture-owner", {"jsonrpc": "2.0", "id": 1, "method": "initialize"})
     assert initialized["result"]["instructions"] == AGENT_INSTRUCTIONS
-    tools = {tool["name"]: tool for tool in _tools_payload()}
+    tools = {tool["name"]: tool for tool in _catalog_payload()}
+    assert {tool["name"] for tool in _tools_payload()} <= {"tool_search", "tool_invoke", "agent_guide", "agent_workflow_get", "task_snapshot", "task_wait"}
     assert "不触发测试工作流" in tools["agent_guide"]["description"]
     assert "agent_task_id" not in tools["task_get"]["inputSchema"].get("required", [])
     assert "agent_task_id" in tools["case_run"]["inputSchema"]["required"]

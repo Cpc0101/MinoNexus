@@ -37,6 +37,17 @@ class DocumentBody(StrictBody):
     provenance: dict[str, Any] = Field(default_factory=dict)
 
 
+class FigmaDocumentBody(StrictBody):
+    request_id: Short
+    title: Short
+    url: str = Field(min_length=1, max_length=2000)
+    version: str = Field(min_length=1, max_length=128)
+    node_ids: list[Short] = Field(default_factory=list, max_length=20)
+    node_id: str = Field(default='', max_length=128)
+    document_id: str = Field(default='', max_length=128)
+    expected_revision: int = Field(default=0, ge=0)
+
+
 class DocumentLinkBody(StrictBody):
     revision_id: Short
     expected_revision_id: str = Field(default='', max_length=200)
@@ -255,6 +266,51 @@ def documents(project_id: str, document_id: str = '', requirement_id: str = '',
 @router.post('/documents', dependencies=[Depends(project_maintainer)])
 def create_document(project_id: str, body: DocumentBody):
     return call(document_versions.register, project_id, body)
+
+
+@router.post('/documents/figma', dependencies=[Depends(project_maintainer)])
+def import_figma(project_id: str, body: FigmaDocumentBody, sess: dict = Depends(current_session)):
+    import json
+    import re
+    from mino_nexus.api.rRuntime import _read_plugin
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.platform.quality_access import project_actor
+    from mino_nexus.models.document_revision import DocumentRevision
+    from mino_nexus.knowledge.product_context import validate_snapshot, requested_scope
+    from mino_nexus.contract.quality import digest
+    request_hash = digest(body.model_dump())
+    with session_scope() as db:
+        project_actor(db, project_id)
+        previous = db.query(DocumentRevision).filter_by(project_id=project_id, request_id=body.request_id).first()
+        if previous:
+            if (previous.provenance or {}).get('import_request_hash') != request_hash:
+                raise HTTPException(409, detail={'reason_code': 'document_request_conflict'})
+            return ok(document_versions.public(previous))
+    try:
+        file_key, roots = requested_scope(body.url, body.node_ids)
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', body.version):
+            raise ValueError('figma_version_invalid')
+    except ValueError as exc:
+        raise HTTPException(422, detail={'reason_code': str(exc)}) from exc
+    data = _read_plugin('mcp', 'figma', 'plugin.mcp.figma',
+        {'action': 'document_snapshot', 'operation': 'snapshot', 'url': body.url,
+         'version': body.version, 'node_ids': body.node_ids}, body.node_id, sess)
+    try:
+        snapshot = validate_snapshot(data.get('snapshot'))
+        if snapshot['file_key'] != file_key or set(snapshot['scope']['root_ids']) != set(roots):
+            raise ValueError('figma_snapshot_source_mismatch')
+        if snapshot['version'] != body.version:
+            raise ValueError('figma_version_mismatch')
+        value = DocumentBody(request_id=body.request_id, title=body.title, source_url=body.url,
+            document_id=body.document_id, expected_revision=body.expected_revision,
+            content=json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(',', ':')),
+            completeness='complete', provenance={'kind': 'figma', 'version': snapshot['version'],
+                'file_key': snapshot['file_key'], 'scope': snapshot['scope'],
+                'snapshot_hash': snapshot['content_hash'], 'import_request_hash': request_hash,
+                'test_result': 'not_executed'})
+    except ValueError as exc:
+        raise HTTPException(422, detail={'reason_code': str(exc)}) from exc
+    return call(document_versions.register, project_id, value)
 
 
 @router.post('/documents/import', dependencies=[Depends(project_maintainer)])

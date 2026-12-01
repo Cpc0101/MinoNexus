@@ -497,4 +497,6 @@ def check_lease_scope_validation():
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="nexus-contract-") as directory:
         os.environ["MINO_NEXUS_DATA_DIR"] = directory
+        os.environ["MINO_NEXUS_DEV_DATA_DIR"] = directory
+        os.environ['MINO_NEXUS_MODE'] = 'development'
         check()

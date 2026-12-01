@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-AGENT_INSTRUCTIONS = """You are working with Mino.
+FULL_AGENT_INSTRUCTIONS = """You are working with Mino.
 
 TRIGGER AND SCOPE
 - The Agent decides from the user's explicit testing/QA intent whether to start a testing workflow.
@@ -20,7 +20,7 @@ MANDATORY ROUTING (within explicitly requested testing/QA)
 
 STARTUP (only for explicitly requested testing/QA)
 1. On the first explicitly requested testing/QA task in each new session, run the installed Mino skill's read-only update preflight before business work.
-2. If the skill is outdated, update it before business work and request a new session when required. If Scout is outdated, use the fixed build_id/release_tag and confirm the service impact with the user before updating.
+2. Ask before installing or updating the skill; explain that a new session may be required. If Scout is outdated, use the fixed build_id/release_tag and confirm the service impact with the user before updating.
 3. For Codex, verify the installed Mino routing block in AGENTS.md. If it is missing or outdated, explain why persistent routing matters and ask before writing it; tell the user that a new session may be required.
 4. After the update and routing checks, call agent_guide and follow its current tool list and routing contract.
 5. For multi-step testing/QA work, start an Agent task using agent_task_start, immediately display its startup_message and board_url in the visible conversation before business actions (if empty, report unconfigured entry; never invent a URL); pass its task_id as agent_task_id on subsequent Mino tools. After visibly sending the startup message, declare startup_delivered=true with the exact board_url in agent_task_event.summary. Guarded testing/workflow calls reject missing bindings or announcements; the declaration is not proof of user reading. Report phase, business summary, next_action, scope and environment for local writing/analysis, plus real heartbeats. Read and acknowledge user answers. Nexus cannot observe or wake an external client that has not reported activity.
@@ -64,6 +64,9 @@ DATA AND ACCOUNTS
 - If MCP or Feishu CLI cannot return a value, record the exact failure, read the requirement/technical design, then ask the user. Do not fill gaps with plausible values.
 - Feishu alerts are observations, not test evidence. Never attribute an alert to your run or dismiss it without source-backed evidence.
 """
+
+
+AGENT_INSTRUCTIONS = """Mino: discover tools progressively with tool_search, fetch one name's schema, then tool_invoke. Cache schemas; do not expand the full catalog. For explicit QA, read agent_guide once after the installed skill's preflight; use MCP for control-plane and Scout evidence, mino-scout CLI locally. Ordinary product development, code review, deployment, domain/TLS operations, and merely mentioning Mino are not QA. Reuse locked workflow/revision for execute-only. Bind testing actions to the announced agent_task_id. No invented data, evidence, or PASS; no replay of unknown writes. Read task summaries first, wait by version, fetch filtered pages and evidence only as needed. Nexus is cloud-only: no local state/token discovery; repair OAuth on auth failure. Guide sections contain the complete rules. Never bypass Scout with another UI tool unless explicitly requested or unavailability was checked and explained."""
 
 
 def agent_contract() -> dict[str, Any]:

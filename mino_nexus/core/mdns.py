@@ -1,11 +1,4 @@
-"""内网域名：Nexus 启动后用 mDNS 注册 `mino.local`。
-
-没有公网域名时，Workbench / Scout 都连 `http://mino.local:50104`
-（Scout 的 WS 是 `ws://mino.local:50104/node`）。客户端不填、不发现 IP。
-
-A 记录仍要带本机地址（mDNS 协议如此），但 HTTP / WS 对外只报主机名。
-测试里设 `MINO_NEXUS_MDNS=0` 跳过广播。
-"""
+"""Internal development beacon; production discovery uses configured public endpoints."""
 from __future__ import annotations
 
 import os
@@ -59,21 +52,29 @@ def node_ws_url(port: int | None = None) -> str:
 
 
 def public_urls(port: int | None = None) -> dict[str, str]:
-    p = bind_port() if port is None else int(port)
-    return {
-        "lan_host": LAN_HOST,
-        "http_url": http_origin(p),
-        "node_ws_url": node_ws_url(p),
-        "ui_ws_url": http_origin(p).replace("http://", "ws://") + "/ws",
-    }
+    from mino_nexus.core.public_endpoints import nexus_base
+    from mino_nexus.core.runtime_mode import is_development
+    origin = nexus_base()
+    if not origin and is_development():
+        origin = http_origin(bind_port() if port is None else int(port))
+    ws = origin.replace("https://", "wss://").replace("http://", "ws://")
+    return {"lan_host": LAN_HOST if is_development() else "",
+            "http_url": origin, "node_ws_url": ws + "/node" if ws else "",
+            "ui_ws_url": ws + "/ws" if ws else ""}
 
 
 def mdns_enabled() -> bool:
+    from mino_nexus.core.runtime_mode import is_development
+    if not is_development():
+        return False
     raw = str(os.environ.get("MINO_NEXUS_MDNS") or "1").strip().lower()
     return raw not in ("0", "false", "no", "off")
 
 
 def mdns_status() -> dict[str, Any]:
+    from mino_nexus.core.runtime_mode import is_development
+    if not is_development():
+        return {"registered": False, "hostname": "", "service": ""}
     return {
         "registered": bool(_handle and _handle.services),
         "hostname": LAN_HOST,

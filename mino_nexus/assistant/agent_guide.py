@@ -30,7 +30,8 @@ def _full_guide() -> dict[str, Any]:
     from mino_nexus.contract.quality import digest
     catalog = {t['id'].replace('.', '_'): t for t in all_tools() if 'mcp' in (t.get('surfaces') or ['mcp'])}
     knowledge_tools = ('quality_memory_list', 'quality_memory_propose', 'quality_memory_revise',
-                       'quality_memory_decide', 'quality_memory_history', 'quality_context_build', 'quality_context_get')
+                       'quality_memory_decide', 'quality_memory_history', 'quality_context_build', 'quality_context_get',
+                       'cli_capabilities', 'figma_read', 'quality_document_figma')
     guide = {
         "knowledge_capabilities": {
             "scope": "server_mcp_catalog_not_client_installation",
@@ -228,77 +229,53 @@ BRIEF_BOUNDARIES = [
 ]
 
 
-def agent_guide(detail: str = "brief") -> dict[str, Any]:
-    """外部 agent 入口。默认 brief 只给路由与硬约束，细节用 detail='full' 读取。"""
+GUIDE_SECTIONS = {
+    "routing": ("workflow_trigger", "routing_decision", "routing_precedence", "forbidden_fallbacks"),
+    "startup": ("agent_execution", "startup_preflight"),
+    "execution": ("execution_reuse", "agent_execution", "agent_workflow", "testing_plan"),
+    "boundaries": ("environment_boundary", "boundaries", "usage_contract", "enforcement"),
+    "reporting": ("visible_receipts", "quality_contract", "workbench"),
+    "workflow": ("agent_workflow", "testing_plan"),
+    "knowledge": ("knowledge_capabilities",),
+    "extensions": ("testing_extensions",),
+}
+
+
+def agent_guide(detail: str = "brief", section: str = "", topic: str = "") -> dict[str, Any]:
     detail = str(detail or "brief").strip().lower()
     if detail not in {"brief", "full"}:
         raise ValueError("invalid_agent_guide_detail")
+    if section not in {"", "rules", *GUIDE_SECTIONS} or (topic and section != "extensions"):
+        raise ValueError("invalid_agent_guide_section")
+    if section == "rules":
+        from mino_nexus.assistant.agent_contract import FULL_AGENT_INSTRUCTIONS
+        return {"section": section, "rules": FULL_AGENT_INSTRUCTIONS}
     guide = _full_guide()
-    if detail == "full":
-        return guide
-    return _brief(guide)
+    if section:
+        if section == "extensions" and topic:
+            if topic not in guide.get("testing_extensions", {}):
+                raise ValueError("invalid_agent_guide_topic")
+            return {"section": section, "topic": topic, "rules": guide["testing_extensions"][topic]}
+        return {"section": section, **{key: guide.get(key) for key in GUIDE_SECTIONS[section]}}
+    return guide if detail == "full" else _brief(guide)
 
 
 def _brief(full: dict[str, Any]) -> dict[str, Any]:
-    plan = full.get("testing_plan") or {}
-    execution = full.get("agent_execution") or {}
-    workflow = full.get("agent_workflow") or {}
-    receipts = full.get("visible_receipts") or {}
-    usage = full.get("usage_contract") or {}
-    enforcement = full.get("enforcement") or {}
+    contract = full.get("usage_contract") or {}
     knowledge = full.get("knowledge_capabilities") or {}
     return {
-        "detail": "brief",
-        "detail_hint": BRIEF_HINT,
-        "channel": full.get("channel"),
-        "first_call": full.get("first_call"),
-        "trigger": full.get("trigger"),
+        "detail": "brief", "sections": list(GUIDE_SECTIONS) + ["rules"],
+        "detail_hint": "按section读当前阶段；extensions再指定topic。tool_search先查名称，再按name取一个schema，用tool_invoke调用。缓存schema_hash；不展开全集。",
+        "trigger": full.get("trigger"), "workflow_trigger": full.get("workflow_trigger"),
         "execution_reuse": full.get("execution_reuse"),
-        "context_budget": full.get("context_budget"),
-        "environment_boundary": full.get("environment_boundary"),
-        "usage_contract": {
-            "authoritative_channel": usage.get("authoritative_channel"),
-            "local_executor": usage.get("local_executor"),
-            "target_ui_route": usage.get("target_ui_route"),
-            "scope": usage.get("scope"),
-        },
-        "routing_precedence": full.get("routing_precedence"),
-        "forbidden_fallbacks": full.get("forbidden_fallbacks"),
-        "startup_preflight": {
-            "required": "本轮首个明确测试/QA任务先跑 mino skill 的 check_updates.py，核对 AGENTS.md 路由块，再调 agent_guide；更新与安装都需要用户确认。",
-        },
-        "routing_decision": full.get("routing_decision"),
-        "workflow_trigger": full.get("workflow_trigger"),
-        "agent_execution": {
-            "tools": execution.get("tools"),
-            "contract": BRIEF_EXECUTION_CONTRACT,
-            "help": execution.get("help"),
-            "liveness": "心跳只证明 Agent 还活着，不证明设备动作或测试通过。running 宽限 600 秒、waiting_tool 宽限 90 秒，超过才记 stale/unknown。",
-        },
-        "testing_plan": {key: plan.get(key) for key in (
-            "available", "init_field", "contract", "completion", "pass", "requirement_pass",
-            "cumulative_pass", "resume", "run_binding", "continuation", "source_units_immutable")},
-        "agent_workflow": {
-            "owner": workflow.get("owner"),
-            "applies_when": workflow.get("applies_when"),
-            "stages": workflow.get("stages"),
-            "tools": "见 tools/list 的 agent_workflow_* 与 case_source_*；detail='full' 给完整清单。",
-            "contract": BRIEF_WORKFLOW_CONTRACT,
-        },
-        "boundaries": BRIEF_BOUNDARIES,
-        "visible_receipts": {
-            "per_case": receipts.get("per_case"),
-            "help": receipts.get("help"),
-            "accounts": receipts.get("accounts"),
-            "alerts": receipts.get("alerts"),
-        },
-        "quality_contract": full.get("quality_contract"),
+        "context_budget": "每会话一次brief；按需section。task_snapshot(view=summary) → task_wait(version) → 变化后筛选分页 → 异常时证据。无变化不读workflow/原文/日志，不重放写。",
+        "environment_boundary": {
+            "canonical_endpoint": "https://nexus.minocc.top/mcp",
+            "scope": "Nexus是云端；不读本地Nexus、Codex鉴权/历史、密钥或浏览器状态，不探测私网/开发端口。401走onboarding修OAuth，不替换数据源。"},
+        "usage_contract": contract,
+        "startup_preflight": "首个明确QA任务先check_updates.py和路由检查，安装/更新要确认；然后本guide。多步任务agent_task_start → 可见startup_message/board_url → event(startup_delivered=true)，后续调用带原agent_task_id。",
+        "agent_workflow": {"contract": BRIEF_WORKFLOW_CONTRACT},
+        "visible_receipts": {"per_case": "testing_plan逐条证据留Workbench，对话发批次摘要、异常和报告链接；legacy按receipt_id去重发完整回执。接单/动作/静态检查不是PASS。未知证据保留未知。"},
         "knowledge_capabilities": {key: knowledge.get(key) for key in ("available", "missing")},
-        "flows": [flow.get("name") for flow in full.get("flows") or []],
-        "flows_hint": "以上是 Mino 支持的流程名；每一步用哪些工具看 tools/list，逐步说明在 agent_guide(detail='full').flows[].then。",
-        "testing_extensions": {
-            "detail": "mobile_network / network_conditions / api / matrix / pages / allure / defects / long_running_matrix 的编写规则在 agent_guide(detail='full').testing_extensions；写脚本前读对应条目。",
-        },
-        "enforcement": {"verdict_boundary": enforcement.get("verdict_boundary")},
         "workbench": full.get("workbench"),
     }
