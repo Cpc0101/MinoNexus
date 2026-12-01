@@ -126,6 +126,17 @@ def main():
         mutated=deepcopy(full); mutated['cases'][0]['execution_contract']['inputs_hash']=digest({'wrong':True})
         reject('unexpected inputs rejected',lambda:admission(state,mutated),'manifest_mismatch')
         check('full admission recognized',admission(state,full)['full_manifest'])
+        bound_raw = deepcopy(raw)
+        bound_raw['parts'][0].update(quality_baseline_id='baseline', quality_context_id='context')
+        bound_state = {**state, 'testing_plan': normalize(bound_raw, state)}
+        check('quality identity changes plan hash', bound_state['testing_plan']['plan_hash'] != state['testing_plan']['plan_hash'])
+        recipe = progress(bound_state)['next_actions'][0]['run']
+        check('recipe retains quality identities', (recipe['quality_baseline_id'], recipe['quality_context_id']) == ('baseline', 'context'))
+        reject('bound part rejects missing quality binding', lambda: admission(bound_state, full), 'quality_binding_mismatch')
+        bound_run = {**full, 'quality_binding': {'baseline_id':'baseline','context_id':'context',
+                                                'baseline_hash':'fixture','context_hash':'fixture'}}
+        check('matching quality binding admits', admission(bound_state, bound_run)['full_manifest'])
+
         check('partial diagnostic admission recognized',not admission(state,make_run('partial',['A']))['full_manifest'])
         # Persist real production admissions and reduce explicitly synthetic sealed evidence.
         with session_scope() as db:

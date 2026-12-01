@@ -5,7 +5,7 @@ route: POST /assistant/agent-tasks/{task_id}/start
 risk: write
 async: false
 version: 1
-params_schema: {"type": "object", "additionalProperties": false, "properties": {"task_id": {"type": "string", "minLength": 1, "maxLength": 128}, "title": {"type": "string", "minLength": 1, "maxLength": 500}, "project_id": {"type": "string", "minLength": 1, "maxLength": 128}, "scope": {"type": "string", "minLength": 1, "maxLength": 2000}, "environment": {"type": "string", "minLength": 1, "maxLength": 2000}}, "required": ["task_id", "title"]}
+params_schema: {"type": "object", "additionalProperties": false, "properties": {"task_id": {"type": "string", "minLength": 1, "maxLength": 128}, "title": {"type": "string", "minLength": 1, "maxLength": 500}, "project_id": {"type": "string", "minLength": 1, "maxLength": 128}, "scope": {"type": "string", "minLength": 1, "maxLength": 2000}, "environment": {"type": "string", "minLength": 1, "maxLength": 2000}, "activity_plan": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": {"type": "string", "enum": ["analysis", "case_design", "authoring", "preparation", "verification", "report", "exploration", "impact_analysis"]}, "description": "按实际执行顺序登记本次活动，只列本次范围；复用而不执行的阶段不列入。登记后不可改。"}, "activity_dependencies": {"type": "object", "maxProperties": 8, "additionalProperties": {"type": "array", "maxItems": 7, "uniqueItems": true, "items": {"type": "string", "enum": ["analysis", "case_design", "authoring", "preparation", "verification", "report", "exploration", "impact_analysis"]}}, "description": "阶段到前置阶段的映射；无前置的阶段可并行。"}}, "required": ["task_id", "title"]}
 result_pick: [data]
 card: answer
 surfaces: [mcp]

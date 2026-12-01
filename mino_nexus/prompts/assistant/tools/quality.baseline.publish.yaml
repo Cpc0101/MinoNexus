@@ -1,6 +1,6 @@
 id: quality.baseline.publish
 title: 固定业务测试基线
-description: 固定本期完整资料、适用规则、用例修订、各端构建和脚本 commit；parent_id 可继承同功能前期基线。case_ids 省略选当前需求加继承用例，显式空数组表示无用例。基线不代表已测试。
+description: 发布提测前设计基线时传 kind=design、analysis_summary 及应用/平台/可选渠道，不传脚本 SHA、环境或构建。省略 kind 沿用执行基线原有参数。两者固定资料、规则和用例修订，不代表已执行。
 route: POST /project/{project_id}/quality/requirements/{requirement_id}/baselines
 risk: write
 async: false
@@ -43,6 +43,7 @@ params_schema:
           - mac
           - win
           - pc
+          - api
           title: Platform
           type: string
         environment:
@@ -74,12 +75,17 @@ params_schema:
       required:
       - app_id
       - platform
-      - environment
-      - build
       title: Target
       type: object
   additionalProperties: false
   properties:
+    kind:
+      type: string
+      enum: [design]
+    analysis_summary:
+      type: string
+      minLength: 1
+      maxLength: 8000
     request_id:
       maxLength: 200
       minLength: 1
@@ -121,6 +127,17 @@ params_schema:
       - type: 'null'
       default: null
       title: Case Ids
+    expected_design_baseline_id:
+      type: string
+      maxLength: 200
+      description: 当前需求最新设计基线 ID；空字符串要求尚无设计基线。
+    case_revision_ids:
+      type: object
+      maxProperties: 10000
+      additionalProperties:
+        type: string
+        minLength: 1
+        maxLength: 200
     excluded_case_ids:
       items:
         maxLength: 200
@@ -157,7 +174,6 @@ params_schema:
   - request_id
   - name
   - expected_requirement_revision
-  - script_commit
   - targets
   - project_id
   - requirement_id

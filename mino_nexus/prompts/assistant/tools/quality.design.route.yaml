@@ -1,0 +1,80 @@
+id: quality.design.route
+title: 按需求版本路由设计任务
+description: 对比已发布设计基线与本轮冻结的需求输入。未变则复用；变化或影响未明确则登记差异设计任务，重复调用沿用同一 task_id。
+route: POST /project/{project_id}/quality/design-route
+risk: write
+async: false
+version: 1
+params_schema:
+  $defs:
+    CodeChange:
+      additionalProperties: false
+      properties:
+        repository:
+          maxLength: 200
+          minLength: 1
+          title: Repository
+          type: string
+        base_commit:
+          pattern: ^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$
+          title: Base Commit
+          type: string
+        head_commit:
+          pattern: ^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$
+          title: Head Commit
+          type: string
+        paths:
+          items:
+            maxLength: 200
+            minLength: 1
+            type: string
+          maxItems: 1000
+          minItems: 1
+          title: Paths
+          type: array
+      required:
+      - repository
+      - base_commit
+      - head_commit
+      - paths
+      title: CodeChange
+      type: object
+  additionalProperties: false
+  properties:
+    before_id:
+      maxLength: 200
+      minLength: 1
+      title: Before Id
+      type: string
+    task_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    after_context_id:
+      maxLength: 200
+      minLength: 1
+      type: string
+    code_changes:
+      items:
+        $ref: '#/$defs/CodeChange'
+      maxItems: 100
+      title: Code Changes
+      type: array
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - task_id
+  - after_context_id
+  - before_id
+  - project_id
+  type: object
+param_resolvers:
+  project_id: project.by_name
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

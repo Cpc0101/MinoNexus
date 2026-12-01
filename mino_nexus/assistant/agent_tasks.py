@@ -66,7 +66,7 @@ def _append(db, row, event_id, payload, timestamp):
     return True
 
 
-def create(owner, task_id, title, project_id="", source="external_agent", scope="", environment=""):
+def create(owner, task_id, title, project_id="", source="external_agent", scope="", environment="", activity_plan=None, activity_dependencies=None):
     owner, task_id, title = text(owner, "owner", 128), text(task_id, "task_id", 128), text(title, "title", 500)
     if "/" in task_id or "\\" in task_id:
         raise ValueError("Agent task ID cannot contain path separators")
@@ -79,6 +79,9 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
         with execution_user(owner):
             require_project(project_id)
     scope, environment = text(scope, "scope", required=False), text(environment, "environment", required=False)
+    from mino_nexus.contract.agent_task_policy import normalize_activity_plan, normalize_activity_dependencies
+    plan = normalize_activity_plan(activity_plan) if activity_plan is not None else None
+    graph = normalize_activity_dependencies(activity_dependencies, plan) if activity_dependencies is not None else None
     timestamp = now()
     with session_scope() as db:
         db.execute(sql("BEGIN IMMEDIATE"))
@@ -86,9 +89,13 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
         if row:
             if row.state["title"] != title or row.project_id != project_id or row.state["source"] != source:
                 raise ValueError("Agent task identity differs")
+            if plan is not None and row.state.get("activity_plan") != plan:
+                raise ValueError("Agent task activity plan differs")
+            if graph is not None and row.state.get("activity_dependencies") != graph:
+                raise ValueError("Agent task activity dependencies differ")
         else:
             row = AgentTask(owner_user_id=owner, task_id=task_id, project_id=project_id,
-                            state={"title": title, "scope": scope, "environment": environment, "phase": "analysis" if source == "external_agent" else "", "next_action": "", "startup_delivered": False, "source": source, "status": "running", "current_action": "",
+                            state={"title": title, "scope": scope, "environment": environment, "phase": "", "activity_plan": plan, "activity_dependencies": graph, "next_action": "", "startup_delivered": False, "source": source, "status": "running", "current_action": "",
                                    "started_at": timestamp, "finished_at": "", "last_heartbeat_at": timestamp,
                                    "active_calls": {}, "questions": [], "links": [], "request_id": ""},
                             updated_at=timestamp, revision=0, next_seq=1)
@@ -156,12 +163,24 @@ def mutate(owner, task_id, operation, args):
                 raise ValueError("Invalid agent task status")
             if state["active_calls"] and status in TERMINAL:
                 raise ValueError("Reconcile active tool calls before ending agent task")
-            from mino_nexus.contract.agent_task_policy import PHASES
+            from mino_nexus.contract.agent_task_policy import PHASES, normalize_activity_plan, activity_event
             extra = {}
+            plan = state.get("activity_plan")
+            if "activity_plan" in args:
+                proposed = normalize_activity_plan(args["activity_plan"])
+                if plan is not None and proposed != plan:
+                    raise ValueError("Agent task activity plan is immutable")
+                plan = extra["activity_plan"] = proposed
             if "phase" in args:
-                if args["phase"] not in PHASES:
+                if args["phase"] not in PHASES or (plan and args["phase"] not in plan):
                     raise ValueError("Invalid task phase")
                 extra["phase"] = args["phase"]
+            graph = state.get("activity_dependencies")
+            if "activity_status" in args:
+                if graph is None:
+                    raise ValueError("Task has no activity dependency graph")
+                extra["activity_status"] = args["activity_status"]
+            event_progress = state.get("activity_progress", {})
             for field in ("next_action", "scope", "environment"):
                 if field in args:
                     extra[field] = text(args[field], field)
@@ -179,6 +198,17 @@ def mutate(owner, task_id, operation, args):
                 if previous and previous.payload == payload:
                     return view(row, db)
                 raise ValueError("Ended agent task is immutable; start a new task")
+            previous = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=event_id).first()
+            if previous and previous.payload == payload:
+                return view(row, db)
+            if "activity_status" in extra:
+                event_progress = activity_event(graph, event_progress, extra.get("phase"), extra["activity_status"])
+            if status == "completed" and graph is not None and any(event_progress.get(p) != "completed" for p in graph):
+                raise ValueError("Activity plan is not completed")
+            if status == "completed" and state["source"] == "external_agent" and plan:
+                if set(plan) & {"analysis", "case_design"} and not set(plan) & {"verification", "exploration"}:
+                    if not any(link["kind"] == "design_baseline" for link in state["links"]):
+                        raise ValueError("Published design baseline required before completing design task")
             if status in TERMINAL and state["source"] == "external_agent":
                 for reference in state["links"]:
                     if reference["kind"] != "workflow":
@@ -194,6 +224,8 @@ def mutate(owner, task_id, operation, args):
                             raise ValueError("Unfinished workflow cannot complete Agent task: " + reference["id"])
             if _append(db, row, event_id, payload, timestamp):
                 state.update(extra)
+                if graph is not None:
+                    state["activity_progress"] = event_progress
                 state["status"], state["current_action"] = status, payload["summary"]
                 if status in {"paused", "running"}:
                     for call in state["active_calls"].values():
@@ -256,6 +288,16 @@ def link(owner, task_id, kind, reference):
         if kind == "workflow":
             from mino_nexus.assistant.agent_workflow import operate
             obj = operate(owner, reference, "get", {})
+        elif kind == "design_baseline":
+            from mino_nexus.casework.quality_baselines import detail
+            with session_scope() as db:
+                project_id = _row(db, owner, task_id).project_id
+            if not project_id:
+                raise ValueError("Assign a project before linking a design baseline")
+            obj = detail(project_id, reference, limit=1)
+            obj["project_id"] = project_id
+            if obj.get("kind") != "design":
+                raise ValueError("Linked baseline is not a design baseline")
         elif kind == "execution":
             from mino_nexus.casework import run_store
             obj = run_store.get(reference)
@@ -276,6 +318,16 @@ def link(owner, task_id, kind, reference):
             raise ValueError("Agent link project mismatch")
         state = deepcopy(row.state)
         item = {"kind": kind, "id": reference, "project_id": project, "app_id": str(obj.get("app_id") or "")}
+        if kind == "design_baseline":
+            target = state.get("target") or {}
+            manifest = obj["manifest"]
+            if target.get("requirement_id") and target["requirement_id"] != manifest["requirement_id"]:
+                raise ValueError("Agent link requirement mismatch")
+            if target.get("app_id") and not any(t["app_id"] == target["app_id"] and t["platform"] == target["platform"]
+                                               for t in manifest["targets"]):
+                raise ValueError("Agent link design target mismatch")
+            item.update(content_hash=obj["content_hash"], test_conclusion="not_requested")
+
         if kind == "debug":
             item["task_id"] = str(obj.get("task_id") or "")
         if item not in state["links"] and len(state["links"]) >= 1000:

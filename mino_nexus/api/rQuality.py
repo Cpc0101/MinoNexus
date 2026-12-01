@@ -2,7 +2,7 @@
 from typing import Any, Annotated, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from mino_nexus.api.deps import current_session, project_maintainer
 from mino_nexus.core.http_util import ok
 from mino_nexus.resources import requirement_store
@@ -103,11 +103,14 @@ class MemoryDecision(StrictBody):
     reason: str = Field(min_length=1, max_length=4000)
 
 
-class Target(StrictBody):
+class DesignTarget(StrictBody):
     app_id: Short
-    platform: Literal['web', 'android', 'ios', 'mac', 'win', 'pc']
-    environment: Short
+    platform: Literal['web', 'android', 'ios', 'mac', 'win', 'pc', 'api']
     surface: str = Field(default='', max_length=200)
+
+
+class Target(DesignTarget):
+    environment: Short
     build: Short
     product_commit: str = Field(default='', max_length=64, pattern=r'^(?:|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$')
     configuration_revision: str = Field(default='', max_length=200)
@@ -118,18 +121,29 @@ class CaseRuleLink(StrictBody):
     rule_ids: list[Short] = Field(default_factory=list, max_length=1000)
 
 
-class BaselineBody(StrictBody):
+class BaselineFields(StrictBody):
     request_id: Short
     name: Short
     expected_requirement_revision: int = Field(ge=1)
     parent_id: str = Field(default='', max_length=200)
-    script_commit: Commit
-    targets: list[Target] = Field(min_length=1, max_length=100)
     case_ids: list[Short] | None = Field(default=None, max_length=10000)
+    expected_design_baseline_id: str | None = Field(default=None, max_length=200)
+    case_revision_ids: dict[Short, Short] = Field(default_factory=dict, max_length=10000)
     excluded_case_ids: list[Short] = Field(default_factory=list, max_length=10000)
     case_rule_links: list[CaseRuleLink] = Field(default_factory=list, max_length=10000)
     sheet: dict[str, str] = Field(default_factory=dict)
     notes: str = Field(default='', max_length=8000)
+
+
+class BaselineBody(BaselineFields):
+    script_commit: Commit
+    targets: list[Target] = Field(min_length=1, max_length=100)
+
+
+class DesignBaselineBody(BaselineFields):
+    kind: Literal['design']
+    targets: list[DesignTarget] = Field(min_length=1, max_length=100)
+    analysis_summary: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 
 
 class ContextBody(StrictBody):
@@ -154,8 +168,25 @@ class CodeChange(StrictBody):
 
 class ImpactBody(StrictBody):
     before_id: Short
-    after_id: Short
+    after_id: Short | None = None
+    after_context_id: Short | None = None
     code_changes: list[CodeChange] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode='after')
+    def destination(self):
+        if bool(self.after_id) == bool(self.after_context_id):
+            raise ValueError('provide exactly one of after_id and after_context_id')
+        return self
+
+
+class DesignRouteBody(ImpactBody):
+    task_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+
+    @model_validator(mode='after')
+    def context_only(self):
+        if not self.after_context_id:
+            raise ValueError('provide a frozen current design context')
+        return self
 
 
 class WorkbookBody(StrictBody):
@@ -335,7 +366,7 @@ def memory_history(project_id: str, memory_id: str):
 
 
 @router.post('/requirements/{requirement_id}/baselines', dependencies=[Depends(project_maintainer)])
-def publish_baseline(project_id: str, requirement_id: str, body: BaselineBody):
+def publish_baseline(project_id: str, requirement_id: str, body: BaselineBody | DesignBaselineBody):
     return call(quality_baselines.publish, project_id, requirement_id, body)
 
 
@@ -403,6 +434,31 @@ def context(project_id: str, context_id: str, section: str = '', offset: int = Q
 @router.post('/impact')
 def impact(project_id: str, body: ImpactBody):
     return call(quality_context.impact, project_id, body)
+
+
+@router.post('/design-route', dependencies=[Depends(project_maintainer)])
+def design_route(project_id: str, body: DesignRouteBody):
+    from mino_nexus.assistant import agent_tasks
+    from mino_nexus.contract.ownership import current_user_id
+    from mino_nexus.contract.quality import digest
+
+    def resolve():
+        result = quality_context.impact(project_id, body)
+        decision = result['design_decision']
+        if decision is None:
+            raise ValueError('design_route_requires_design_baseline')
+        if decision == 'reuse_design':
+            return {**result, 'baseline_id': result['before_id'], 'task': None}
+        scope = ' | '.join((result['requirement_id'], result['before_id'], result['after_context_id'],
+                            digest([entry.model_dump() for entry in body.code_changes])))
+        task = agent_tasks.create(current_user_id(), body.task_id, '需求变更：' + result['requirement_id'],
+                                  project_id, scope=scope,
+                                  activity_plan=['impact_analysis', 'analysis', 'case_design'])
+        if (task.get('presentation') or {}).get('scope') != scope:
+            raise ValueError('design_route_task_scope_conflict')
+        return {**result, 'task': task}
+
+    return call(resolve)
 
 
 @router.post('/evaluations', dependencies=[Depends(project_maintainer)])

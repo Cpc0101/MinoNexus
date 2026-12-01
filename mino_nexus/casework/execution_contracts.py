@@ -97,6 +97,12 @@ def freeze_contracts(doc, *, case_sources=None):
                 'source_text': deepcopy(source['text']), 'source_text_hash': source['text_hash'],
                 'script_commit': doc['revision'], 'target': identity,
                 'inputs_hash': digest(case.get('inputs') or {}), 'environment_hash': doc['environment_baseline_digest'], 'knowledge': knowledge}
+            quality = doc.get('quality_binding') or {}
+            if quality.get('baseline_id'):
+                pinned = case['quality_case_revision']
+                case['execution_contract']['quality'] = {
+                    **{key: quality.get(key) or '' for key in ('baseline_id', 'baseline_hash', 'context_id', 'context_hash')},
+                    'case_revision_id': pinned['revision_id'], 'case_content_hash': pinned['content_hash']}
             if plan:
                 case['execution_contract']['verification_plan'] = deepcopy(plan)
             if doc.get('derived_from') and doc.get('client_request_id', '').startswith('wake-'):

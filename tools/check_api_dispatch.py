@@ -117,6 +117,20 @@ def main():
                     'source_read_id': 'fixture-read', 'source': {'kind': 'file', 'reference': 'fixture', 'content_hash': source_hash},
                     'expected_units': ['C1'], 'target_matrix': [{'case_ids': ['C1'], 'app_id': 'api-app', 'platform': 'api',
                         'environment': 'test', 'surface': channel['id'], 'build': ''}], 'reuse_plan': [reuse_plan]}, now)[0]
+                state['reuse_plan']['envs']['test']['scope'] = 'environment'
+                from mino_nexus.contract.testing_plan import normalize
+                from mino_nexus.models.case import ProjectCase
+                from mino_nexus.models.case_revision import capture_case_revision
+                from mino_nexus.models.quality_baseline import QualityBaseline
+                from mino_nexus.models.baseline_case import BaselineCase
+                matrix = {'C1': [{'id': 'first', 'inputs': {'number': 3}}, {'id': 'second', 'inputs': {'number': 9}}]}
+                target = {k: v for k, v in state['target_matrix'][0].items() if k != 'case_ids'}
+                state['testing_plan'] = normalize({'version': 1, 'review_ref': 'fixture-review', 'ordering': 'priority',
+                    'scopes': [{'target': target, 'cases': [{'case_id': 'C1', 'status': 'applicable', 'reason': '', 'reference': ''}]}],
+                    'parts': [{'part_id': 'http-suite', 'title': 'HTTP fixture', 'kind': 'case_suite', 'priority': 10,
+                        'depends_on': [], 'target': target, 'script_commit': actual['revision'], 'dataset_ref': 'fixture',
+                        'rows': [{**row, 'case_id': 'C1'} for row in matrix['C1']], 'case_wall_budget_sec': 0,
+                        'quality_baseline_id': 'fixture-quality'}]}, state)
                 state['obligation_index'] = source_index(sources)
                 state['verification_plans'] = {'C1': actual['verification_plan']}
                 with session_scope() as db:
@@ -134,16 +148,24 @@ def main():
                     db.add(CaseSourceSnapshot(read_id='fixture-read', project_id='api-project', source_id='fixture-source', generation=1,
                         content_hash=source_hash, configuration={}, created_at=now, rows=[{'number': 'C1', 'fields': {
                             'precondition': source['preconditions'], 'steps_raw': source['steps'], 'expected_raw': source['expectations']}}]))
+                    catalog_case = ProjectCase(project_id='api-project', case_id='C1', requirement_id='API', name='HTTP fixture')
+                    db.add(catalog_case)
+                    db.flush()
+                    pinned = capture_case_revision(db, catalog_case)
+                    pinned_id = pinned.id
+                    db.add(QualityBaseline(id='fixture-quality', project_id='api-project', requirement_uid='fixture-req',
+                        name='HTTP baseline', request_id='fixture-quality', request_hash='fixture', content_hash='c'*64,
+                        manifest={'targets': [target], 'script_commit': actual['revision'], 'rules': []}, created_by=owner, created_at=now))
+                    db.add(BaselineCase(baseline_id='fixture-quality', case_id='C1', revision_id=pinned.id))
                     db.add(AgentWorkflow(owner_user_id=owner, workflow_id='fixture-workflow', state=state, revision=0, updated_at=now))
                 get_registry().register(P.Register(node_id='apifixture', token='fixture', platform='', scout_version='fixture', host={'os': 'mac'},
                     platform_contract_version=1, record_api_version=1, runtime_capabilities=actual['capabilities'],
                     executors=[P.ExecutorManifest(id='api', available=True, provides=[])], devices=[P.DeviceManifest(
                         sn=row['sn'], platform=row['platform'], channels=row['channels'], model=row['model']) for row in actual['devices']]),
                     send=peer.send, owner_user_id=owner)
-                matrix = {'C1': [{'id': 'first', 'inputs': {'number': 3}}, {'id': 'second', 'inputs': {'number': 9}}]}
                 receipt = run_cases(app, sn='apiapifixture', platform='api', script_targets=[{'requirement_id': 'API', 'case_ids': ['C1']}],
                     case_matrix=matrix, revision=actual['revision'], env_profile='test', env_surface=channel['id'],
-                    workflow_id='fixture-workflow', plugin_user_id=owner, client_request_id='fixture-request', async_exec=True)
+                    workflow_id='fixture-workflow', plan_part_id='http-suite', quality_baseline_id='fixture-quality', plugin_user_id=owner, client_request_id='fixture-request', async_exec=True)
                 task_id = receipt.get('run_id') or receipt['task_id']
                 deadline = time.monotonic() + 90
                 while time.monotonic() < deadline:
@@ -152,6 +174,8 @@ def main():
                     if doc and not run_store.task_is_live(doc): break
                     time.sleep(.1)
                 else: raise AssertionError('formal API task did not complete: ' + json.dumps(doc))
+                assert doc['quality_binding']['baseline_id'] == 'fixture-quality'
+                assert all(case['quality_case_revision']['revision_id'] == pinned_id for case in doc['cases'])
                 assert [case['status'] for case in doc['cases']] == ['pass', 'pass'], doc
                 assert all(passed(case, doc) for case in doc['cases']), doc['cases']
                 assert {case['matrix_variant_id'] for case in doc['cases']} == {'first', 'second'}
@@ -162,13 +186,13 @@ def main():
                 before = len([cap for cap, _ in peer.calls if cap == 'script.submit'])
                 again = run_cases(app, sn='apiapifixture', platform='api', script_targets=[{'requirement_id': 'API', 'case_ids': ['C1']}],
                     case_matrix=matrix, revision=actual['revision'], env_profile='test', env_surface=channel['id'],
-                    workflow_id='fixture-workflow', plugin_user_id=owner, client_request_id='fixture-request', async_exec=True)
+                    workflow_id='fixture-workflow', plan_part_id='http-suite', quality_baseline_id='fixture-quality', plugin_user_id=owner, client_request_id='fixture-request', async_exec=True)
                 assert (again.get('run_id') or again['task_id']) == task_id
                 assert len([cap for cap, _ in peer.calls if cap == 'script.submit']) == before
                 assert not list(root.rglob('.git')) and not list(root.rglob('source.zip'))
                 print(json.dumps({'ok': True, 'http_submissions': 2, 'matrix_instances': 2, 'checks': ['formal_run_cases_entry',
                     'actual_api_admission_and_resource', 'frozen_source_plan_environment', 'persistent_dispatch', 'scout_submit_spawn_git_http',
-                    'production_transport_summary_sync', 'authenticated_callback_lease', 'formal_matrix_pass_projection',
+                    'production_transport_summary_sync', 'authenticated_callback_lease', 'formal_matrix_pass_projection', 'plan_bound_quality_baseline',
                     'request_id_no_reexecution', 'nexus_no_script_checkout_or_report_bytes']}))
         finally: peer.close()
 

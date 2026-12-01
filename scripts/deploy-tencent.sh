@@ -13,6 +13,10 @@ if [ "$image_tag" = latest ] || [[ "$image_tag" != "$version-"* ]] || ! [[ "$ima
   exit 1
 fi
 image="hkccr.ccs.tencentyun.com/mino/mino-nexus:$image_tag"
+min_free_kb=${MINO_DEPLOY_MIN_FREE_KB:-3145728}
+case "$min_free_kb" in
+  ''|*[!0-9]*) echo "Invalid MINO_DEPLOY_MIN_FREE_KB: $min_free_kb" >&2; exit 1 ;;
+esac
 case "$deploy_dir" in
   /|*/|*[!A-Za-z0-9._/-]*) echo "Unsafe deploy directory: $deploy_dir" >&2; exit 1 ;;
 esac
@@ -33,6 +37,35 @@ previous_image=""
 container=""
 updated=0
 trap 'test -n "${backup_file:-}" && [ -f "$backup_file" ] && echo "Data backup: $backup_file"' EXIT
+
+available_kb() {
+  df -Pk "$1" | awk 'NR == 2 { print $4 }'
+}
+
+require_free_space() {
+  path=$1
+  reason=$2
+  available=$(available_kb "$path")
+  case "$available" in
+    ''|*[!0-9]*)
+      echo "$reason: unable to read free disk space for $path" >&2
+      return 1
+      ;;
+  esac
+  if [ "$available" -lt "$min_free_kb" ]; then
+    echo "$reason: free space is ${available} KiB, below required ${min_free_kb} KiB" >&2
+    df -h "$path" >&2 || true
+    return 1
+  fi
+}
+
+require_deployment_free_space() {
+  reason=$1
+  require_free_space / "$reason"
+  require_free_space "$deploy_dir" "$reason"
+}
+
+require_deployment_free_space "Deployment blocked: insufficient disk space"
 
 if [ -f .env ]; then
   previous_env="$backup_dir/env-$stamp"
@@ -108,13 +141,18 @@ printf 'MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=%s\n' "$credential_key_file" >> .e
 
 MINO_NEXUS_IMAGE_TAG="$image_tag" docker compose --env-file .env.next -f docker-compose.yml.next.validated config > /dev/null
 if [ "${MINO_DEPLOY_SKIP_PULL:-0}" = "1" ]; then
+  require_deployment_free_space "Deployment blocked before image check: insufficient disk space"
   docker image inspect "$image" > /dev/null
 else
+  require_deployment_free_space "Deployment blocked before image pull: insufficient disk space"
   MINO_NEXUS_IMAGE_TAG="$image_tag" docker compose --env-file .env.next -f docker-compose.yml.next.validated pull nexus
 fi
 
 capture_failure_diagnostics() {
   echo "Collecting Nexus deployment diagnostics." >&2
+  df -h >&2 || true
+  df -i >&2 || true
+  docker system df >&2 || true
   docker compose ps -a >&2 || true
   docker compose logs --no-color --tail 200 nexus >&2 || true
   failed_container=$(docker compose ps -aq nexus 2>/dev/null | head -n 1 || true)
@@ -131,12 +169,21 @@ capture_failure_diagnostics() {
 wait_for_nexus() {
   timeout_seconds=${1:-180}
   deadline=$((SECONDS + timeout_seconds))
+  restarting_count=0
   while [ "$SECONDS" -lt "$deadline" ]; do
     current_container=$(docker compose ps -q nexus 2>/dev/null | head -n 1 || true)
     if [ -n "$current_container" ]; then
       state=$(docker inspect --format '{{.State.Status}}' "$current_container" 2>/dev/null || true)
       case "$state" in
         exited|dead) return 1 ;;
+        restarting)
+          restarting_count=$((restarting_count + 1))
+          if [ "$restarting_count" -ge 3 ]; then
+            echo "Nexus container is restarting repeatedly; treating deployment as failed." >&2
+            return 1
+          fi
+          ;;
+        *) restarting_count=0 ;;
       esac
       if curl --fail --silent --max-time 5 http://127.0.0.1:50104/health > /dev/null; then
         return 0
@@ -202,12 +249,22 @@ rollback() {
   if [ -n "$previous_env" ] && [ -f "$previous_env" ]; then cp "$previous_env" .env; fi
   if [ -n "$previous_image_tag" ]; then
     MINO_NEXUS_IMAGE_TAG="$previous_image_tag" docker compose up -d --no-build --pull never
-    wait_for_nexus 180
-    echo "Rollback attempted with immutable image tag $previous_image_tag." >&2
+    if wait_for_nexus 180; then
+      echo "Rollback healthy with immutable image tag $previous_image_tag." >&2
+    else
+      echo "Rollback FAILED with immutable image tag $previous_image_tag." >&2
+      capture_failure_diagnostics
+      exit 1
+    fi
   elif [ -n "$previous_version" ]; then
     MINO_NEXUS_VERSION="$previous_version" docker compose up -d --no-build --pull never
-    wait_for_nexus 180
-    echo "Rollback attempted with legacy version $previous_version." >&2
+    if wait_for_nexus 180; then
+      echo "Rollback healthy with legacy version $previous_version." >&2
+    else
+      echo "Rollback FAILED with legacy version $previous_version." >&2
+      capture_failure_diagnostics
+      exit 1
+    fi
   fi
   exit "$status"
 }
@@ -222,15 +279,36 @@ if [ -n "$container" ]; then
   test -n "$volume_name" || { echo "Named production data volume required for backup" >&2; false; }
   writers=$(docker ps --no-trunc -q --filter "volume=$volume_name")
   test "$writers" = "$container" || { echo "Production data volume has unexpected running containers; refusing upgrade" >&2; false; }
+  require_deployment_free_space "Deployment blocked before stopping Nexus: insufficient disk space"
   docker compose stop nexus
   previous_schema=$(data_schema "$container" "$previous_image")
   if docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$container" | grep -q .; then
     mkdir -p "$backup_dir"
-    docker run --rm --volumes-from "$container:ro" --entrypoint tar "$(docker inspect -f '{{.Config.Image}}' "$container")" \
-      -czf - -C /data . > "$backup_file.partial"
-    test -s "$backup_file.partial"
-    gzip -t "$backup_file.partial"
-    mv "$backup_file.partial" "$backup_file"
+    if ! require_deployment_free_space "backup failed: insufficient disk space"; then
+      rm -f -- "$backup_file.partial"
+      false
+    fi
+    if ! docker run --rm --volumes-from "$container:ro" --entrypoint tar "$(docker inspect -f '{{.Config.Image}}' "$container")" \
+      -czf - -C /data . > "$backup_file.partial"; then
+      echo "backup failed: data archive command failed" >&2
+      rm -f -- "$backup_file.partial"
+      false
+    fi
+    if [ ! -s "$backup_file.partial" ]; then
+      echo "backup failed: data archive is empty" >&2
+      rm -f -- "$backup_file.partial"
+      false
+    fi
+    if ! gzip -t "$backup_file.partial"; then
+      echo "backup failed: data archive failed gzip validation" >&2
+      rm -f -- "$backup_file.partial"
+      false
+    fi
+    if ! mv -- "$backup_file.partial" "$backup_file"; then
+      echo "backup failed: unable to finalize data archive" >&2
+      rm -f -- "$backup_file.partial"
+      false
+    fi
     printf 'previous_image=%s\nprevious_schema=%s\nnext_image=%s\n' "$previous_image" "$previous_schema" "$image" > "$backup_dir/release-$stamp.txt"
   fi
 else
@@ -254,8 +332,28 @@ test "$port_mapping" = "127.0.0.1:50104" || {
 }
 updated=0
 trap - ERR
-# Keep a failed/rolled-back image out of the disk budget: only images newer than
-# a week are kept, so a bad deploy can still be rolled back the same week.
+
+prune_old_nexus_images() {
+  repository="hkccr.ccs.tencentyun.com/mino/mino-nexus"
+  keep_previous_tag=""
+  if [ -n "$previous_image_tag" ]; then
+    keep_previous_tag="$repository:$previous_image_tag"
+  fi
+  images=$(docker image ls --format '{{.Repository}}:{{.Tag}}' "$repository") || {
+    echo "Warning: unable to list old Nexus images for cleanup." >&2
+    return 0
+  }
+  while IFS= read -r candidate; do
+    case "$candidate" in
+      ''|"$image"|"$previous_image"|"$keep_previous_tag"|"$repository:latest"|*'<none>') continue ;;
+    esac
+    docker image rm "$candidate" >/dev/null 2>&1 || true
+  done <<< "$images"
+}
+
+# Keep the current and previous release for rollback, but remove older immutable
+# tags that the generic image prune leaves behind and eventually fill the disk.
+prune_old_nexus_images
 docker image prune -f --filter 'until=168h' >/dev/null 2>&1 || true
 docker builder prune -f >/dev/null 2>&1 || true
 echo "Deployed Nexus $version using $image_tag to $deploy_dir"

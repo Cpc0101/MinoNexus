@@ -104,11 +104,16 @@ def build(project_id, requirement_id, body):
         if not baseline:
             pin_rule_sources(db, project_id, documents, [{'revision_id': r.id, 'targets': [target]} for r in rules])
         issues = [{'kind': 'source_retirement_unresolved', 'case_id': cid} for cid in retired_cases]
-        missing_target = [key for key in ('app_id', 'platform', 'environment', 'build') if not target[key]]
+        design_target = (body.mode == 'design' and not baseline) or (
+            baseline and baseline.manifest.get('kind') == 'design')
+        keys = ('app_id', 'platform') if design_target else ('app_id', 'platform', 'environment', 'build')
+        missing_target = [key for key in keys if not target[key]]
         if missing_target:
             issues.append({'kind': 'target_incomplete', 'fields': missing_target})
         if not documents:
             issues.append({'kind': 'documents_missing'})
+        elif design_target and not any(d['role'] in {'requirement', 'cases'} for d in documents):
+            issues.append({'kind': 'design_source_missing'})
         for doc in documents:
             if doc['completeness'] != 'complete':
                 issues.append({'kind': 'document_incomplete', 'revision_id': doc['revision_id']})
@@ -187,35 +192,79 @@ def _diff(before, after):
     return changes
 
 
+def _document_index(documents):
+    return {f"{r['document_id']}:{r['role']}:{r['revision_id'] if r.get('normative_source') else ''}": {
+        k: r[k] for k in ('document_id', 'revision_id', 'title', 'role', 'app_ids',
+                          'content_hash', 'completeness', 'relation')} for r in documents}
+
+
 def impact(project_id, body):
     with session_scope() as db:
         project_actor(db, project_id)
-        before, after = baseline_get(db, project_id, body.before_id), baseline_get(db, project_id, body.after_id)
-        if before.requirement_uid != after.requirement_uid and (not before.feature_id or before.feature_id != after.feature_id):
+        before = baseline_get(db, project_id, body.before_id)
+        after = baseline_get(db, project_id, body.after_id) if body.after_id else None
+        context = None
+        if not after:
+            context = db.get(QualityContext, body.after_context_id)
+            if context is None or context.project_id != project_id:
+                raise ValueError('context_missing')
+            if context.baseline_id or context.manifest['mode'] != 'design':
+                raise ValueError('impact_requires_current_design_context')
+        right = after or context
+        manifest = right.manifest
+        if before.requirement_uid != right.requirement_uid and (not before.feature_id or before.feature_id != manifest['feature_id']):
             raise ValueError('impact_scope_mismatch')
-        document_changes = _diff({f"{r['document_id']}:{r['role']}:{r['revision_id'] if r.get('normative_source') else ''}": r for r in before.manifest['documents']},
-            {f"{r['document_id']}:{r['role']}:{r['revision_id'] if r.get('normative_source') else ''}": r for r in after.manifest['documents']})
-        rule_changes = _diff({r['id']: r for r in before.manifest['rules']}, {r['id']: r for r in after.manifest['rules']})
+        left_docs, left_rules = before.manifest['documents'], before.manifest['rules']
+        right_docs, right_rules = (manifest['documents'], manifest['rules']) if after else (
+            context.sections['documents'], context.sections['rules'])
+        scoped = None
+        if context:
+            scoped = manifest['target']
+            if not scoped['app_id'] or not scoped['platform'] or not any(
+                    all(t.get(k, '') == scoped[k] for k in ('app_id', 'platform', 'surface'))
+                    for t in before.manifest['targets']):
+                raise ValueError('impact_target_scope_mismatch')
+            left_docs = [d for d in left_docs if not d['app_ids'] or scoped['app_id'] in d['app_ids']]
+            left_rules = [r for r in left_rules if any(
+                all(t.get(k, '') == scoped[k] for k in ('app_id', 'platform', 'surface')) for t in r['targets'])]
+        document_changes = _diff(_document_index(left_docs), _document_index(right_docs))
+        def rule_index(rows):
+            keys = ('revision_id', 'content_hash', 'title', 'targets') if after else ('revision_id', 'content_hash', 'title')
+            return {r['id']: {k: r[k] for k in keys} for r in rows}
+        rule_changes = _diff(rule_index(left_rules), rule_index(right_rules))
         left_cases = {r.case_id: {'revision_id': r.revision_id, 'rule_ids': r.rule_ids}
             for r in db.query(BaselineCase).filter_by(baseline_id=before.id)}
-        right_cases = {r.case_id: {'revision_id': r.revision_id, 'rule_ids': r.rule_ids}
-            for r in db.query(BaselineCase).filter_by(baseline_id=after.id)}
-        case_changes = _diff(left_cases, right_cases)
+        if after:
+            right_cases = {r.case_id: {'revision_id': r.revision_id, 'rule_ids': r.rule_ids}
+                for r in db.query(BaselineCase).filter_by(baseline_id=after.id)}
+            case_changes = _diff(left_cases, right_cases)
+        else:
+            # A draft context is input evidence, not a new published case set.
+            right_cases = {}
+            for cid, ref in left_cases.items():
+                snapshot = db.get(CaseRevision, ref['revision_id']).snapshot
+                if all(not snapshot.get(key) or snapshot[key] == scoped[key] for key in ('app_id', 'platform')):
+                    right_cases[cid] = ref
+            case_changes = []
         affected_rules = {r['id'] for r in rule_changes}
         affected_cases = {r['id'] for r in case_changes if r['change'] != 'removed'}
         mappings, unmapped = [], []
+        mapping_baselines = (before, after) if after else (before,)
+        mapping_rows = ({r.id: r for baseline in mapping_baselines
+                         for r in rows_at(db, project_id, baseline.created_at, effective=True)}
+                        if body.code_changes else {})
         for change in body.code_changes:
             for path in change.paths:
                 validate_binding({'repository': change.repository, 'commit': change.head_commit, 'path': path})
                 found = []
-                mapping_rows = {r.id: r for baseline in (before, after) for r in rows_at(db, project_id, baseline.created_at, effective=True)}
                 for row in mapping_rows.values():
                     binding = row.snapshot.get('binding') or {}
                     if row.kind != 'implementation' or not any(applicable(row,
                             feature_id=baseline.feature_id, requirement_uid=baseline.requirement_uid,
-                            app_id=t['app_id'], platform=t['platform'], env=t['environment'], build=t['build'],
-                            baseline_id=baseline.id, at=baseline.created_at) for baseline in (before, after)
-                            if row.created_at <= baseline.created_at for t in baseline.manifest['targets']):
+                            app_id=t['app_id'], platform=t['platform'], env=t.get('environment', ''), build=t.get('build', ''),
+                            baseline_id=baseline.id, at=baseline.created_at) for baseline in mapping_baselines
+                            if row.created_at <= baseline.created_at for t in baseline.manifest['targets']
+                            if not scoped or all(t.get(k, '') == scoped[k] for k in ('app_id', 'platform', 'surface'))):
                         continue
                     if binding.get('repository') == change.repository and binding.get('commit', '').lower() in {
                             change.base_commit.lower(), change.head_commit.lower()} and binding.get('path') == path:
@@ -236,9 +285,31 @@ def impact(project_id, body):
             if matched:
                 affected_cases.add(cid)
                 reasons[cid] = sorted(matched)
-        return {'before_id': before.id, 'after_id': after.id, 'documents': document_changes,
+        unknown = [{'kind': 'document_change', 'id': r['id'], 'reason': 'document_behavior_impact_unreviewed'}
+                   for r in document_changes]
+        if after and before.manifest['targets'] != manifest['targets']:
+            unknown.append({'kind': 'target_change', 'reason': 'target_impact_unreviewed'})
+        if rule_changes:
+            mapped_rules = {rid for case in right_cases.values() for rid in case['rule_ids']}
+            unknown.extend({'kind': 'rule_change', 'id': r['id'], 'reason': 'rule_has_no_case_mapping'}
+                           for r in rule_changes if r['id'] not in mapped_rules)
+        if context:
+            unknown.extend({**issue, 'kind': 'context_issue', 'reason': issue['kind']}
+                           for issue in context.sections['issues'])
+        decision = None
+        if context and before.manifest.get('kind') == 'design':
+            same_version = before.manifest['requirement_revision_id'] == manifest['requirement_revision_id']
+            decision = ('reuse_design' if same_version and not (
+                document_changes or rule_changes or case_changes or body.code_changes or unmapped or unknown)
+                else 'revise_design')
+        requirement_id = manifest['requirement_id']
+        return {'before_id': before.id, 'after_id': after.id if after else '',
+            'after_context_id': context.id if context else '', 'documents': document_changes,
             'rules': rule_changes, 'cases': case_changes, 'code_mappings': mappings,
             'regression_cases': [{'case_id': cid, 'rule_ids': reasons.get(cid, []),
                 'revision_id': right_cases[cid]['revision_id']} for cid in sorted(affected_cases) if cid in right_cases],
-            'unmapped_code_changes': unmapped, 'analysis_complete': not unmapped,
-            'test_result': 'not_executed', 'before_hash': before.content_hash, 'after_hash': after.content_hash}
+            'unknown_impacts': unknown, 'unmapped_code_changes': unmapped,
+            'analysis_complete': not (unmapped or unknown),
+            'design_decision': decision, 'requirement_id': requirement_id,
+            'requirement_revision_id': manifest['requirement_revision_id'],
+            'test_result': 'not_executed', 'before_hash': before.content_hash, 'after_hash': right.content_hash}

@@ -366,6 +366,7 @@ def seed_case(run_id: str, raw: dict[str, Any], index: int, *, sn: str = "", cov
         "report_run_id": ("matrix" + uuid.uuid5(uuid.NAMESPACE_URL, f"{run_id}:{cid}:{sn}:{raw['matrix_variant_id']}").hex
                           if raw.get("matrix_variant_id") else report_run_id(run_id, cid, sn=sn, coverage=coverage)),
         "matrix_variant_id": str(raw.get("matrix_variant_id") or ""),
+        **({"quality_case_revision": dict(raw["quality_case_revision"])} if raw.get("quality_case_revision") else {}),
         "summary": "",
         "elapsed_ms": 0,
         "hitl": False,

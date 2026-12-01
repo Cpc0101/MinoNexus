@@ -40,6 +40,39 @@ def main():
         with patch('mino_nexus.assistant.assistant_reports.configuration', return_value={'effective_url': 'https://fixture.invalid', 'source': 'fixture'}):
             rejected({}, 'agent_task_binding_required')
             task = tasks.create('fixture-owner', 'business', 'Fixture scope', scope='Requirement A', environment='pre')
+            assert task['presentation']['activities'] == []
+            design = tasks.create('plan-owner', 'design-only', 'Design only',
+                                  activity_plan=['analysis', 'case_design'])
+            assert [a['phase'] for a in design['presentation']['activities']] == ['analysis', 'case_design']
+            assert not design['presentation']['phase']
+            run_only = tasks.create('plan-owner', 'run-only', 'Existing assets',
+                                    activity_plan=['preparation', 'verification', 'report'])
+            assert [a['phase'] for a in run_only['presentation']['activities']] == ['preparation', 'verification', 'report']
+            try:
+                tasks.mutate('plan-owner', 'run-only', 'event',
+                             {'event_id': 'outside-plan', 'summary': 'Out of scope', 'phase': 'analysis'})
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('Out-of-plan activity accepted')
+            tasks.create('plan-owner', 'graph', 'Parallel preparation',
+                         activity_plan=['authoring', 'preparation', 'verification'],
+                         activity_dependencies={'verification': ['authoring', 'preparation']})
+            def stage(phase, status):
+                return tasks.mutate('plan-owner', 'graph', 'event',
+                    {'event_id': phase + ':' + status, 'summary': phase, 'phase': phase, 'activity_status': status})
+            stage('authoring', 'running')
+            parallel = stage('preparation', 'running')
+            assert [a['status'] for a in parallel['presentation']['activities']] == ['running', 'running', 'pending']
+            stage('authoring', 'completed')
+            try:
+                stage('verification', 'running')
+            except ValueError as exc:
+                assert str(exc) == 'Activity dependencies not completed'
+            else:
+                raise AssertionError('Dependent activity started early')
+            stage('preparation', 'completed')
+            assert stage('verification', 'running')['presentation']['activities'][-1]['status'] == 'running'
             rejected({'agent_task_id': 'business'}, 'agent_task_startup_required')
             rejected({'agent_task_id': 'other-owner-task'}, 'agent_task_binding_invalid')
             try:

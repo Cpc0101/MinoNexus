@@ -161,6 +161,48 @@ def main():
         assert uploaded['id'] in {d['revision_id'] for d in baseline['manifest']['documents']}
         assert req('POST', q+'/requirements/trade_one/baselines', bbody)['id'] == baseline['id']
         req('POST', q+'/requirements/trade_one/baselines', {**bbody, 'name': 'conflict'}, expected=409)
+        design_target = {'app_id': aid, 'platform': 'web'}
+        design_body = {k: v for k, v in bbody.items() if k not in {'script_commit', 'targets'}}
+        design_body.update(kind='design', request_id='pre-submit-design', targets=[design_target],
+                           analysis_summary='M1 is allowed; check listing and purchase.')
+        route = q+'/requirements/trade_one/baselines'
+        req('POST', route, {**design_body, 'analysis_summary': ' '}, expected=422)
+        req('POST', route, {**design_body, 'targets': [target]}, expected=422)
+        req('POST', route, {**design_body, 'script_commit': 'a'*40}, expected=422)
+        design = req('POST', route, design_body)
+        assert design['kind'] == 'design' and design['case_count'] == 2 and not design['script_commit']
+        assert design['manifest']['analysis_summary'] == design_body['analysis_summary']
+        assert design['manifest']['test_conclusion'] == 'not_requested'
+        assert req('POST', route, design_body)['id'] == design['id']
+        got_design = req('GET', q+'/baselines/'+design['id'])
+        assert got_design['kind'] == 'design' and len(got_design['cases']) == 2
+        from mino_nexus.assistant import agent_tasks
+        uid = owner['user_id']
+        agent_tasks.create(uid, 'quality-design', 'Pre-submit design', pid, activity_plan=['analysis', 'case_design'])
+        end = {'event_id': 'end', 'summary': 'Delivered design', 'status': 'completed'}
+        rejection(lambda: agent_tasks.mutate(uid, 'quality-design', 'event', end), 'Published design baseline required before completing design task')
+        linked = agent_tasks.link(uid, 'quality-design', 'design_baseline', design['id'])
+        assert linked['links'][0]['test_conclusion'] == 'not_requested'
+        assert agent_tasks.mutate(uid, 'quality-design', 'event', end)['status'] == 'completed'
+        dc = req('POST', q+'/requirements/trade_one/context', {'request_id': 'design-only-context',
+            'baseline_id': design['id'], **design_target})
+        assert dc['ready_for_generation'] and dc['section_counts']['rules'] == 1
+        with execution_user(owner['user_id']):
+            rejection(lambda: execution_binding(pid, design['id'], '', app_id=aid, platform='web',
+                environment='pre', surface='', script_commit='a'*40), 'quality_design_baseline_not_executable')
+        import json
+        mcp_token = req('POST', '/assistant/mcp-tokens', {'name': 'Isolated quality'})['token']
+        def rpc(method, ident, params=None):
+            return req('POST', '/mcp', {'jsonrpc': '2.0', 'id': ident, 'method': method,
+                'params': params or {}}, token=mcp_token)['result']
+        specs = {tool['name']: tool['inputSchema'] for tool in rpc('tools/list', 'quality-list')['tools']}
+        assert 'kind' in specs['quality_baseline_publish']['properties']
+        assert 'script_commit' not in specs['quality_baseline_publish']['required']
+        def mcp(name, args):
+            result = rpc('tools/call', name, {'name': name, 'arguments': {'project_id': pid, **args}})
+            assert not result['isError'], result
+            return json.loads(result['content'][0]['text'])['data']
+        assert mcp('quality_baseline_publish', {**design_body, 'requirement_id': 'trade_one'})['id'] == design['id']
         cbody = {'request_id': 'context-one', 'baseline_id': baseline['id'], **target}
         pack = req('POST', q+'/requirements/trade_one/context', cbody)
         assert pack['ready_for_generation'] and pack['section_counts']['rules'] == 1
@@ -173,6 +215,13 @@ def main():
             rejection(lambda: execution_binding(pid, baseline['id'], '', app_id=aid, platform='web',
                 environment='pre', surface='', script_commit='b'*40), 'quality_script_revision_mismatch')
         req('PUT', p+'/cases/C1', {'expected_raw': 'M2 allowed', 'business_rule_ids': [approved['id']]})
+        pinned_body = {**design_body, 'request_id': 'pinned-design', 'parent_id': design['id'],
+            'expected_design_baseline_id': design['id'],
+            'case_revision_ids': {c['case_id']: c['revision_id'] for c in got_design['cases']}}
+        pinned = req('POST', route, pinned_body)
+        assert pinned['manifest']['case_digest'] == design['manifest']['case_digest']
+        req('POST', route, {**pinned_body, 'request_id': 'stale-head-design'}, expected=409)
+
         req('DELETE', p+'/cases/C2')
         with execution_user(owner['user_id']):
             rejection(lambda: validate_run_cases(pid, binding, [{'case_id': 'C1'}]), 'quality_case_revision_mismatch')
@@ -236,6 +285,49 @@ def main():
         assert [r['case_id'] for r in changes['regression_cases']] == ['C1']
         assert not changes['analysis_complete'] and len(changes['unmapped_code_changes']) == 1
         assert len(changes['code_mappings']) == 1
+        assert any(r['kind'] == 'document_change' for r in changes['unknown_impacts'])
+        doc_only = req('POST', p+'/requirements', {'title': 'Document-only change',
+            'requirement_id': 'doc_only', 'app_ids': [aid]})['requirement']
+        limit_body = {'request_id': 'limit-doc', 'title': 'Quantity limit',
+            'content': 'Quantity limit is 5.', 'completeness': 'complete'}
+        limit = req('POST', q+'/documents', limit_body)
+        doc_route = q+'/requirements/doc_only/documents'
+        req('POST', doc_route, {'revision_id': limit['id'], 'role': 'requirement'})
+        with engine.begin() as db:
+            db.execute(ProjectCase.__table__.insert(), {'case_id': 'LIMIT', 'project_id': pid,
+                'requirement_id': 'doc_only', 'name': 'Boundary', 'platform': 'web',
+                'expected_raw': '5 accepted', 'extra': {}})
+        dbaseline_body = {**design_body, 'request_id': 'limit-design', 'case_ids': ['LIMIT'],
+            'case_rule_links': [], 'expected_requirement_revision': doc_only['revision']}
+        dbaseline_route = q+'/requirements/doc_only/baselines'
+        old_design = req('POST', dbaseline_route, dbaseline_body)
+        context_route = q+'/requirements/doc_only/context'
+        old_input = req('POST', context_route, {'request_id': 'limit-input-old', **design_target})
+        assert old_input['ready_for_generation']
+        route_body = {'before_id': old_design['id'], 'after_context_id': old_input['id'], 'task_id': 'limit-delta'}
+        reuse = req('POST', q+'/design-route', route_body)
+        assert reuse['design_decision'] == 'reuse_design' and reuse['task'] is None
+
+        impact_body = {'before_id': old_design['id']}
+        assert req('POST', q+'/impact', {**impact_body, 'after_context_id': old_input['id']})['analysis_complete']
+        limit2 = req('POST', q+'/documents', {**limit_body, 'request_id': 'limit-doc-new',
+            'document_id': limit['document_id'], 'expected_revision': 1, 'content': 'Quantity limit is 10.'})
+        req('POST', doc_route, {'revision_id': limit2['id'], 'role': 'requirement', 'expected_revision_id': limit['id']})
+        new_input = req('POST', context_route, {'request_id': 'limit-input-new', **design_target})
+        req('POST', q+'/impact', impact_body, expected=422)
+        req('POST', q+'/impact', {**impact_body, 'after_id': old_design['id'],
+            'after_context_id': new_input['id']}, expected=422)
+        preview = mcp('quality_impact', {**impact_body, 'after_context_id': new_input['id']})
+        revise = req('POST', q+'/design-route', {**route_body, 'after_context_id': new_input['id']})
+        assert revise['design_decision'] == 'revise_design' and revise['task']['task_id'] == 'limit-delta'
+        assert [a['phase'] for a in revise['task']['presentation']['activities']] == ['impact_analysis', 'analysis', 'case_design']
+
+        assert not preview['analysis_complete'] and not preview['regression_cases'] and not preview['cases']
+        assert [item['kind'] for item in preview['unknown_impacts']] == ['document_change']
+        new_design = req('POST', dbaseline_route, {**dbaseline_body, 'request_id': 'limit-design-new',
+            'parent_id': old_design['id']})
+        delta = req('POST', q+'/impact', {**impact_body, 'after_id': new_design['id']})
+        assert not delta['analysis_complete'] and not delta['regression_cases'] and len(delta['documents']) == 1
         archive = req('POST', q+'/baselines/export', {'baseline_ids': [baseline['id'], baseline2['id']]}).content
         workbook = load_workbook(BytesIO(archive))
         assert len(workbook.sheetnames) == 3

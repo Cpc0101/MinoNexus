@@ -1,6 +1,6 @@
 id: quality.impact
 title: 版本与代码影响分析
-description: 对比两个同功能基线的资料、规则、用例和审核代码映射，给出回归建议。未映射的文件明确为未知，分析不替代执行。
+description: 对比旧基线与新基线（after_id）或未发布的固定设计上下文（after_context_id，二选一）。正文变化未核实及未映射代码均为未知，不能据此缩小回归范围。
 route: POST /project/{project_id}/quality/impact
 risk: read
 async: false
@@ -51,6 +51,10 @@ params_schema:
       minLength: 1
       title: After Id
       type: string
+    after_context_id:
+      maxLength: 200
+      minLength: 1
+      type: string
     code_changes:
       items:
         $ref: '#/$defs/CodeChange'
@@ -63,7 +67,6 @@ params_schema:
       maxLength: 200
   required:
   - before_id
-  - after_id
   - project_id
   type: object
 param_resolvers:

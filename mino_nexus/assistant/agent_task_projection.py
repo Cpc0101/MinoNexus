@@ -6,8 +6,9 @@ from mino_nexus.contract.case_receipts import project as receipts
 from mino_nexus.models.agent_workflow import AgentWorkflow
 from mino_nexus.models.run import AppRegressionRun
 
-LABELS = {'analysis': '理解需求', 'case_design': '补写人工用例', 'authoring': '编写与调试脚本',
-          'preparation': '准备环境与数据', 'verification': '正式测试', 'report': '交付报告'}
+LABELS = {'analysis': '理解需求', 'case_design': '设计人工用例', 'authoring': '编写与调试脚本',
+          'preparation': '准备环境与数据', 'verification': '正式测试', 'report': '交付报告',
+          'exploration': '遍历与探索测试', 'impact_analysis': '分析需求变更'}
 
 
 def project(db, row):
@@ -71,7 +72,12 @@ def project(db, row):
         from mino_nexus.models.project import App
         app = db.get(App, target['app_id'])
         environment = ' · '.join([app.name if app else target['app_id'], target['platform'], target['environment']])
-    return {'target': target, 'phase': phase, 'phase_label': LABELS.get(phase, '阶段尚未上报'),
+    return {'activities': [{'phase': step, 'label': LABELS[step],
+                                 **({'status': state.get('activity_progress', {}).get(step, 'pending'),
+                                     'depends_on': state['activity_dependencies'][step]}
+                                    if state.get('activity_dependencies') is not None else {})}
+                           for step in (state.get('activity_plan') or [])],
+            'target': target, 'phase': phase, 'phase_label': LABELS.get(phase, '阶段尚未上报'),
             'action': action or '尚未收到业务进度上报', 'next_action': next_action or '下一步尚未上报',
             'scope': state.get('scope') or (workflows[0]['scope'] if workflows else state['title']),
             'environment': environment or '环境尚未上报',

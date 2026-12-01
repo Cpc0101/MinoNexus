@@ -22,7 +22,7 @@ from mino_nexus.resources.requirement_store import get as requirement_get
 def public(row, *, manifest=False):
     value = {key: deepcopy(getattr(row, key)) for key in (
         'id', 'feature_id', 'requirement_uid', 'name', 'parent_id', 'content_hash', 'created_at', 'created_by')}
-    value.update(case_count=row.manifest['case_count'], document_count=len(row.manifest['documents']),
+    value.update(kind=row.manifest.get('kind', 'execution'), case_count=row.manifest['case_count'], document_count=len(row.manifest['documents']),
         rule_count=len(row.manifest['rules']), targets=row.manifest['targets'], script_commit=row.manifest['script_commit'])
     if manifest:
         value['manifest'] = deepcopy(row.manifest)
@@ -37,7 +37,8 @@ def get(db, project_id, baseline_id):
 
 
 def _documents(db, req, parent):
-    documents = {f"{r['document_id']}:{r['role']}": deepcopy(r) for r in (parent.manifest['documents'] if parent else [])}
+    documents = {f"{r['document_id']}:{r['role']}": deepcopy(r)
+                 for r in (parent.manifest['documents'] if parent else []) if not r.get('normative_source')}
     for link in db.query(RequirementDocument).filter_by(requirement_uid=req.uid):
         key = f'{link.document_id}:{link.role}'
         if link.state != 'active':
@@ -52,7 +53,8 @@ def _documents(db, req, parent):
 
 
 def publish(project_id, requirement_id, body):
-    request_hash = digest({'requirement_id': requirement_id, 'body': body.model_dump()})
+    request_hash = digest({'requirement_id': requirement_id, 'body': {k: v for k, v in body.model_dump().items() if (k != 'case_revision_ids' or v) and (k != 'expected_design_baseline_id' or v is not None)}})
+    design = getattr(body, 'kind', '') == 'design'
     with session_scope() as db:
         db.execute(text('BEGIN IMMEDIATE'))
         actor = project_actor(db, project_id)
@@ -64,6 +66,12 @@ def publish(project_id, requirement_id, body):
         req = requirement_get(db, project_id, requirement_id)
         if req.revision != body.expected_requirement_revision:
             raise ValueError('requirement_revision_conflict')
+        if body.expected_design_baseline_id is not None:
+            latest = db.query(QualityBaseline).filter_by(project_id=project_id, requirement_uid=req.uid).filter(
+                QualityBaseline.manifest['kind'].as_string() == 'design').order_by(
+                QualityBaseline.created_at.desc(), QualityBaseline.id.desc()).first()
+            if (latest.id if latest else '') != body.expected_design_baseline_id:
+                raise ValueError('baseline_design_head_conflict')
         parent = get(db, project_id, body.parent_id) if body.parent_id else None
         if parent and parent.requirement_uid != req.uid and (not req.feature_id or parent.feature_id != req.feature_id):
             raise ValueError('baseline_parent_scope_invalid')
@@ -80,11 +88,26 @@ def publish(project_id, requirement_id, body):
             raise ValueError('baseline_document_conflict')
         if any(d['completeness'] != 'complete' for d in documents):
             raise ValueError('baseline_document_incomplete')
+        if design:
+            urls = {(db.get(DocumentRevision, d['revision_id']).source_url, target['app_id'])
+                    for d in documents for target in target_values
+                    if not d['app_ids'] or target['app_id'] in d['app_ids']}
+            app_ids = {t['app_id'] for t in target_values}
+            if any(ref['app_id'] in app_ids and (ref['url'], ref['app_id']) not in urls
+                   for ref in ((req.metadata_json or {}).get('legacy_documents') or [])):
+                raise ValueError('baseline_legacy_reference_incomplete')
+            if any(not any(d['role'] in {'requirement', 'cases'} and
+                           (not d['app_ids'] or t['app_id'] in d['app_ids']) for d in documents)
+                   for t in target_values):
+                raise ValueError('baseline_design_target_source_missing')
         current = {r.case_id: r for r in db.query(ProjectCase).filter_by(project_id=project_id)}
         inherited = {r.case_id: r for r in db.query(BaselineCase).filter_by(baseline_id=parent.id)} if parent else {}
         selected = set(body.case_ids) if body.case_ids is not None else (
             {cid for cid, c in current.items() if c.requirement_id == requirement_id} | set(inherited))
         selected -= set(body.excluded_case_ids)
+        pins = body.case_revision_ids
+        if set(pins) - selected:
+            raise ValueError('baseline_case_revision_not_selected')
         if len(selected) > 10000:
             raise ValueError('baseline_case_limit')
         retired_candidates = {cid for (cid,) in db.query(CaseSourceRow.case_id).join(CaseSource,
@@ -95,7 +118,12 @@ def publish(project_id, requirement_id, body):
             if cid in retired_candidates:
                 raise ValueError('baseline_source_retirement_unresolved')
             case = current.get(cid)
-            if case:
+            if cid in pins:
+                revision = db.get(CaseRevision, pins[cid])
+                if (revision is None or revision.project_id != project_id or revision.case_id != cid
+                        or (revision.snapshot.get('requirement_id') != requirement_id and cid not in inherited)):
+                    raise ValueError('baseline_case_revision_scope_invalid')
+            elif case:
                 revision = capture_case_revision(db, case, state=str((case.extra or {}).get('lifecycle') or 'active'))
             elif cid in inherited:
                 revision = db.query(CaseRevision).filter_by(project_id=project_id, case_id=cid).order_by(CaseRevision.revision.desc()).first()
@@ -104,7 +132,7 @@ def publish(project_id, requirement_id, body):
             if revision is None:
                 raise ValueError('baseline_case_missing')
             if revision.state != 'active':
-                if body.case_ids is not None:
+                if body.case_ids is not None or cid in pins:
                     raise ValueError('baseline_case_inactive')
                 continue
             if case and case.requirement_id != requirement_id and cid not in inherited:
@@ -112,7 +140,7 @@ def publish(project_id, requirement_id, body):
             snapshot = revision.snapshot
             if not any((not snapshot.get('platform') or snapshot['platform'] == t['platform']) and
                     (not snapshot.get('app_id') or snapshot['app_id'] == t['app_id']) for t in target_values):
-                if body.case_ids is not None:
+                if body.case_ids is not None or cid in pins:
                     raise ValueError('baseline_case_target_mismatch')
                 continue
             captured.append(revision)
@@ -125,7 +153,7 @@ def publish(project_id, requirement_id, body):
                 continue
             matches = [target for target in target_values if applicable(row, feature_id=req.feature_id,
                 requirement_uid=req.uid, app_id=target['app_id'], platform=target['platform'],
-                env=target['environment'], build=target['build'], baseline_id='')]
+                env=target.get('environment', ''), build=target.get('build', ''), baseline_id='')]
             if matches:
                 rules.append({'id': row.knowledge_id, 'revision_id': row.id,
                     'content_hash': row.content_hash, 'title': row.snapshot['title'], 'targets': matches})
@@ -156,7 +184,9 @@ def publish(project_id, requirement_id, body):
         manifest = bounded({'requirement_revision_id': requirement_revision.id,
             'requirement_id': req.requirement_id, 'requirement_revision': req.revision,
             'feature_id': req.feature_id, 'targets': target_values, 'documents': documents,
-            'rules': rules, 'case_count': len(captured), 'script_commit': body.script_commit.lower(),
+            'rules': rules, 'case_count': len(captured), 'script_commit': '' if design else body.script_commit.lower(),
+            **({'kind': 'design', 'analysis_summary': body.analysis_summary,
+                'test_conclusion': 'not_requested'} if design else {}),
             'sheet': deepcopy(body.sheet), 'notes': body.notes,
             'case_digest': digest([{'case_id': r.case_id, 'revision_id': r.id, 'hash': r.content_hash}
                 for r in captured]), 'coverage': {'mapped_rules': sorted({i for r in associations for i in r.rule_ids}),
@@ -275,6 +305,8 @@ def execution_binding(project_id, baseline_id, context_id, *, app_id, platform, 
     with session_scope() as db:
         project_actor(db, project_id)
         row = get(db, project_id, baseline_id)
+        if row.manifest.get('kind') == 'design':
+            raise ValueError('quality_design_baseline_not_executable')
         matching = [t for t in row.manifest['targets'] if t['app_id'] == app_id and t['platform'] == platform
             and t['environment'] == environment and t.get('surface', '') == surface]
         if len(matching) != 1:

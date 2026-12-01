@@ -67,7 +67,7 @@ def normalize(raw, state):
     parts, ids, total, represented = [], set(), 0, {key: set() for key in scope_ids}
     scopes_by_key = {target_key(s['target']): s for s in scopes}
     for part in raw['parts']:
-        if not isinstance(part, dict) or set(part) - {'max_full_runs', 'preparation_requirements'} != {'part_id', 'title', 'kind', 'priority', 'depends_on', 'target', 'script_commit', 'dataset_ref', 'rows', 'case_wall_budget_sec'}:
+        if not isinstance(part, dict) or set(part) - {'max_full_runs', 'preparation_requirements', 'quality_baseline_id', 'quality_context_id'} != {'part_id', 'title', 'kind', 'priority', 'depends_on', 'target', 'script_commit', 'dataset_ref', 'rows', 'case_wall_budget_sec'}:
             raise ValueError('testing_plan_part_invalid')
         pid = text(part['part_id'], 'part_id', 80)
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', pid) or pid in ids:
@@ -80,6 +80,12 @@ def normalize(raw, state):
             raise ValueError('testing_plan_dependencies_invalid')
         if not isinstance(part['script_commit'], str) or not SHA.fullmatch(part['script_commit']):
             raise ValueError('testing_plan_script_commit_required')
+        if 'quality_baseline_id' in part:
+            text(part['quality_baseline_id'], 'quality_baseline_id', 128)
+        if 'quality_context_id' in part:
+            if 'quality_baseline_id' not in part:
+                raise ValueError('testing_plan_quality_baseline_required')
+            text(part['quality_context_id'], 'quality_context_id', 128)
         text(part['dataset_ref'], 'dataset_ref')
         if type(part['case_wall_budget_sec']) is not int or not 0 <= part['case_wall_budget_sec'] <= 86400:
             raise ValueError('testing_plan_budget_invalid')
@@ -184,6 +190,13 @@ def admission(state, task):
         raise ValueError('testing_plan_not_running')
     if task.get('revision') != part['script_commit']:
         raise ValueError('testing_plan_revision_mismatch')
+    binding = task.get('quality_binding') or {}
+    if part.get('quality_baseline_id'):
+        if (binding.get('baseline_id') != part['quality_baseline_id']
+                or (binding.get('context_id') or '') != part.get('quality_context_id', '')
+                or not binding.get('baseline_hash')
+                or (part.get('quality_context_id') and not binding.get('context_hash'))):
+            raise ValueError('testing_plan_quality_binding_mismatch')
     if task.get('coverage') == 'per_device':
         raise ValueError('testing_plan_per_device_not_supported')
     if task.get('run_id') not in state.get('task_contexts', {}):
@@ -228,7 +241,8 @@ def run_recipe(state, part):
             'env_surface': part['target']['surface'], 'expected_build': part['target']['build'],
             'revision': part['script_commit'], 'coverage': 'once',
             'script_targets': [{'requirement_id': state.get('requirement_id', ''), 'case_ids': sorted(matrix)}],
-            'case_matrix': matrix, 'case_wall_budget_sec': part['case_wall_budget_sec']}
+            'case_matrix': matrix, 'case_wall_budget_sec': part['case_wall_budget_sec'],
+            **{key: part[key] for key in ('quality_baseline_id', 'quality_context_id') if key in part}}
 
 
 def progress(state):
