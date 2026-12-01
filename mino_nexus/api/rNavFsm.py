@@ -481,23 +481,7 @@ def post_alias_governance_apply(
     body: DraftBody,
     sess: dict = Depends(current_session),
 ):
-    """按应用别名规则合并到 draft（造物相机等预置表）。"""
-    from mino_nexus.navigation.atlas.nav_alias_governance import apply_governance_to_doc
-
-    doc = body.doc if body.doc else store.read_raw(app_id, version=store.DRAFT_VERSION)
-    if not doc:
-        doc = calib.read_draft(app_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail="无 draft 可治理")
-    merged, n = apply_governance_to_doc(app_id, doc)
-    if n <= 0:
-        return ok({"ok": True, "changed": 0, "doc": merged})
-    saved = store.save_draft(
-        app_id,
-        merged,
-        updated_by=str(sess.get("username") or sess.get("user_id") or "alias_governance"),
-    )
-    return ok({"ok": True, "changed": n, "doc": saved})
+    raise HTTPException(status_code=410, detail="别名治理已停用；请使用 Atlas 命名或手动编辑")
 
 
 # ---------------- v2.5 被动采集 + 候选（§19） ----------------

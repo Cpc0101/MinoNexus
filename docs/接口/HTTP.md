@@ -1,5 +1,13 @@
 # HTTP 接口
 
+## 停用接口收口（2026-12-01）
+
+- `GET/PUT /assistant/group-policies`、`GET /assistant/capabilities`、`GET/PUT /assistant/media-settings` 返回 410，不读取旧渠道、不保存配置。展示偏好、MCP 授权、执行记录与通知订阅保留。
+- `GET /assistant/turns/{id}/messages` 只读取已有正文；缺正文的历史 IM 记录返回 `available=false`、`reason_code=im_channel_retired`、`retryable=false`，不请求 Scout IM 历史、不误报离线。已有正文及发送确认标记保留。
+- `POST /nav-fsm/{app_id}/alias-governance/apply` 返回 410，不读取或改写 draft；Atlas 命名及手动编辑保留。
+- MCP 通用转发工具说明不再推荐 `plugin.im.*`，明确该功能已移除。飞书文档/表格读取与 Meego 工作项能力不在本次移除范围。
+
+
 ## 测试账号可用环境
 
 账号新建、PATCH 与整表保存支持 `envs: string[]`（例如 `["pre", "prod"]`）；必须非空、最多 100 项、去重且属于当前项目环境。省略时保留已有范围，旧 `env` 单环境写入兼容为单元素列表。新增账号省略环境时使用项目默认环境。占用期间禁止变更环境范围，普通字段更新不清空已有环境或凭据。

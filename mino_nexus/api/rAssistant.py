@@ -14,8 +14,6 @@ from mino_nexus.core.http_util import ok
 from mino_nexus.api.deps import current_session
 from mino_nexus.assistant import store as store
 from mino_nexus.assistant import store as assistant_store
-# 模块导入即注册 IM 入站处理器；助手路由是应用启动时必加载的入口。
-from mino_nexus.assistant.assistant_gateway import confirmed_history
 from mino_nexus.resources.node_registry import get_registry
 
 router = APIRouter(prefix="/assistant", tags=["Assistant"])
@@ -241,7 +239,7 @@ def turn_detail(turn_id: str, sess: dict = Depends(current_session)):
 
 @router.get("/turns/{turn_id}/messages")
 def turn_messages(turn_id: str, sess: dict = Depends(current_session)):
-    """优先读取本轮限长证据；历史无正文的轮次仍从 Scout 获取。"""
+    """只读取已保存正文；旧 IM 记录不再请求停用渠道。"""
     row = store.get_turn(_uid(sess), turn_id)
     if row is None:
         raise HTTPException(status_code=404, detail="轨迹不存在")
@@ -259,43 +257,10 @@ def turn_messages(turn_id: str, sess: dict = Depends(current_session)):
         return ok({"available": True, "reason": "", "source": "nexus_turn", "messages": messages,
                    "request_id": row.get("request_id") or "", "delivery_status": status,
                    "text_truncated": bool(detail.get("text_truncated"))})
-    channel, chat_id, node_id = row["_channel"], row["_chat_id"], row["_node_id"]
-    if row["surface"] != "im" or not channel or not chat_id:
-        return ok({"available": False, "reason": "这条记录没有对话正文", "messages": []})
-    from mino_nexus.resources.node_plugin_call import PluginCallError, call_plugin
-    ctx = row["_im_route"]
-    try:
-        store.require_im_binding(_uid(sess), channel, node_id, ctx)
-    except PermissionError:
-        return ok({"available": False, "reason": "该会话绑定已失效", "messages": []})
-    binding = store.find_route_identity(channel, str(ctx.get("tenant") or ""), str(ctx.get("sender_id") or ""),
-        instance_id=str(ctx.get("instance_id") or ""), node_id=node_id)
-
-    from mino_nexus.platform.im_channels import im_route
-
-    try:
-        kind, plugin_id, _row, _scout = im_route(channel)
-    except ValueError:
-        return ok({"available": False, "reason": "渠道不支持读取正文", "messages": []})
-    try:
-        data = call_plugin(
-            kind=kind,
-            plugin_id=plugin_id,
-            node_id=node_id,
-            capability_id="plugin.im.history",
-            params={"channel": channel, "chat_id": chat_id, "limit": 40, "reply_ctx": ctx,
-                    "sender_id": ctx["sender_id"], "after_ts": binding["bound_at"]},
-            timeout=15,
-        )
-    except PluginCallError:
-        return ok({"available": False, "reason": "节点离线，正文暂不可见", "messages": []})
-    try:
-        store.require_im_binding(_uid(sess), channel, node_id, ctx)
-    except PermissionError:
-        return ok({"available": False, "reason": "该会话绑定已失效", "messages": []})
-    raw = data.get("messages") if isinstance(data.get("messages"), list) else []
-    msgs = confirmed_history({**ctx, "recent_turns": raw}, binding, limit=40, text_limit=4000)
-    return ok({"available": True, "reason": "", "messages": msgs})
+    if row.get("surface") == "im":
+        return ok({"available": False, "reason": "历史渠道已停用，正文不可获取",
+                   "reason_code": "im_channel_retired", "retryable": False, "messages": []})
+    return ok({"available": False, "reason": "这条记录没有对话正文", "messages": []})
 
 
 @router.get("/mcp-tokens")
@@ -502,28 +467,17 @@ def update_preference(key: str, body: PreferenceBody, sess: dict = Depends(curre
 
 @router.get('/group-policies')
 def group_policies(sess: dict = Depends(current_session)):
-    from mino_nexus.assistant.assistant_conversation import groups
-    return ok({'items': groups(_uid(sess))})
+    raise HTTPException(status_code=410, detail="IM 群聊策略已移除")
 
 
 @router.put('/group-policies')
 def update_group_policy(body: GroupPolicyBody, sess: dict = Depends(current_session)):
-    from mino_nexus.platform.identity import execution_user
-    from mino_nexus.assistant.assistant_conversation import save_group
-    with execution_user(_uid(sess)):
-        try:
-            result = save_group(_uid(sess), body.model_dump())
-        except (ValueError, KeyError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return ok(result)
+    raise HTTPException(status_code=410, detail="IM 群聊策略已移除")
 
 
 @router.get('/capabilities')
 def assistant_capabilities(sess: dict = Depends(current_session)):
-    from mino_nexus.assistant.assistant_envelope import capabilities
-    nodes = _im_nodes(sess)
-    return ok({'items': [{**channel, 'node_id': node['node_id'], 'node_name': node['name'],
-                'capabilities': capabilities(channel.get('capabilities'))} for node in nodes for channel in node['channels']]})
+    raise HTTPException(status_code=410, detail="IM 渠道能力已移除")
 
 
 class MediaSettingsBody(BaseModel):
@@ -552,23 +506,12 @@ def save_report_settings(body: ReportSettingsBody, sess: dict = Depends(current_
 
 @router.get('/media-settings')
 def media_settings(sess: dict = Depends(current_session)):
-    from mino_nexus.assistant.assistant_media import configuration
-    from mino_nexus.platform.settings_store import list_ai_providers
-    return ok({**configuration(_uid(sess)), 'providers': [
-        {'id': row['id'], 'name': row.get('name') or row['id'], 'configured': row.get('configured')}
-        for row in list_ai_providers(_uid(sess)).get('providers') or []]})
+    raise HTTPException(status_code=410, detail="IM 附件与语音配置已移除")
 
 
 @router.put('/media-settings')
 def update_media_settings(body: MediaSettingsBody, sess: dict = Depends(current_session)):
-    from mino_nexus.platform.identity import execution_user
-    from mino_nexus.assistant.assistant_media import configure
-    with execution_user(_uid(sess)):
-        try:
-            result = configure(_uid(sess), body.model_dump())
-        except (ValueError, PermissionError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return ok(result)
+    raise HTTPException(status_code=410, detail="IM 附件与语音配置已移除")
 
 
 

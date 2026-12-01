@@ -85,11 +85,14 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
             if run_store.task_is_live(doc) or not run.finished_at:
                 raise ValueError("task_still_running")
             indexed = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=actor).all()
-            snapshots = {row["attempt_id"]: row for row in rows}
+            # Legacy Scout records can carry an empty attempt_id (SQLite permits
+            # multiple NULLs in a unique column). session_id is the primary key and
+            # is the stable identity for comparing the refreshed snapshots.
+            snapshots = {row["session_id"]: row for row in rows}
             if len(indexed) != len(snapshots):
                 raise ValueError("resource_resolution_conflict")
             for record in indexed:
-                old = snapshots.get(record.attempt_id)
+                old = snapshots.get(record.session_id)
                 if (old is None or record.summary_version != old["summary_version"]
                         or record.status not in records.TERMINAL or record.summary.get("sealed") is not True
                         or record.node_id != old["node_id"] or record.context != old["context"]):
@@ -98,8 +101,9 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
                 snapshot = records.view(record)
                 if not records.admission_without_execution(snapshot) and not records.web_stop_proof_valid(snapshot, snapshot["context"].get("resource_stop")):
                     raise ValueError("stop_evidence_required")
-            attempts = set(snapshots)
-            if any(action.get("attempt_id") not in attempts or action.get("sn") != snapshots[action["attempt_id"]]["sn"] for action in unresolved(doc)):
+            by_attempt = {row["attempt_id"]: row for row in rows if row.get("attempt_id")}
+            sns = {row["sn"] for row in rows if row.get("sn")}
+            if any(not _action_matches(action, by_attempt, sns) for action in unresolved(doc)):
                 raise ValueError("resource_baseline_required")
             holdings = db.query(ExecutionResource).filter_by(run_id=task_id, owner_user_id=actor).all()
             for resource in holdings:
@@ -122,7 +126,7 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
                                      "device_resources_released": resolution["device_resources_released"],
                                      "account_leases_released": accounts}
             for action in (doc.get("write_safety") or {}).values():
-                if isinstance(action, dict) and action.get("attempt_id") in attempts:
+                if isinstance(action, dict) and _action_matches(action, by_attempt, sns):
                     action.update(state="recovered", stop_confirmed=True, recovery={**(action.get("recovery") or {}), **resolution})
             for case in doc.get("cases") or []:
                 if isinstance(case, dict):
@@ -132,6 +136,15 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
             db.flush()
         run_store._LIVE.pop(task_id, None)
     return run_store.to_task_json(doc)
+
+
+def _action_matches(action: dict, by_attempt: dict[str, dict], sns: set[str]) -> bool:
+    """Bind stop evidence to an action without inventing an attempt for legacy rows."""
+    attempt_id = str(action.get("attempt_id") or "")
+    if attempt_id:
+        row = by_attempt.get(attempt_id)
+        return row is not None and action.get("sn") == row["sn"]
+    return bool(action.get("sn")) and action.get("sn") in sns
 
 
 def _owns_epoch(resource, indexed) -> bool:
