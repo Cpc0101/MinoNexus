@@ -151,10 +151,15 @@ def check_workflow():
     rejects(lambda: transition(state, "finding", "quality", {"finding": wording}, at(12)), "joined words")
     state, accepted = transition(state, "finding", "quality", {"finding": {**wording, "kind": "accepted_difference", "strict": False}}, at(12))
     assert accepted["finding"]["kind"] == "accepted_difference"
-    state, independent = transition(state, "start", "quality", {**start, "attempt_id": "b1", "unit": "B"}, at(1001))
+    _, rerun_only = transition(state, "start", "quality", {**start, "attempt_id": "b1", "unit": "B"}, at(1001))
+    assert not rerun_only["allowed"] and rerun_only["reason"] == "design_not_required"
+    assert rerun_only["next"] == "case_run" and rerun_only["unit"] == "B"
+    _, rerun_authoring = transition(state, "start", "quality", {**start, "attempt_id": "b2", "unit": "B", "stage": "authoring"}, at(1001))
+    assert rerun_authoring["reason"] == "design_not_required"
+    state, independent = transition(state, "start", "quality", {**start, "attempt_id": "b1", "unit": "A", "action": "Review remaining assertions"}, at(1001))
     assert independent["allowed"]
     state, _ = transition(state, "finish", "quality", {"attempt_id": "b1", "outcome": "progress", "evidence": ["fixture read"]}, at(1021))
-    _, total = transition(state, "start", "quality", {**start, "attempt_id": "b2", "unit": "B", "stage": "authoring"}, at(1022))
+    _, total = transition(state, "start", "quality", {**start, "attempt_id": "b2", "unit": "A", "stage": "authoring", "action": "Revise affected case"}, at(1022))
     assert total["allowed"] and total["budget_warning"] == "reference_time_exceeded"
     assert total["time_budget"]["policy"] == "advisory"
     assert total["time_budget"]["used_sec"] == 31

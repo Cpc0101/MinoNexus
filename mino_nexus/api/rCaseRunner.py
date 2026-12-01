@@ -309,14 +309,27 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
     except (cr.DeviceBusy, ResourceBusy) as exc:
         from mino_nexus.resources.resource_claim_tx import admission_block
         block = admission_block(getattr(exc, "busy_task_id", ""), getattr(exc, "sn", ""))
+        # A refusal computed at the refusal point is more precise than one
+        # reconstructed later (e.g. a Web lane pool snapshot with no write-safety
+        # ledger). Prefer its code/capacity and keep the ledger only as fallback.
+        own_code = str(getattr(exc, "reason_code", "") or "")
+        own_capacity = getattr(exc, "capacity", None) or {}
         raise HTTPException(
             status_code=409,
             detail={"message": "device busy", "busy_task_id": exc.busy_task_id, "sn": exc.sn,
-                    "reason": block.get("reason") or "resource_busy",
-                    "reason_code": block.get("reason_code") or "resource_busy",
+                    "reason": own_code if own_code.startswith(("web_", "resource_")) else (block.get("reason") or "resource_busy"),
+                    "reason_code": own_code or block.get("reason_code") or "resource_busy",
+                    "decision": block.get("decision") or "blocked",
+                    "retryable": getattr(exc, "retryable", block.get("retryable", True)),
+                    "retry_after_sec": getattr(exc, "retry_after_sec", block.get("retry_after_sec")),
+                    "wait_condition": getattr(exc, "wait_condition", "") or block.get("wait_condition") or "",
+                    "required_action": block.get("required_action") or "",
+                    "conflict_key": getattr(exc, "conflict_key", "") or block.get("conflict_key") or exc.sn,
+                    "capacity": own_capacity or block.get("capacity") or {},
                     "reason_detail": block.get("reason_detail") or {}},
         ) from exc
     except cr.WebSlotFull as exc:
+        from mino_nexus.resources.resource_claim_tx import web_capacity
         raise HTTPException(
             status_code=409,
             detail={
@@ -324,6 +337,14 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
                 "sn": exc.sn,
                 "active": exc.active,
                 "max": exc.limit,
+                "reason": "web_parallel_full",
+                "reason_code": "web_parallel_full",
+                "decision": "blocked",
+                "retryable": True,
+                "retry_after_sec": 15,
+                "wait_condition": "等待任一并行 lane 释放后重试",
+                "conflict_key": exc.sn,
+                "capacity": web_capacity(exc.sn),
             },
         ) from exc
     except cr.UiNotCoverable as exc:

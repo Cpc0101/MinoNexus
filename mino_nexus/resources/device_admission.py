@@ -7,9 +7,23 @@ from mino_nexus.models.device_reservation import DeviceReservation
 
 
 class ResourceBusy(ValueError):
-    def __init__(self, sn: str, run_id: str):
+    """Structured admission refusal.
+
+    ``reason_code``/``capacity`` travel with the exception so the API can return
+    the exact conflict instead of overwriting it with a generic ``resource_busy``.
+    """
+    def __init__(self, sn: str, run_id: str, *, reason_code: str = "",
+                 retryable: bool = True, retry_after_sec: int | None = 15,
+                 wait_condition: str = "持有资源的任务结束或释放后重试",
+                 conflict_key: str = "", capacity: dict | None = None):
         super().__init__("设备或共享桌面繁忙，请等待当前任务结束")
         self.sn, self.busy_task_id = sn, run_id
+        self.reason_code = str(reason_code or "resource_busy")
+        self.retryable = bool(retryable)
+        self.retry_after_sec = retry_after_sec
+        self.wait_condition = str(wait_condition or "")
+        self.conflict_key = str(conflict_key or sn or "")
+        self.capacity = dict(capacity or {})
 
 
 def resource_group(row: dict, *, headless=True) -> str:
@@ -156,6 +170,35 @@ def _reservation_in_group(key: str, group: str) -> bool:
         (key.startswith(group + ":lane:") or key.startswith(group + ":v5-queue:")))
 
 
+def reap_terminal_reservations(db, *, keep_run_id: str = "") -> int:
+    """Drop lane/device reservations whose holder can no longer release them.
+
+    A task that exits without settling leaves its reservation behind, and every
+    later admission counts it as an occupied lane forever. Reap only holders that
+    are provably gone: no run row at all, or a terminal status. Live/queued runs
+    keep their rows, and any holder with an unresolved write or an isolated
+    resource keeps them as well; that protection is why this must never widen to
+    the whole node.
+    """
+    from mino_nexus.models.run import AppRegressionRun
+    from mino_nexus.records.write_state import protected
+    removed = 0
+    for row in db.query(DeviceReservation).all():
+        if keep_run_id and row.run_id == keep_run_id:
+            continue
+        holder = db.get(AppRegressionRun, row.run_id)
+        if holder is not None and str(holder.status or "") in {"running", "queued"}:
+            continue
+        try:
+            if protected(row.run_id, db=db):
+                continue
+        except Exception:
+            continue
+        db.delete(row)
+        removed += 1
+    return removed
+
+
 def admit_in_transaction(db, doc: dict) -> None:
     """Caller holds BEGIN IMMEDIATE and persists the run in the same transaction."""
     from mino_nexus.models.run import AppRegressionRun
@@ -189,6 +232,9 @@ def admit_in_transaction(db, doc: dict) -> None:
     previous = db.get(AppRegressionRun, rid)
     if previous is not None:
         return
+    # Terminal holders cannot settle their own rows; stale rows would otherwise
+    # inflate lane demand and block every later task on this Scout.
+    reap_terminal_reservations(db, keep_run_id=rid)
     from mino_nexus.resources.scout_updates import check_admission
     targets = [_recorded_target(db, doc, sn) for sn in doc.get("sns") or [doc.get("sn")] if sn]
     check_admission(db, [t["node_id"] for t in targets], task_id=rid)
@@ -237,11 +283,29 @@ def admit_in_transaction(db, doc: dict) -> None:
             take = min(cases_on_sn, _run_lane_limit(),
                        int((doc.get("execution_policy") or {}).get("max_parallelism") or 64), available)
             if take < 1:
-                raise ResourceBusy(sn, legacy_id)
+                raise ResourceBusy(
+                    sn, legacy_id, reason_code="web_parallel_full",
+                    retryable=True, retry_after_sec=15,
+                    wait_condition="等待任一并行 lane 释放后重试",
+                    conflict_key=group,
+                    capacity={"resource_class": group, "lanes_total": int(pool["total"]),
+                              "lanes_free": int(pool["free"]),
+                              "lanes_quarantined": int(pool["quarantined"]),
+                              "lanes_in_use": int(pool["active"]),
+                              "heartbeat_reported": bool(pool["reported"])})
             occupied = {r.resource_key for r in db.query(DeviceReservation).filter(DeviceReservation.resource_key.startswith(group + ":lane:", autoescape=True))}
             picked = [f"{group}:lane:{i}" for i in range(limit) if f"{group}:lane:{i}" not in occupied][:take]
             if len(picked) < take:
-                raise ResourceBusy(sn, legacy_id)
+                raise ResourceBusy(
+                    sn, legacy_id, reason_code="web_parallel_full",
+                    retryable=True, retry_after_sec=15,
+                    wait_condition="等待任一并行 lane 释放后重试",
+                    conflict_key=group,
+                    capacity={"resource_class": group, "lanes_total": int(pool["total"]),
+                              "lanes_free": int(pool["free"]),
+                              "lanes_quarantined": int(pool["quarantined"]),
+                              "lanes_in_use": int(pool["active"]),
+                              "heartbeat_reported": bool(pool["reported"])})
             for key in picked:
                 db.add(DeviceReservation(resource_key=key, run_id=rid))
             continue

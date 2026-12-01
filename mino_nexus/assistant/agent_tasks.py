@@ -11,6 +11,10 @@ from mino_nexus.models.agent_workflow import AgentWorkflow
 ACTIVE = {"running", "waiting_tool"}
 TERMINAL = {"completed", "failed", "cancelled"}
 STATUSES = ACTIVE | TERMINAL | {"waiting_user", "paused"}
+# An external agent runs its own model and tools locally; Nexus only sees explicit
+# events. A long reasoning/tool step is not death, so liveness uses a wide grace
+# that depends on what the agent last reported.
+GRACE_SECONDS = {"running": 600, "waiting_tool": 90}
 
 
 def now():
@@ -24,7 +28,10 @@ def view(row, db=None):
     board_url = agent_board_url(row.task_id, base_url=config['effective_url'])
     seen = datetime.fromisoformat(state["last_heartbeat_at"].replace("Z", "+00:00"))
     age = max(0, (datetime.now(timezone.utc) - seen).total_seconds())
-    status = "unknown" if state["status"] in ACTIVE and age > 60 else state["status"]
+    grace = GRACE_SECONDS.get(state["status"])
+    stale = state["status"] in ACTIVE and grace is not None and age > grace
+    status = "unknown" if stale else state["status"]
+    liveness = "stale" if stale else "ended" if state["status"] in TERMINAL else "active"
     from mino_nexus.assistant.agent_task_projection import project
     presentation = project(db, row) if db is not None else {}
     for question in state["questions"]:
@@ -39,9 +46,39 @@ def view(row, db=None):
             "startup_message": f"已开始：{state['title']}\n实时任务看板：{board_url or '入口未配置'}\n测试范围：{presentation.get('scope') or state['title']}\n环境：{presentation.get('environment') or '尚未上报'}\n当前阶段：{presentation.get('phase_label') or '尚未上报'}\n当前动作：{presentation.get('action') or '尚未上报'}\n下一步：{presentation.get('next_action') or '尚未上报'}\n任务 ID：{row.task_id}",
             "requires_visible_startup": state['source'] != 'tool_call' and not state.get('startup_delivered', False),
             "updated_at": row.updated_at, "reported_status": state["status"],
-            "status": status,
+            "status": status, "liveness": liveness, "heartbeat_state": liveness,
+            "heartbeat_grace_sec": grace or 0,
             "resume_required": status == "waiting_agent" and state["source"] == "external_agent",
             "heartbeat_age_sec": round(age), "observation_scope": "nexus_execution_and_explicit_client_events"}
+
+
+def _design_not_required(db, owner, state, phase):
+    """A linked, sealed workflow with every script implemented turns analysis into a rerun.
+
+    Phase reporting is only a declaration; the workflow's own next_actions decide
+    whether design work is really pending for any unit.
+    """
+    if phase not in {"analysis", "case_design", "authoring"}:
+        return ""
+    from mino_nexus.contract.agent_workflow import coverage, pending_impact_units
+    checked, reference = False, ""
+    for link in state.get("links", []):
+        if link.get("kind") != "workflow":
+            continue
+        row = db.get(AgentWorkflow, (owner, link["id"]))
+        flow = row.state if row else {}
+        if not flow.get("source_read_id") or not flow.get("expected_units"):
+            continue
+        checked = True
+        reference = reference or link["id"]
+        if (pending_impact_units(flow) or any(item["stage"] in {"analysis", "authoring"} for item in coverage(flow)["next_actions"])
+                or any(not item.get("outcome") and item["stage"] in {"analysis", "authoring"}
+                       for item in flow.get("attempts", []))):
+            return ""
+    if not checked:
+        return ""
+    return ("design_not_required: 用例范围已锁定且脚本齐备，直接 case_run 复用工作流 " + reference +
+            "；脚本失败只修脚本（authoring），需求变化先 agent_workflow_execution(action=impact) 再只修订受影响用例。")
 
 
 def _row(db, owner, task_id):
@@ -177,6 +214,9 @@ def mutate(owner, task_id, operation, args):
                 extra["phase"] = args["phase"]
             graph = state.get("activity_dependencies")
             if "activity_status" in args:
+                if graph is None and plan:
+                    graph = {step: ([plan[i - 1]] if i else []) for i, step in enumerate(plan)}
+                    extra["activity_dependencies"] = graph
                 if graph is None:
                     raise ValueError("Task has no activity dependency graph")
                 extra["activity_status"] = args["activity_status"]
@@ -201,6 +241,10 @@ def mutate(owner, task_id, operation, args):
             previous = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=event_id).first()
             if previous and previous.payload == payload:
                 return view(row, db)
+            if "phase" in extra:
+                blocked = _design_not_required(db, owner, state, extra["phase"])
+                if blocked:
+                    raise ValueError(blocked)
             if "activity_status" in extra:
                 event_progress = activity_event(graph, event_progress, extra.get("phase"), extra["activity_status"])
             if status == "completed" and graph is not None and any(event_progress.get(p) != "completed" for p in graph):

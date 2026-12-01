@@ -558,10 +558,12 @@ def focus_assistant_request(request_id: str, sess: dict = Depends(current_sessio
 
 
 @router.get("/agent-guide")
-def get_agent_guide(_sess: dict = Depends(current_session)):
+def get_agent_guide(detail: str = "brief", _sess: dict = Depends(current_session)):
     from mino_nexus.assistant.agent_guide import agent_guide
 
-    return ok(agent_guide())
+    if str(detail or "brief").strip().lower() not in {"brief", "full"}:
+        raise HTTPException(status_code=422, detail="detail 只能是 brief 或 full")
+    return ok(agent_guide(detail))
 
 
 from mino_nexus.api.rAgentTasks import router as agent_task_router

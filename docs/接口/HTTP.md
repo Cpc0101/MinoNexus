@@ -473,7 +473,7 @@ Workbench 入口：项目配置 → 「项目维护者」。
 | GET | `/resources/devices` | 设备台账；`include_sessions=true` 时带最多 5 条机态（掩码 `identity_hint`） |
 | GET | `/resources/logs` | 资源分配日志；`account_ident` 掩码、`detail` 递归脱敏、`page_size≤100` |
 | GET | `/resources/env` | 环境/渠道/号池结构；只返回 `configured` 与 `secret_slots` 名称，不返回密钥 |
-| GET | `/assistant/agent-guide` | MCP `agent.guide`。外部 agent 的入口：工具分组和脚本、Git、设备的分工。不依赖仓库里的 skill 文件 |
+| GET | `/assistant/agent-guide` | MCP `agent.guide`。外部 agent 的入口：detail=brief（默认）仅返回路由和硬约束，detail=full 返回完整规则；非法 detail 返回 422。不依赖仓库里的 skill 文件 |
 | GET | `/assistant/workflows` | 当前账号工作流列表；project_id、limit≤100、offset；按更新时间排序并返回真实 total |
 | POST | `/assistant/workflows/{workflow_id}/bootstrap` | 登记 project_id/scope，source_status=drafting；尚无来源时不允许 start 或正式执行 |
 | POST | `/assistant/workflows/{workflow_id}/draft` | 来源锁定前登记 attempt_id/action/note/help_request；affected_units=[]，写入人工用例并回读后仍须 init |
@@ -757,7 +757,7 @@ Agent任务与测试工作流、Scout执行任务分开。真源是 agent_tasks 
 | 方法 | 路径 | 契约 |
 |---|---|---|
 | GET | `/assistant/agent-tasks` | 当前账号列表；project_id 可选、limit≤100、offset、view=tasks/calls/all（默认业务 tasks 排除 tool_call）；活跃业务优先；返回真实 total；无项目表示本人全部，不混入他人 |
-| GET | `/assistant/agent-tasks/{task_id}` | reported_status/status、当前动作、真实心跳、活跃调用、问题与关联；超过60秒未有心跳的 active 状态派生 unknown，保留最后 reported_status |
+| GET | `/assistant/agent-tasks/{task_id}` | reported_status/status、当前动作、真实心跳、活跃调用、问题与关联；active 状态按宽限派生 unknown（running 600 秒、waiting_tool 90 秒），保留 last_heartbeat_at/reported_status/liveness/heartbeat_state/heartbeat_grace_sec |
 | GET | `/assistant/agent-tasks/{task_id}/events` | limit≤200；缺省最近事件倒序；before_seq 读取更早，after_seq 读取之后事件升序；两游标不能同时使用 |
 | POST | `/assistant/agent-tasks/{task_id}/start` | title/project_id/scope/environment；外部Agent任务登记，重复ID不得改变身份；项目必须真实可见 |
 | POST | `/assistant/agent-tasks/{task_id}/event` | event_id/summary/status/evidence/phase/next_action/scope/environment/startup_delivered；当前动作、等待、暂停、结束等显式客户端事件；活跃工具未核对不能宣称结束 |

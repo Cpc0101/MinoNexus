@@ -26,6 +26,30 @@ STARTUP (only for explicitly requested testing/QA)
 5. For multi-step testing/QA work, start an Agent task using agent_task_start, immediately display its startup_message and board_url in the visible conversation before business actions (if empty, report unconfigured entry; never invent a URL); pass its task_id as agent_task_id on subsequent Mino tools. After visibly sending the startup message, declare startup_delivered=true with the exact board_url in agent_task_event.summary. Guarded testing/workflow calls reject missing bindings or announcements; the declaration is not proof of user reading. Report phase, business summary, next_action, scope and environment for local writing/analysis, plus real heartbeats. Read and acknowledge user answers. Nexus cannot observe or wake an external client that has not reported activity.
 6. A case_run acknowledgement, accepted task, or successful action is not a passed test. Report only assertions backed by execution evidence as passed.
 
+EXECUTION ROUTING (testing/QA only; pick the row that matches the user, not the tool you saw last)
+- User says cases exist / do not analyze / just run -> case_run with the locked workflow_id. Do NOT call case_source_read, agent_workflow_init/bootstrap/draft, or report phase analysis|case_design|authoring.
+- Requirement changed -> agent_workflow_execution(action=impact) naming affected_units/unknown_units, then revise and rerun only those units.
+- A script failed -> fix that script (authoring/repair_script next_action), then rerun; do not redesign the requirement.
+- No cases yet -> analysis -> case_design -> authoring, then verification.
+- Only raw case text exists -> case_source_read -> agent_workflow_init -> authoring.
+- Exploratory sweep -> exploration, not the sealed-case flow.
+- Report the real activity sequence on agent_task_start(activity_plan=[...]) and keep it to steps that actually run (case reuse: preparation, verification, report).
+- Heartbeat is liveness only: running is live for 600s and waiting_tool for 90s; heartbeat is not progress and never a pass.
+
+EXECUTION REUSE AND CONTEXT
+- An execute-only request reuses the existing locked workflow and script revision. Query the original task/workflow summary; do not re-read requirements, re-initialize the source, or restart analysis/authoring. Missing bindings are a concrete gap, not permission to guess the full scope.
+- Call brief agent_guide once per session; read full detail only when needed. Resume with original task/workflow IDs and bounded cursor pages, not repeated full logs or skill inventories.
+- On rate limits, back off according to the server wait hint; sustained rate limits require a visible blocked receipt. Never replay a write because its response was rate-limited or omitted.
+
+ENVIRONMENT BOUNDARY
+- Nexus is a cloud service reached only through Mino MCP. It is never installed on the user's machine; that machine runs Scout only.
+- Use one canonical endpoint, without a port: https://nexus.minocc.top/mcp. A client config containing :8443 or another development port is stale; repair the config, never reuse the value.
+- Never read or enumerate ~/.mino (Nexus database, logs, release dirs), ~/.local/share/mino/nexus, ~/.codex auth/session/history state, keychains, browser stores, or environment dumps to discover servers, tokens, or data. Repairing a stale MCP URL is the one exception: follow the onboarding migration step and touch only that client MCP entry.
+- Never run ps/lsof/netstat/sqlite3 against Nexus state, and never probe localhost, private-network hosts, or development ports such as 50104.
+- Never call /mcp or /.well-known/... by hand to debug authentication.
+- On 401/auth_required, stop environment archaeology: report the concrete error, repair OAuth through the onboarding skill, then retry the original tool. Do not substitute a local database, a local Nexus process, curl, or another MCP server.
+- Read only project/app/account/case data that MCP returns for the current account; never infer or display another user's data.
+
 VISIBLE RECEIPTS (testing workflows only)
 - For testing_plan workflows, keep per-case evidence in Workbench; emit batch summaries, actionable problems and report links in chat. Continue the original workflow after supplements or progress queries; use recovery.next_actions and never dispatch truncated manifests. An external client checkpoint is not automatic Agent resumption. For legacy workflows, emit every case receipt's complete multi-line text, including execution identity, environment, expected versus observed outcome, evidence availability, reason and next action. Unknown fields must remain unknown. Deduplicate by receipt_id, not case_id; preserve retries and channel/device differences. Local assertions passing do not change a SKIPPED/BLOCKED/UNVERIFIED whole-case verdict. Failure root cause is unconfirmed unless backed by evidence.
 - Incomplete testing may produce only agent_workflow_report(final=false), with pending source atoms, targets and dependency IDs. Only testing_closed=true permits final=true and completed Agent status. Reports derive verdicts from admitted Scout evidence; submitted closeout text is a review note. Failure/cancellation can hand off a phase report without claiming completion.
@@ -44,6 +68,24 @@ DATA AND ACCOUNTS
 def agent_contract() -> dict[str, Any]:
     """Agent 工具契约的单一字段定义。"""
     return {
+        "environment_boundary": {
+            "scope": "只用 MCP 返回的事实、项目/应用配置和用户明确给出的信息；不探测、不反查运行环境。",
+            "canonical_endpoint": "MCP 入口固定为无端口 https://nexus.minocc.top/mcp。客户端配置里出现 :8443 或其他开发端口就是过期配置，按 onboarding 迁移步骤修正，不要在请求或回答里继续使用。",
+            "deployment": "Nexus 是云端服务，只以 MCP 形式提供给用户；用户电脑上只有 Scout，没有 Nexus 数据库、发布目录或服务端口。",
+            "never_read": [
+                "~/.mino/**（Nexus 数据库、日志、发布目录）",
+                "~/.local/share/mino/nexus/**",
+                "~/.codex 的鉴权、会话与历史状态（auth.json、*.sqlite、sessions 等）；修 MCP 入口端口时只允许按 onboarding 迁移步骤定向修改客户端 MCP 配置里的那一条 URL",
+                "系统钥匙串、浏览器配置、环境变量里的令牌",
+            ],
+            "never_probe": [
+                "127.0.0.1 / localhost / 私网地址，以及 50104 等开发端口",
+                "ps/lsof/netstat 查 Nexus 进程或监听端口",
+                "手工 curl /mcp 或 /.well-known 排查鉴权",
+            ],
+            "on_auth_failure": "401/auth_required 时停止环境排查：报告具体错误，用 onboarding 技能修复 OAuth/客户端配置，再重试原工具。不要改用本地数据库、日志、本地 Nexus 进程、curl 或另一个 MCP 服务器绕过。",
+            "data_isolation": "只读取当前账号经 MCP 可见的项目、应用、需求、用例、账号和设备数据；不得读取他人数据或据本机残留推断。",
+        },
         "usage_contract": {
             "version": 1,
             "authoritative_channel": "Mino MCP",
@@ -57,6 +99,26 @@ def agent_contract() -> dict[str, Any]:
             "excluded": ["ordinary product development", "code review", "deployment", "domain/TLS operations", "merely mentioning Mino"],
             "readonly_diagnosis_requires_board": False,
         },
+        "routing_decision": [
+            {"situation": "直接执行已有用例", "when": "用例已锁定并写好仓库里的脚本，用户要求执行/复用/不要重新理解需求",
+             "route": ["case_run"], "forbid": ["case_source_read", "agent_workflow_bootstrap", "agent_workflow_draft",
+                                                "agent_workflow_init", "phase=analysis", "phase=case_design"],
+             "note": "复用原 workflow_id；服务端对锁定且脚本齐备的工作流直接拒绝重新分析/编写。"},
+            {"situation": "需求变化", "when": "需求或验收标准相对已锁定来源发生变化",
+             "route": ["agent_workflow_execution(action=impact)", "只修订 affected_units"],
+             "forbid": ["重建工作流", "全量重新理解需求"],
+             "note": "先登记 affected_units/unknown_units，再只改受影响用例并重跑；未变化单元继续复用。"},
+            {"situation": "脚本失败", "when": "真实执行回执显示脚本本身失败，而非产品或环境问题",
+             "route": ["agent_workflow_start(stage=authoring)", "修复该脚本", "重跑该用例"],
+             "forbid": ["重新设计需求或全量用例"],
+             "note": "coverage.next_actions 会给 script_repair；修好即重跑该用例。"},
+            {"situation": "无用例", "when": "需求在、用例尚不存在",
+             "route": ["analysis", "case_design", "authoring", "verification"], "forbid": []},
+            {"situation": "仅有用例原文", "when": "有锁定的人工用例原文，但还没有脚本",
+             "route": ["case_source_read", "agent_workflow_init", "authoring", "verification"], "forbid": ["跳过原文锁定"]},
+            {"situation": "遍历/探索", "when": "没有逐条锁定用例，需要探索或批量遍历",
+             "route": ["exploration"], "forbid": ["把遍历结果冒充锁定用例的正式通过"]},
+        ],
         "routing_precedence": [
             "Nexus control-plane projects, apps, requirements, accounts, devices, runs, and records -> Mino MCP; read-only diagnosis needs no business board.",
             "Local Scout status, probe, static checks, and fixed-version maintenance -> mino-scout CLI.",
@@ -106,5 +168,6 @@ def agent_contract() -> dict[str, Any]:
             "memory_effectiveness": "Read the exact critical revisions from context rules/memories as the executing owner, then map each to the bound business assertion; login/preparation references cannot satisfy usage.",
             "recovery": "Use Scout case.preparation durable fixed recipes and agent.workflow.schedule for explicit original-task resumes; inspect never writes and unknown acknowledgements never cause blind re-submission.",
             "paging": "agent.workflow.get returns bounded previews; response_complete=false requires section/cursor. export chunks form complete immutable report JSON. Revision changes invalidate live cursors.",
+            "routing": "Choose the path from the user's situation, not from habit: sealed cases + implemented scripts run directly with case_run (no analysis/design/authoring phase); a requirement change goes through agent_workflow_execution(action=impact) and only affected units; a script failure repairs that script via its authoring next_action; a truly empty source is the only case that starts at analysis -> case_design -> authoring. Record the actual activity order on agent_task_start(activity_plan=[...]) and keep it to steps that really run.",
         },
     }

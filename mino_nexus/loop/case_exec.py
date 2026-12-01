@@ -170,7 +170,6 @@ def _run_case_list(
     cases: list[dict[str, Any]],
     doc: dict[str, Any],
 ) -> None:
-    from mino_nexus.casework.run_write_safety import protected
     from mino_nexus.loop.device_run_continuity import (
         continuity_blockers,
         get_sn_state,
@@ -194,15 +193,28 @@ def _run_case_list(
             run_store.patch_case(run_id, str(case.get("case_id") or ""), target_sn=str(case.get("sn") or ""),
                                  status="cancelled", reason_code="task_cancelled", execution_started="no", execution_unit_id=str(case.get("execution_unit_id") or ""))
             continue
-        if protected(run_id, sn=str(case.get("sn") or doc.get("sn") or "")):
-            for untouched in cases[case_seq:]:
-                if str(untouched.get("status") or "pending") not in ("pending", "running"):
-                    continue
-                run_store.patch_case(run_id, str(untouched.get("case_id") or ""),
-                    target_sn=str(untouched.get("sn") or ""), status="blocked",
-                    summary="前序动作停止未确认，本条未执行；设备与账号资源仍隔离",
-                    reason_code="resource_isolated", execution_started="no", resource_isolated=True, execution_unit_id=str(untouched.get("execution_unit_id") or ""))
-            break
+        case_sn = str(case.get("sn") or doc.get("sn") or "")
+        # Web lanes are independent browser units. An unsettled write fences only
+        # the attempt that produced it; other lanes keep running instead of the
+        # whole run stalling behind one unknown action. Shared physical devices
+        # stay SN-wide because they have a single console state.
+        from mino_nexus.records.write_state import blocking_actions, case_attempt_scopes
+        from mino_nexus.contract.execution.device import is_web_slot
+        platform = str((doc.get("platforms_by_sn") or {}).get(case_sn) or doc.get("platform") or "")
+        current = run_store.get(run_id) or doc
+        blockers = blocking_actions(
+            current, sn=case_sn,
+            case_id=str(case.get("case_id") or ""),
+            execution_unit_id=str(case.get("execution_unit_id") or ""),
+            web=is_web_slot(case_sn, platform),
+            attempt_scopes=case_attempt_scopes(current))
+        if blockers:
+            run_store.patch_case(run_id, str(case.get("case_id") or ""),
+                target_sn=str(case.get("sn") or ""), status="blocked",
+                summary="前序动作停止未确认，本条未执行；设备与账号资源仍隔离",
+                reason_code="resource_isolated", execution_started="no", resource_isolated=True,
+                execution_unit_id=str(case.get("execution_unit_id") or ""))
+            continue
         cid = str(case.get("case_id") or "")
         sn = str(case.get("sn") or doc.get("sn") or "")
         from mino_nexus.contract.execution.task_target import for_device

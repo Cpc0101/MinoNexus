@@ -4,6 +4,9 @@ import json
 import os
 import sys
 import tempfile
+import time
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -96,6 +99,134 @@ def main():
                 row.state = locked
             accepted = execute('fixture-owner', 'debug_case_execute', {'agent_task_id': 'business'})
             assert not accepted.get('isError') and calls[-1][2] == {}
+            from mino_nexus.assistant.agent_tasks import GRACE_SECONDS
+            from mino_nexus.contract.workflow_results import TARGET_KEYS
+            from mino_nexus.models.agent_task import AgentTask
+            assert GRACE_SECONDS == {'running': 600, 'waiting_tool': 90}, GRACE_SECONDS
+            implemented = deepcopy(locked)
+            implemented['execution_receipts'] = {'A': [{
+                'unit': 'A', 'implemented': True, 'inputs_hash': '',
+                'target': {key: implemented['target_matrix'][0][key] for key in TARGET_KEYS}}]}
+            with session_scope() as db:
+                db.add(AgentWorkflow(owner_user_id='routing-owner', workflow_id='wf', state=implemented,
+                                     revision=0, updated_at=tasks.now()))
+            from mino_nexus.contract.agent_workflow import pending_impact_units
+            impact = {'created_at': '2026-12-01T00:00:00Z', 'affected_units': ['A']}
+            assert pending_impact_units({'testing_impacts': [impact], 'attempts': []}) == {'A'}
+            repaired_impact = {'testing_impacts': [impact], 'attempts': [
+                {'unit': 'A', 'stage': 'authoring', 'outcome': 'complete', 'finished_at': '2026-12-01T00:01:00Z'}]}
+            assert pending_impact_units(repaired_impact) == set()
+            reopened = {**repaired_impact, 'testing_impacts': [impact, {**impact, 'created_at': '2026-12-01T00:02:00Z'}]}
+            assert pending_impact_units(reopened) == {'A'}
+            tasks.create('routing-owner', 'empty-progress', 'Dependency completion fixture',
+                         source='nexus_agent', activity_plan=['preparation', 'verification'],
+                         activity_dependencies={'verification': ['preparation']})
+            try:
+                tasks.mutate('routing-owner', 'empty-progress', 'event',
+                             {'event_id': 'early-completion', 'summary': 'Completed without activity receipts', 'status': 'completed'})
+            except ValueError as exc:
+                assert str(exc) == 'Activity plan is not completed'
+            else:
+                raise AssertionError('Empty activity progress bypassed completion gate')
+            active_design, _ = transition(locked, 'start', 'active-design', {
+                'attempt_id': 'write-active', 'unit': 'A', 'stage': 'authoring', 'action': 'Implement locked case'}, tasks.now())
+            tasks.create('routing-owner', 'active-design', 'Authoring fixture')
+            with session_scope() as db:
+                db.add(AgentWorkflow(owner_user_id='routing-owner', workflow_id='active-design', state=active_design,
+                                     revision=0, updated_at=tasks.now()))
+                task_row = db.get(AgentTask, ('routing-owner', 'active-design'))
+                task_row.state = {**task_row.state, 'links': [{'kind': 'workflow', 'id': 'active-design'}]}
+            design_event = {'event_id': 'writing', 'summary': 'Writing script', 'phase': 'authoring'}
+            writing = tasks.mutate('routing-owner', 'active-design', 'event', design_event)
+            assert writing['presentation']['phase'] == 'authoring'
+            assert 'authoring' in [a['phase'] for a in writing['presentation']['activities']]
+            completed_design, _ = transition(active_design, 'finish', 'active-design', {
+                'attempt_id': 'write-active', 'outcome': 'complete', 'evidence': ['fixture-script']}, tasks.now())
+            with session_scope() as db:
+                db.get(AgentWorkflow, ('routing-owner', 'active-design')).state = completed_design
+            repeated = tasks.mutate('routing-owner', 'active-design', 'event', design_event)
+            assert repeated['presentation']['phase'] == 'verification', repeated['presentation']
+            assert 'authoring' not in [a['phase'] for a in repeated['presentation']['activities']]
+            gate_state, gate = transition(implemented, 'start', 'wf', {
+                'attempt_id': 'gate', 'unit': 'A', 'stage': 'analysis', 'action': 're-read requirement'}, tasks.now())
+            assert gate['allowed'] is False and gate['reason'] == 'design_not_required', gate
+            assert gate['next'] == 'case_run', gate
+            tasks.create('routing-owner', 'implemented', 'Sealed implemented workflow')
+            with session_scope() as db:
+                row = db.get(AgentTask, ('routing-owner', 'implemented'))
+                row.state = {**row.state, 'links': [{'kind': 'workflow', 'id': 'wf'}],
+                             'activity_plan': ['analysis', 'case_design', 'authoring',
+                                               'preparation', 'verification', 'report']}
+            declared_plan = tasks.get('routing-owner', 'implemented')['presentation']
+            assert [a['phase'] for a in declared_plan['activities']] == ['preparation', 'verification', 'report'], declared_plan
+            assert not declared_plan['activities'][0].get('derived'), declared_plan
+            try:
+                tasks.mutate('routing-owner', 'implemented', 'event',
+                             {'event_id': 'analysis', 'summary': 'Re-read requirement', 'phase': 'analysis'})
+            except ValueError as exc:
+                assert str(exc).startswith('design_not_required'), exc
+            else:
+                raise AssertionError('Analysis accepted for a sealed, fully implemented workflow')
+            rerun = tasks.mutate('routing-owner', 'implemented', 'event',
+                                 {'event_id': 'run', 'summary': 'Run locked cases', 'phase': 'verification'})
+            assert rerun['presentation']['phase'] == 'verification'
+            tasks.mutate('plan-owner', 'run-only', 'event',
+                         {'event_id': 'prep-start', 'summary': 'Prepare', 'phase': 'preparation', 'activity_status': 'running'})
+            try:
+                tasks.mutate('plan-owner', 'run-only', 'event',
+                             {'event_id': 'verify-early', 'summary': 'Verify', 'phase': 'verification', 'activity_status': 'running'})
+            except ValueError as exc:
+                assert str(exc) == 'Activity dependencies not completed', exc
+            else:
+                raise AssertionError('Sequential activity dependencies were not enforced')
+            tasks.mutate('plan-owner', 'run-only', 'event',
+                         {'event_id': 'prep-done', 'summary': 'Prepared', 'phase': 'preparation', 'activity_status': 'completed'})
+            sequential = tasks.mutate('plan-owner', 'run-only', 'event',
+                                      {'event_id': 'verify-start', 'summary': 'Verify', 'phase': 'verification', 'activity_status': 'running'})
+            assert [a['status'] for a in sequential['presentation']['activities']] == ['completed', 'running', 'pending']
+            tasks.create('routing-owner', 'liveness', 'Liveness fixture')
+
+            def rebase(age_sec, status):
+                with session_scope() as db:
+                    row = db.get(AgentTask, ('routing-owner', 'liveness'))
+                    row.state = {**row.state, 'status': status,
+                                 'last_heartbeat_at': (datetime.now(timezone.utc) - timedelta(seconds=age_sec))
+                                 .isoformat().replace('+00:00', 'Z')}
+                return tasks.get('routing-owner', 'liveness')
+            long_running = rebase(599, 'running')
+            assert long_running['liveness'] == 'active' and long_running['status'] == 'running', long_running
+            assert long_running['heartbeat_grace_sec'] == 600
+            stale = rebase(601, 'waiting_tool')
+            assert stale['liveness'] == 'stale' and stale['status'] == 'unknown', stale
+            assert stale['reported_status'] == 'waiting_tool' and stale['heartbeat_state'] == 'stale'
+            tool_running = rebase(60, 'waiting_tool')
+            assert tool_running['liveness'] == 'active' and tool_running['status'] == 'waiting_tool', tool_running
+            tasks.create('routing-owner', 'heartbeat', 'Heartbeat recovery fixture')
+            heartbeat_calls = {'attempts': 0, 'ok': 0}
+            real_mutate = tasks.mutate
+
+            def flaky(owner, task_id, operation, args):
+                if operation == 'heartbeat':
+                    heartbeat_calls['attempts'] += 1
+                    if heartbeat_calls['attempts'] == 1:
+                        raise RuntimeError('transient heartbeat write failure')
+                    heartbeat_calls['ok'] += 1
+                return real_mutate(owner, task_id, operation, args)
+
+            import logging
+            from mino_nexus.assistant.agent_task_runtime import bound
+            logger = logging.getLogger('mino_nexus.assistant.agent_task_runtime')
+            previous_level = logger.level
+            logger.setLevel(logging.CRITICAL)
+            try:
+                with patch.object(tasks, 'mutate', flaky), patch(
+                        'mino_nexus.assistant.agent_task_runtime.HEARTBEAT_INTERVAL_SEC', 0.05):
+                    with bound('routing-owner', 'heartbeat', heartbeat=True):
+                        time.sleep(0.8)
+            finally:
+                logger.setLevel(previous_level)
+            assert heartbeat_calls['ok'] >= 2, heartbeat_calls
+            assert tasks.get('routing-owner', 'heartbeat')['status'] == 'running'
             tasks.create('other-owner', 'foreign', 'Other scope')
             rejected({'agent_task_id': 'foreign'}, 'agent_task_binding_invalid')
             tasks.create('fixture-owner', 'finished', 'Finished task')
@@ -142,7 +273,7 @@ def main():
             assert legacy_view['status'] == 'waiting_agent' and not legacy_view['questions'][0]['actionable']
             assert legacy_view['questions'][0]['status'] == 'open'  # projection never fabricates acknowledgement
             assert next(item for item in tasks.listing('fixture-owner')['items'] if item['task_id'] == 'business')['pending_questions'] == 0
-        print('PASS: task binding and announcement gates precede side effects; source drafting gate; owned business projection; question state; persistent link receipts; diagnostic filtering; latest/incremental event pagination')
+        print('PASS: task binding and announcement gates precede side effects; source drafting gate; sealed-workflow rerun routing; sequential activity dependencies; heartbeat grace and pulse recovery; owned business projection; question state; persistent link receipts; diagnostic filtering; latest/incremental event pagination')
         print('No device/UI execution or client-display claim.')
 
 

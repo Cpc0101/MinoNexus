@@ -10,6 +10,8 @@ from uuid import uuid4
 from mino_nexus.assistant import agent_tasks as tasks
 
 current = ContextVar("agent_task", default=None)
+HEARTBEAT_INTERVAL_SEC = 20
+HEARTBEAT_MAX_INTERVAL_SEC = 60
 
 
 @contextmanager
@@ -20,12 +22,17 @@ def bound(owner, task_id, heartbeat=False):
     worker = None
     if heartbeat:
         def pulse():
-            while not stop.wait(20):
+            delay = HEARTBEAT_INTERVAL_SEC
+            while not stop.wait(delay):
                 try:
                     tasks.mutate(owner, task_id, "heartbeat", {})
                 except Exception:
-                    # Failure leaves the previous heartbeat visible, never a false renewal.
-                    return
+                    # A transient write failure must not end the pulse: Nexus would
+                    # then age out a live task. Widen the retry instead of returning.
+                    logging.getLogger(__name__).warning("Agent task heartbeat failed: %s", task_id, exc_info=True)
+                    delay = min(delay * 2, HEARTBEAT_MAX_INTERVAL_SEC)
+                    continue
+                delay = HEARTBEAT_INTERVAL_SEC
         worker = Thread(target=pulse, name="agent-task-heartbeat", daemon=True)
         worker.start()
     try:

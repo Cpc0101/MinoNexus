@@ -1,7 +1,7 @@
 """Human-readable facts from owned, explicitly linked ledgers."""
 from copy import deepcopy
 from mino_nexus.contract.agent_question_policy import internal_question
-from mino_nexus.contract.agent_workflow import summary
+from mino_nexus.contract.agent_workflow import summary, pending_impact_units
 from mino_nexus.contract.case_receipts import project as receipts
 from mino_nexus.models.agent_workflow import AgentWorkflow
 from mino_nexus.models.run import AppRegressionRun
@@ -10,10 +10,55 @@ LABELS = {'analysis': '理解需求', 'case_design': '设计人工用例', 'auth
           'preparation': '准备环境与数据', 'verification': '正式测试', 'report': '交付报告',
           'exploration': '遍历与探索测试', 'impact_analysis': '分析需求变更'}
 
+_DERIVATION_ORDER = ('analysis', 'authoring', 'preparation', 'verification')
+
+
+def _derived_activities(workflow_state, cov):
+    """Recover the real activity combination from a linked workflow when none was declared.
+
+    Only a locked workflow gives a trustworthy sequence: while the source is still
+    being drafted the work is design, and a closed run only delivers the report.
+    """
+    if not workflow_state.get('expected_units'):
+        return None
+    if not workflow_state.get('source_read_id'):
+        return ['analysis', 'case_design']
+    if cov.get('testing_closed') and not pending_impact_units(workflow_state):
+        return ['report']
+    stages = {row.get('stage') for row in cov.get('next_actions') or []}
+    stages.update(row.get('stage') for row in workflow_state.get('attempts', []) if not row.get('outcome'))
+    if pending_impact_units(workflow_state):
+        stages.update({'analysis', 'authoring'})
+    steps = [stage for stage in _DERIVATION_ORDER if stage in stages]
+    if 'exploration' in stages:
+        steps.append('exploration')
+    return steps + ['report']
+
+
+DESIGN_STAGES = {'analysis', 'case_design', 'authoring'}
+
+
+def _design_open(workflow_state, cov):
+    """True when a linked, sealed workflow still has design work for some unit.
+
+    Used to keep an agent's declared activity plan honest: a plan that still
+    promises 理解需求/编写 for a run-only workflow would show steps the server
+    refuses to accept.
+    """
+    if not workflow_state.get('expected_units') or not workflow_state.get('source_read_id'):
+        return None
+    if pending_impact_units(workflow_state):
+        return True
+    if any(row.get('stage') in DESIGN_STAGES for row in cov.get('next_actions') or []):
+        return True
+    return any(not row.get('outcome') and row.get('stage') in DESIGN_STAGES
+               for row in workflow_state.get('attempts') or [])
+
 
 def project(db, row):
     state = row.state
-    workflows, execution = [], None
+    workflows, execution, derived = [], None, None
+    design_open = False
     for ref in reversed(state.get('links', [])):
         if ref['kind'] == 'workflow':
             workflow = db.get(AgentWorkflow, (row.owner_user_id, ref['id']))
@@ -34,6 +79,12 @@ def project(db, row):
                     'pages': facts['pages'], 'response_complete': facts['response_complete'],
                     'pending_questions': sum(not q.get('answer') for q in full['help_requests']),
                     'active_attempts': [a for a in full['attempts'] if not a['outcome']][-10:]})
+                if derived is None:
+                    derived = _derived_activities(workflow_state, full['coverage'])
+                # None means the source is not locked yet: the real sequence is still design.
+                pending = _design_open(workflow_state, full['coverage'])
+                if pending is None or pending:
+                    design_open = True
         elif ref['kind'] == 'execution' and execution is None:
             run = db.get(AppRegressionRun, ref['id'])
             if run and run.owner_user_id == row.owner_user_id:
@@ -51,8 +102,13 @@ def project(db, row):
             attempt = flow['active_attempts'][-1]
             phase = attempt['stage']
             action = f"{attempt['unit']}：{attempt['action']}"
+    if derived is not None and phase not in derived and state['status'] not in {'completed', 'failed', 'cancelled'}:
+        # A stale phase declaration cannot override the linked workflow's pending work.
+        phase = derived[0]
+        action = ''
     active = (execution or {}).get('active_cases', [])
     if active:
+        phase = 'verification'
         action = '；'.join(f"{c['case_id']}：{c['step'] or '设备未上报具体步骤'}" for c in active[:3])
     workflow_questions = [q for flow in workflows for q in flow['help_requests'] if not q.get('answer')]
     actionable = [q for q in state.get('questions', []) if not internal_question(q.get('missing'))]
@@ -72,11 +128,22 @@ def project(db, row):
         from mino_nexus.models.project import App
         app = db.get(App, target['app_id'])
         environment = ' · '.join([app.name if app else target['app_id'], target['platform'], target['environment']])
-    return {'activities': [{'phase': step, 'label': LABELS[step],
-                                 **({'status': state.get('activity_progress', {}).get(step, 'pending'),
-                                     'depends_on': state['activity_dependencies'][step]}
-                                    if state.get('activity_dependencies') is not None else {})}
-                           for step in (state.get('activity_plan') or [])],
+    declared = state.get('activity_plan') or []
+    if declared and derived is not None and not design_open:
+        declared = [step for step in declared if step not in DESIGN_STAGES]
+    if declared:
+        activities = [{'phase': step, 'label': LABELS[step],
+                       **({'status': state.get('activity_progress', {}).get(step, 'pending'),
+                           'depends_on': [dependency for dependency in state['activity_dependencies'][step] if dependency in declared]}
+                          if state.get('activity_dependencies') is not None else {})}
+                      for step in declared]
+    elif derived is not None:
+        activities = [{'phase': step, 'label': LABELS[step],
+                       'derived': True}
+                      for step in derived]
+    else:
+        activities = []
+    return {'activities': activities,
             'target': target, 'phase': phase, 'phase_label': LABELS.get(phase, '阶段尚未上报'),
             'action': action or '尚未收到业务进度上报', 'next_action': next_action or '下一步尚未上报',
             'scope': state.get('scope') or (workflows[0]['scope'] if workflows else state['title']),

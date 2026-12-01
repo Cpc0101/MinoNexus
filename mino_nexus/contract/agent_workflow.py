@@ -282,6 +282,20 @@ def _scope(state: dict) -> dict:
     return {"kind": kind, "selected": selected, "reason": reason, "expected": expected}
 
 
+def pending_impact_units(state: dict) -> set[str]:
+    pending = set()
+    for impact in state.get("testing_impacts", []):
+        created = datetime.fromisoformat(impact["created_at"].replace("Z", "+00:00"))
+        for unit in impact.get("affected_units") or []:
+            repaired = any(attempt["unit"] == unit and attempt["stage"] == "authoring"
+                           and attempt.get("outcome") == "complete" and attempt.get("finished_at")
+                           and datetime.fromisoformat(attempt["finished_at"].replace("Z", "+00:00")) >= created
+                           for attempt in state.get("attempts", []))
+            if not repaired:
+                pending.add(unit)
+    return pending
+
+
 def coverage(state: dict) -> dict:
     scope = _scope(state)
     expected = state["expected_units"] if "expected_units" in state else state["units"]
@@ -1041,6 +1055,19 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             return state, {"allowed": False, "reason": "attempt_in_progress", "attempt_id": active["attempt_id"], "time_budget": time_budget(state, now),
                            "requires_visible_receipt": bool(time_budget(state, now)["overdue_attempts"]),
                            "next": "read_existing_attempt"}
+        # A sealed source plus fully implemented scripts means design work is a
+        # rerun, not a redesign. Only a declared change re-opens analysis for the
+        # units it names; verified units never re-enter analysis.
+        if stage in {"analysis", "authoring"}:
+            progress = coverage(state)
+            entries = [row for row in progress["next_actions"] if row["unit"] == unit]
+            impacted = pending_impact_units(state)
+            if not any(row["stage"] in {"analysis", "authoring"} for row in entries) and unit not in impacted:
+                return state, {"allowed": False, "reason": "design_not_required",
+                               "unit": unit, "stage": stage,
+                               "next": "case_run" if progress["verification_missing"] else "report",
+                               "coverage": progress,
+                               "message": "用例范围已锁定且该用例脚本已齐备：直接 case_run 复用现有工作流，不要再进入分析或编写。需求变化先 agent_workflow_execution(action=impact) 登记影响，再只修订受影响用例；脚本缺陷只修脚本。"}
         unknown = [a for a in summary(state)["unresolved_writes"] if a["unit"] == unit]
         if writes and unknown:
             return state, {"allowed": False, "reason": "write_outcome_unknown", "attempts": unknown, "next": "reconcile_existing_task"}

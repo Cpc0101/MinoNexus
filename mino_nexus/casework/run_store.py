@@ -1035,6 +1035,8 @@ def refresh_scout_case(record: dict[str, Any], **fields: Any) -> dict[str, Any]:
                     or summary.get("state") == "interrupted"):
                 doc.setdefault("write_safety", {}).setdefault("scout:" + indexed.attempt_id, {
                     "state": "isolated", "sn": indexed.sn, "attempt_id": indexed.attempt_id,
+                    "case_id": str(case.get("case_id") or ""),
+                    "execution_unit_id": str(case.get("execution_unit_id") or ""),
                     "reason_code": "write_outcome_unknown", "stop_confirmed": False,
                 })
             # No admission, resource release, status recomputation, or finish timestamp change.

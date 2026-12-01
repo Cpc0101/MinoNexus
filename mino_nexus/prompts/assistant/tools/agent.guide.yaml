@@ -4,10 +4,16 @@ description: 用户明确要求测试/QA时，外部agent先调用；Agent按明
 route: GET /assistant/agent-guide
 risk: read
 async: false
-version: 1
+version: 2
 params_schema:
   type: object
-  properties: {}
+  additionalProperties: false
+  properties:
+    detail:
+      type: string
+      enum: [brief, full]
+      default: brief
+      description: brief 只返回路由与硬约束；需要完整规则、边界条目和测试扩展说明时传 full。
 result_pick:
 - data
 card: answer

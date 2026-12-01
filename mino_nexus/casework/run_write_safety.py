@@ -70,7 +70,22 @@ def begin(task_id: str, request, *, node_id: str, scout_process_generation: str 
                 assert_current(task_id, request.sn, db=db)
             except ValueError as exc:
                 raise WriteAdmissionError(str(exc)) from exc
-        blockers = unresolved(doc, request.sn)
+        from mino_nexus.records.write_state import blocking_actions, case_attempt_scopes
+        from mino_nexus.contract.execution.device import is_web_slot
+        from mino_nexus.platform.llm import dispatch_log
+        ctx = dispatch_log.ctx()
+        case_id = str(ctx.get("case_id") or "")
+        attempt_id = ""
+        execution_unit_id = ""
+        for case in doc.get("cases") or []:
+            if case_id and str(case.get("case_id") or "") == case_id:
+                attempt_id = str(case.get("attempt_id") or "")
+                execution_unit_id = str(case.get("execution_unit_id") or "")
+                break
+        web = is_web_slot(request.sn, str(getattr(request, "platform", "") or ""))
+        blockers = blocking_actions(doc, sn=request.sn, case_id=case_id,
+                                    execution_unit_id=execution_unit_id, web=web,
+                                    attempt_scopes=case_attempt_scopes(doc))
         if blockers:
             raise WriteAdmissionError("run_write_stopped", blocking_actions=[
                 {"action_ref": item.get("action_ref"), "capability_id": item.get("capability_id"), "state": item.get("state")}
@@ -81,7 +96,9 @@ def begin(task_id: str, request, *, node_id: str, scout_process_generation: str 
         values[key] = {"state": "pending", "sn": request.sn, "node_id": node_id,
                        "action_ref": {"run_id": request.run_id, "step_idx": request.step_idx},
                        "capability_id": request.capability_id, "stop_confirmed": False,
-                       "scout_process_generation": scout_process_generation}
+                       "scout_process_generation": scout_process_generation,
+                       "case_id": case_id, "execution_unit_id": execution_unit_id,
+                       "attempt_id": attempt_id}
         doc["write_safety"] = values
         try:
             run_store.put(doc)

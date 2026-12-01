@@ -70,6 +70,8 @@ def _project(row: dict[str, Any]) -> bool:
                 "reason_code": "write_outcome_unknown",
                 "stop_confirmed": stopped,
                 "attempt_id": row["attempt_id"],
+                "case_id": str(row.get("case_id") or ""),
+                "execution_unit_id": str((row.get("payload") or {}).get("execution_unit_id") or ""),
                 "record_ref": {"task_id": row["task_id"], "session_id": row["session_id"],
                                "attempt_id": row["attempt_id"], "node_id": row["node_id"]},
             }

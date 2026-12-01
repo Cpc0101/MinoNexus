@@ -67,14 +67,69 @@ def holder_reason(db, run_id: str, sn: str = "") -> dict:
             "open_actions": len(actions)}
 
 
+def web_capacity(sn: str) -> dict:
+    """Current lane pool for one Web SN; empty for shared physical devices."""
+    if not sn:
+        return {}
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.core.slots import web_lane_snapshot
+    from mino_nexus.resources.node_registry import get_registry
+    from mino_nexus.models.device_reservation import DeviceReservation
+    try:
+        with session_scope() as db:
+            from mino_nexus.models.device import Device
+            stored = db.get(Device, sn)
+            platform = str(getattr(stored, "platform", "") or "")
+            if platform != "web" and not str(sn).startswith("web"):
+                return {}
+            node, _ = get_registry().resolve(sn)
+            workloads = list(getattr(node, "device_workload", []) or []) if node else []
+            capacity = next((item for item in workloads
+                             if item.sn == sn and getattr(item, "lanes_total", None) is not None), None)
+            held = db.query(DeviceReservation).filter(
+                DeviceReservation.resource_key.startswith(f"web:{sn}:lane:", autoescape=True)).count()
+            pool = web_lane_snapshot(capacity, fallback_active=held)
+    except Exception:
+        return {}
+    return {"resource_class": f"web:{sn}", "lanes_total": pool["total"],
+            "lanes_free": pool["free"], "lanes_quarantined": pool["quarantined"],
+            "lanes_in_use": pool["active"], "heartbeat_reported": bool(pool["reported"])}
+
+
 def admission_block(run_id: str, sn: str = "") -> dict:
-    """Busy admission detail for schedulers. Coarse reason stays ``resource_busy`` / ``resource_isolated``."""
+    """Structured admission result: decision, retry budget and the exact conflict.
+
+    ``resource_isolated`` is not retryable by waiting: a human or agent must settle
+    the unknown write (stop audit or screenshot baseline) first. Capacity contention
+    is retryable after the holder finishes. Callers must surface this instead of
+    spinning on repeated admission attempts.
+    """
     from mino_nexus.core.database import session_scope
     with session_scope() as db:
         info = holder_reason(db, run_id, sn)
     code = str(info.get("reason_code") or "")
     coarse = "resource_isolated" if info.get("ledger_state") in {"pending", "isolated"} else "resource_busy"
-    return {"reason": coarse, "reason_code": code or coarse, "reason_detail": {k: v for k, v in info.items() if v not in (None, "", {}, [])}}
+    isolated = coarse == "resource_isolated"
+    capacity = web_capacity(sn)
+    detail = {k: v for k, v in info.items() if v not in (None, "", {}, [])}
+    if capacity:
+        detail["capacity"] = capacity
+    if isolated:
+        wait, retry_after, required = "写安全复核完成后可解除隔离", None, "task_write_safety_recheck"
+    else:
+        wait, retry_after, required = "持有资源的任务结束或释放后重试", 15, ""
+    return {"reason": coarse, "reason_code": code or coarse, "decision": "blocked",
+            "retryable": not isolated, "retry_after_sec": retry_after,
+            "wait_condition": wait, "required_action": required,
+            "conflict_key": str(sn or ""), "holder_run_id": str(info.get("holder_run_id") or run_id or ""),
+            "capacity": capacity, "reason_detail": detail}
+
+
+def _lease_holder_terminal(db, run_id: str) -> bool:
+    """True only when the lease holder is a known finished task (not an orphan)."""
+    from mino_nexus.models.run import AppRegressionRun
+    row = db.get(AppRegressionRun, run_id) if run_id else None
+    return bool(row is not None and str(row.status or "") not in {"running", "queued"})
 
 
 def _same_attempt(row, request) -> bool:
@@ -135,16 +190,39 @@ def claim_in_transaction(db, account_id=""):
     domains = db.query(ResourceDomain).filter_by(project_id=request["project_id"], env=request["env"], enabled=1).all()
     keys += ["domain:" + row.domain_id for row in domains if (not row.app_id or row.app_id == request["app_id"])
         and (not row.account_ids or account_id in row.account_ids)]
-    if protected(request["run_id"], db=db, sn=request["sn"]):
+    from mino_nexus.records.write_state import blocking_actions, case_attempt_scopes
+    ledger = blocking_actions(run.payload, sn=request["sn"],
+                              case_id=str(request.get("case_id") or ""),
+                              execution_unit_id=str(request.get("execution_unit_id") or ""),
+                              web=is_web,
+                              attempt_scopes=case_attempt_scopes(run.payload))
+    if ledger:
         info = holder_reason(db, request["run_id"], request["sn"])
-        return deny_claim("resource_isolated", info.get("reason_code") or "write_safety_isolated", **_without_code(info))
+        return deny_claim("resource_isolated", info.get("reason_code") or "write_safety_isolated",
+                          retryable=False, wait_condition="写安全复核完成后可解除隔离",
+                          **_without_code(info))
     for old in db.query(DeviceResourceLease).filter_by(sn=request["sn"]).all():
-        if old.run_id != request["run_id"] and (not is_web or protected(old.run_id, db=db, sn=str(old.sn or ''))):
-            isolated = protected(old.run_id, db=db, sn=str(old.sn or ""))
-            info = holder_reason(db, old.run_id, str(old.sn or ""))
-            code = info.get("reason_code") or ("write_safety_isolated" if isolated else "resource_device_lease_held")
-            return deny_claim("resource_busy", code, holder_isolated=isolated, sn=str(old.sn or ""),
-                              package_id=str(old.package_id or ""), **_without_code(info))
+        if old.run_id == request["run_id"]:
+            continue
+        if is_web:
+            # Web lanes are independent browser units governed by the lane pool
+            # (DeviceReservation). An SN-level lease or another run's isolated
+            # attempt must not fence this lane; only finished holders are reaped.
+            if not protected(old.run_id, db=db, sn=str(old.sn or "")) and _lease_holder_terminal(db, old.run_id):
+                db.delete(old)
+            continue
+        isolated = protected(old.run_id, db=db, sn=str(old.sn or ""))
+        if not isolated and _lease_holder_terminal(db, old.run_id):
+            # A finished run's lease was never settled. It cannot clear itself and
+            # would block this SN forever, so drop only provably terminal holders.
+            db.delete(old)
+            continue
+        info = holder_reason(db, old.run_id, str(old.sn or ""))
+        code = info.get("reason_code") or ("write_safety_isolated" if isolated else "resource_device_lease_held")
+        return deny_claim("resource_busy", code, holder_isolated=isolated, sn=str(old.sn or ""),
+                          package_id=str(old.package_id or ""), retryable=False,
+                          wait_condition=("写安全复核完成后可解除隔离" if isolated else "持有任务结束或释放后重试"),
+                          **_without_code(info))
     rows = {key: db.get(ExecutionResource, key) for key in keys}
     if is_web:
         # Runs started before per-case keys hold one run-wide row. Move only

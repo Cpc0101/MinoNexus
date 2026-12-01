@@ -25,7 +25,7 @@ def _workbench() -> dict[str, str]:
     }
 
 
-def agent_guide() -> dict[str, Any]:
+def _full_guide() -> dict[str, Any]:
     from mino_nexus.assistant.assistant_tools import all_tools
     from mino_nexus.contract.quality import digest
     catalog = {t['id'].replace('.', '_'): t for t in all_tools() if 'mcp' in (t.get('surfaces') or ['mcp'])}
@@ -42,12 +42,14 @@ def agent_guide() -> dict[str, Any]:
         "channel": "Mino MCP。工具名里的点写成下划线，例如 agent.guide 调用为 agent_guide。",
         "first_call": "明确测试/QA意图时先 agent_guide；普通研发和只读诊断不强制测试启动",
         "trigger": "Agent按用户明确测试/QA意图判断。普通产品研发、代码审查、部署、域名/TLS运维或仅提到Mino，不启动测试工作流、不锁定用例、不要求业务看板。控制面查询仍走MCP；只读诊断可省略agent_task_id。",
+        "execution_reuse": "用户明确只执行已有用例时，先查询并复用原任务/工作流与锁定范围，核对脚本版本、应用、端及环境；不重读需求、不重建来源、不重新分析或编写。没有原工作流时报告缺口，不能推断全集。失败仅修受影响脚本；需求变化先记录 impact。",
+        "context_budget": "每会话一次 brief guide，按需 full；续接只读原 task/workflow 的摘要与游标增量，不重复全量日志和技能。429 按等待提示退避，持续限流保留任务并报告，禁止重放写操作。",
         "agent_execution": {
             "tools": ["agent_task_start", "agent_task_event", "agent_task_heartbeat", "agent_task_question",
                       "agent_task_answer", "agent_task_acknowledge", "agent_task_link", "agent_task_target", "agent_task_get", "agent_task_events", "agent_task_list"],
             "contract": "仅用户明确要求的多步测试/QA任务开始先 agent_task_start，立即在可见对话展示 startup_message/board_url，通过 agent_task_event(startup_delivered=true,summary 含 board_url) 声明发送后再执行业务；该声明不证明用户已读。上报 phase/summary/next_action/scope/environment（明确应用、端与环境）。已有真实需求 ID 时用 agent_task_target 挂载应用/端/环境节点；同节点可挂多个任务，禁止猜测归属。空地址报告入口未配置。后续 Mino 工具调用带 agent_task_id；Nexus 自动记录真实调用起止、耗时与引用。客户端本地分析、写文件与其他工具不可见，必须显式 event 和实际心跳。测试和工作流入口缺少业务 task_id 则拒绝；只读独立调用归入技术诊断，不推断 Agent 运行。",
             "help": "question 立即登记问题；get 读取 answers 后 acknowledge，答案已读取不等于问题解决。Nexus 内置助手问题走原 request/revision 续接；外部 Agent 不可由服务端擅自唤醒。",
-            "liveness": "执行中超过60秒未有心跳状态为unknown，保留reported_status；心跳不证明设备动作或测试通过。暂停只能由执行方确认，不用UI点击伪造停止。",
+            "liveness": "心跳只表示 Agent 仍在本地推进，不证明设备动作或测试通过。状态 running 的宽限 600 秒、waiting_tool 的宽限 90 秒，超过后才记为 liveness=stale / status=unknown 并保留 reported_status；短暂本地推理或长工具调用不应被判失联。暂停只能由执行方确认，不用UI点击伪造停止。",
         },
         "testing_plan": {
             "available": 'agent_workflow_execution' in catalog,
@@ -200,3 +202,101 @@ def agent_guide() -> dict[str, Any]:
     )
     guide.update(agent_contract())
     return guide
+
+
+BRIEF_HINT = "细节规则用 agent_guide(detail='full') 读取；工具参数看 tools/list 的 inputSchema，不要凭记忆填字段。"
+BRIEF_WORKFLOW_CONTRACT = (
+    "先 case_source_list 取 generation，再 case_source_read 取得成功 read_id；agent_workflow_init 只传 source_read_id，"
+    "Nexus 按回执锁定 expected_units（必须等于回执全集，不得因 smoke 或 tests/ 现状缩小）。正式 case_run 只要带 script_targets "
+    "就必须同时传 workflow_id。coverage.missing / verification_missing 非空时只能报告 X/Y 和剩余 ID；只有 all_implemented=true "
+    "才是脚本全集写齐，只有 all_verified=true 才是正式全集通过。未完成只能 agent_workflow_report(final=false)，"
+    "testing_closed=true 才允许 final=true 或结束为 completed。结论来自原 Scout task_id 的封存断言，不是工具成功。"
+)
+BRIEF_EXECUTION_CONTRACT = (
+    "明确测试/QA 的多步任务先 agent_task_start，立即在可见对话展示 startup_message/board_url，再用 "
+    "agent_task_event(startup_delivered=true, summary 含 board_url) 声明已发送；声明不等于用户已读。之后每次 Mino 调用带 "
+    "agent_task_id，并上报 phase/summary/next_action/scope/environment。本地分析、写文件与其他工具 Nexus 看不见，必须显式 event "
+    "加真实心跳；运行中 600 秒、等待工具 90 秒内不判 unknown（liveness 只表示存活，不等于进度或通过）。"
+)
+BRIEF_BOUNDARIES = [
+    "读取飞书需求正文或用例表格必须调用 Mino MCP cli_query(plugin=feishu)：wiki +node-get → sheets +sheet-list → sheets +cells-get；不得用 Computer Use、浏览器截图或手工抄录代替。读不完整就停下说明缺口，不能猜全集。",
+    "不得用 tests/ 现有文件、case_list 或 script_targets[].case_ids=[] 反推原文全集；full 的 boundaries 有逐条判定规则，涉及收口、差异、缺陷定级时先读它。",
+    "脚本不得硬编码账号、邮箱、手机号或密码；账号只来自 Nexus 号池。缺数据按 资产记忆 → 飞书 CLI → Scout 事实 查证，仍缺就发结构化 help_request。",
+    "目标 Android/iOS/Web/桌面 UI 的观察与操作只能经 Mino MCP debug_case/debug_case_execute（本地编写）或 case_run（正式）；不得用平台 Computer Use、Playwright、adb、Appium 代替。",
+]
+
+
+def agent_guide(detail: str = "brief") -> dict[str, Any]:
+    """外部 agent 入口。默认 brief 只给路由与硬约束，细节用 detail='full' 读取。"""
+    detail = str(detail or "brief").strip().lower()
+    if detail not in {"brief", "full"}:
+        raise ValueError("invalid_agent_guide_detail")
+    guide = _full_guide()
+    if detail == "full":
+        return guide
+    return _brief(guide)
+
+
+def _brief(full: dict[str, Any]) -> dict[str, Any]:
+    plan = full.get("testing_plan") or {}
+    execution = full.get("agent_execution") or {}
+    workflow = full.get("agent_workflow") or {}
+    receipts = full.get("visible_receipts") or {}
+    usage = full.get("usage_contract") or {}
+    enforcement = full.get("enforcement") or {}
+    knowledge = full.get("knowledge_capabilities") or {}
+    return {
+        "detail": "brief",
+        "detail_hint": BRIEF_HINT,
+        "channel": full.get("channel"),
+        "first_call": full.get("first_call"),
+        "trigger": full.get("trigger"),
+        "execution_reuse": full.get("execution_reuse"),
+        "context_budget": full.get("context_budget"),
+        "environment_boundary": full.get("environment_boundary"),
+        "usage_contract": {
+            "authoritative_channel": usage.get("authoritative_channel"),
+            "local_executor": usage.get("local_executor"),
+            "target_ui_route": usage.get("target_ui_route"),
+            "scope": usage.get("scope"),
+        },
+        "routing_precedence": full.get("routing_precedence"),
+        "forbidden_fallbacks": full.get("forbidden_fallbacks"),
+        "startup_preflight": {
+            "required": "本轮首个明确测试/QA任务先跑 mino skill 的 check_updates.py，核对 AGENTS.md 路由块，再调 agent_guide；更新与安装都需要用户确认。",
+        },
+        "routing_decision": full.get("routing_decision"),
+        "workflow_trigger": full.get("workflow_trigger"),
+        "agent_execution": {
+            "tools": execution.get("tools"),
+            "contract": BRIEF_EXECUTION_CONTRACT,
+            "help": execution.get("help"),
+            "liveness": "心跳只证明 Agent 还活着，不证明设备动作或测试通过。running 宽限 600 秒、waiting_tool 宽限 90 秒，超过才记 stale/unknown。",
+        },
+        "testing_plan": {key: plan.get(key) for key in (
+            "available", "init_field", "contract", "completion", "pass", "requirement_pass",
+            "cumulative_pass", "resume", "run_binding", "continuation", "source_units_immutable")},
+        "agent_workflow": {
+            "owner": workflow.get("owner"),
+            "applies_when": workflow.get("applies_when"),
+            "stages": workflow.get("stages"),
+            "tools": "见 tools/list 的 agent_workflow_* 与 case_source_*；detail='full' 给完整清单。",
+            "contract": BRIEF_WORKFLOW_CONTRACT,
+        },
+        "boundaries": BRIEF_BOUNDARIES,
+        "visible_receipts": {
+            "per_case": receipts.get("per_case"),
+            "help": receipts.get("help"),
+            "accounts": receipts.get("accounts"),
+            "alerts": receipts.get("alerts"),
+        },
+        "quality_contract": full.get("quality_contract"),
+        "knowledge_capabilities": {key: knowledge.get(key) for key in ("available", "missing")},
+        "flows": [flow.get("name") for flow in full.get("flows") or []],
+        "flows_hint": "以上是 Mino 支持的流程名；每一步用哪些工具看 tools/list，逐步说明在 agent_guide(detail='full').flows[].then。",
+        "testing_extensions": {
+            "detail": "mobile_network / network_conditions / api / matrix / pages / allure / defects / long_running_matrix 的编写规则在 agent_guide(detail='full').testing_extensions；写脚本前读对应条目。",
+        },
+        "enforcement": {"verdict_boundary": enforcement.get("verdict_boundary")},
+        "workbench": full.get("workbench"),
+    }
