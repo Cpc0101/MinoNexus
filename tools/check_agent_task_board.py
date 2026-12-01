@@ -160,6 +160,12 @@ def main():
             declared_plan = tasks.get('routing-owner', 'implemented')['presentation']
             assert [a['phase'] for a in declared_plan['activities']] == ['preparation', 'verification', 'report'], declared_plan
             assert not declared_plan['activities'][0].get('derived'), declared_plan
+            from mino_nexus.assistant.agent_task_projection import _derived_activities
+            sealed_no_plan = {'expected_units': ['A'], 'source_read_id': 'fixture-read', 'attempts': []}
+            run_sequence = _derived_activities(sealed_no_plan, {'verification_missing': ['A'], 'next_actions': []})
+            assert run_sequence == ['preparation', 'verification', 'report'], run_sequence
+            author_sequence = _derived_activities(sealed_no_plan, {'missing': ['A'], 'verification_missing': ['A'], 'next_actions': []})
+            assert author_sequence == ['authoring', 'preparation', 'verification', 'report'], author_sequence
             try:
                 tasks.mutate('routing-owner', 'implemented', 'event',
                              {'event_id': 'analysis', 'summary': 'Re-read requirement', 'phase': 'analysis'})
@@ -273,7 +279,7 @@ def main():
             assert legacy_view['status'] == 'waiting_agent' and not legacy_view['questions'][0]['actionable']
             assert legacy_view['questions'][0]['status'] == 'open'  # projection never fabricates acknowledgement
             assert next(item for item in tasks.listing('fixture-owner')['items'] if item['task_id'] == 'business')['pending_questions'] == 0
-        print('PASS: task binding and announcement gates precede side effects; source drafting gate; sealed-workflow rerun routing; sequential activity dependencies; heartbeat grace and pulse recovery; owned business projection; question state; persistent link receipts; diagnostic filtering; latest/incremental event pagination')
+        print('PASS: task binding and announcement gates precede side effects; source drafting gate; sealed-workflow rerun routing; derived empty-plan activity fallback; sequential activity dependencies; heartbeat grace and pulse recovery; owned business projection; question state; persistent link receipts; diagnostic filtering; latest/incremental event pagination')
         print('No device/UI execution or client-display claim.')
 
 

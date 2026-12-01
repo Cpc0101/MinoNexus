@@ -32,6 +32,14 @@ def _derived_activities(workflow_state, cov):
     steps = [stage for stage in _DERIVATION_ORDER if stage in stages]
     if 'exploration' in stages:
         steps.append('exploration')
+    if not steps:
+        # A sealed workflow can have no pending attempt or next_action while its
+        # linked task carries no declared plan yet. Derive the real run sequence
+        # from coverage instead of pretending only the delivery report remains.
+        if cov.get('missing'):
+            steps = ['authoring', 'preparation', 'verification']
+        elif cov.get('verification_missing') or cov.get('pending_dependencies'):
+            steps = ['preparation', 'verification']
     return steps + ['report']
 
 
