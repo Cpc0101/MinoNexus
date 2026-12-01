@@ -79,6 +79,32 @@ def public_origin(base_url: str) -> str:
     return canonical_origin(raw)
 
 
+def discovery_origin(base_url: str) -> str:
+    """Discovery documents echo the origin the client used, for the legacy TLS alias.
+
+    A client that registered `https://<host>:8443` as its authorization server
+    validates the metadata `issuer` against that exact alias; answering with the
+    canonical portless origin makes strict clients abort before they can
+    re-authorize. Tokens and resource identifiers stay canonical because
+    `_norm_resource` already treats 443 and 8443 as the same resource.
+    """
+    canonical = public_origin(base_url)
+    try:
+        parts = urlsplit(str(base_url or "").rstrip("/"))
+        port = parts.port
+    except (TypeError, ValueError):
+        return canonical
+    from mino_nexus.core.url_norm import LEGACY_HTTPS_PORTS
+
+    if parts.scheme.lower() != "https" or port not in LEGACY_HTTPS_PORTS or not parts.hostname:
+        return canonical
+    host = parts.hostname.lower()
+    if host != (urlsplit(canonical).hostname or "").lower():
+        return canonical
+    host = f"[{host}]" if ":" in host else host
+    return f"https://{host}:{port}"
+
+
 def canonical_resource(base_url: str) -> str:
     return public_origin(base_url) + "/mcp"
 
@@ -252,7 +278,7 @@ def error_redirect(redirect_uri: str, error: str, description: str, state: str =
 
 
 def metadata(base_url: str) -> dict[str, Any]:
-    origin = public_origin(base_url)
+    origin = discovery_origin(base_url)
     return {
         "issuer": origin,
         "authorization_endpoint": origin + "/oauth/authorize",
@@ -271,7 +297,7 @@ def resource_metadata(base_url: str) -> dict[str, Any]:
     origin = public_origin(base_url)
     return {
         "resource": canonical_resource(origin),
-        "authorization_servers": [origin],
+        "authorization_servers": [discovery_origin(base_url)],
         "scopes_supported": [SCOPE],
         "bearer_methods_supported": ["header"],
         "resource_name": "Mino",

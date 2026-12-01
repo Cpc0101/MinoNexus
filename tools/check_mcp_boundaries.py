@@ -62,6 +62,15 @@ def main():
                     raise AssertionError('Invalid install origin accepted')
             with patch('mino_nexus.core.browser_origins.browser_origins', return_value=['https://workbench.example.invalid']):
                 assert consent_target('https://nexus.example.invalid:8443') == 'https://workbench.example.invalid'
+            from mino_nexus.platform.mcp_oauth import discovery_origin, metadata, resource_metadata
+            assert discovery_origin('https://nexus.example.invalid:8443/') == 'https://nexus.example.invalid:8443'
+            assert discovery_origin('https://nexus.example.invalid/') == 'https://nexus.example.invalid'
+            assert discovery_origin('https://other.example.invalid:8443/') == 'https://nexus.example.invalid'
+            assert metadata('https://nexus.example.invalid:8443/')['issuer'] == 'https://nexus.example.invalid:8443'
+            assert metadata('https://nexus.example.invalid:8443/')['token_endpoint'] == 'https://nexus.example.invalid:8443/oauth/token'
+            assert metadata('https://nexus.example.invalid/')['issuer'] == 'https://nexus.example.invalid'
+            assert resource_metadata('https://nexus.example.invalid:8443/')['authorization_servers'] == ['https://nexus.example.invalid:8443']
+            assert resource_metadata('https://nexus.example.invalid:8443/')['resource'] == 'https://nexus.example.invalid/mcp'
 
             schema = {'type': 'object', 'properties': {
                 'title': {'type': 'string', 'minLength': 1},
