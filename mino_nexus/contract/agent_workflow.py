@@ -351,7 +351,20 @@ def coverage(state: dict) -> dict:
     testing_closed = (not smoke and bool(expected) and all(closed.values())
                       and not any(not a.get("outcome") for a in attempts) and not any(
         a.get("write_outcome") == "unknown" and a["attempt_id"] not in state.get("resolutions", {}) for a in attempts))
+    from mino_nexus.contract.testing_plan import progress as testing_progress
+    planned = testing_progress(state)
+    if planned:
+        from mino_nexus.contract.testing_plan import required_units
+        applicable_units = required_units(state)
+        missing = [u for u in missing if u in applicable_units]
+        verification_missing = [u for u in verification_missing if u in applicable_units]
+        next_actions = [r for r in next_actions if r['unit'] in applicable_units]
+        next_units = [r['unit'] for r in next_actions if r['action'] != 'wait_dependency'][:10]
+        testing_closed = planned['testing_closed'] and not any(not a.get('outcome') for a in attempts) and not any(
+            a.get('write_outcome') == 'unknown' and a['attempt_id'] not in state.get('resolutions', {}) for a in attempts)
     return {
+        **({'testing_plan': planned, 'cumulative_all_verified': not smoke and bool(expected) and formal_verified == len(expected) and not blocked,
+            'requirement_all_verified': planned['requirement_all_verified'], 'next_plan_actions': planned['next_actions']} if planned else {}),
         "scope_kind": scope["kind"],
         "selected": len(scope["selected"]),
         "selected_units": sorted(scope["selected"]),
@@ -384,7 +397,7 @@ def coverage(state: dict) -> dict:
         "implementation_complete": implementation_complete,
         "verification_complete": verification_complete,
         "all_implemented": bool(expected) and implemented == len(expected),
-        "all_verified": not smoke and bool(expected) and formal_verified == len(expected) and not blocked,
+        "all_verified": testing_closed and planned['all_verified'] if planned else not smoke and bool(expected) and formal_verified == len(expected) and not blocked,
         "complete": implementation_complete,
         "accounted": not missing,
         "next_units": next_units,
@@ -463,6 +476,12 @@ def summary(state: dict, now: str | None = None) -> dict:
             "attempts_used": len(attempts), "total_remaining": max(0, state["total_budget"] - len(attempts)),
             "unresolved_writes": unknown, "independent_units": [r["unit"] for r in progress["next_actions"] if not r["dependencies"] and not r["dependency_records"]],
             "attempts": deepcopy(attempts), "resolutions": deepcopy(state["resolutions"]), "verification_note": VERIFICATION_NOTE}
+    if state.get('testing_plan'):
+        from mino_nexus.contract.testing_lifecycle import recovery
+        result.update(testing_notification={'enabled': bool(state.get('testing_notification', {}).get('enabled'))}, testing_plan=deepcopy(state['testing_plan']), testing_plan_history=deepcopy(state.get('testing_plan_history', [])), recovery=recovery(state),
+                      testing_preparations=deepcopy(state.get('testing_preparations', {})),
+                      testing_diagnoses=deepcopy(state.get('testing_diagnoses', [])),
+                      testing_impacts=deepcopy(state.get('testing_impacts', [])))
     if state.get('reports'):
         from mino_nexus.contract.workflow_results import conclusion, closeout_text
         result['closeout'] = closeout_text(conclusion(result), result['findings'])
@@ -501,7 +520,7 @@ REUSE_NEXT_ACTIONS = {"run", "ask_user", "fix_config", "fix_script", "provide_so
 
 def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expected_units: list[str],
                      selected_units: list[str], scope_kind: str, sheet_id: str = "",
-                     source_read_id: str = "") -> dict[str, dict]:
+                     source_read_id: str = "", environment_units: dict | None = None) -> dict[str, dict]:
     """Normalize one reuse plan per target environment.
 
     A plan is useful only if it names the exact cases that will run and binds
@@ -526,9 +545,9 @@ def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expe
         if not requirement and not requirement_id:
             raise ValueError("workflow_reuse_plan_requirement_mismatch")
         plan_scope = item.get("scope", "full")
-        if plan_scope not in {"full", "smoke"}:
+        if plan_scope not in {"full", "smoke", "environment"}:
             raise ValueError("workflow_reuse_plan_invalid")
-        if scope_kind == "full" and plan_scope != "full":
+        if scope_kind == "full" and plan_scope != "full" and not (environment_units is not None and plan_scope == "environment"):
             raise ValueError("workflow_reuse_plan_scope_mismatch")
         cases = item.get("cases")
         if not isinstance(cases, dict) or len(cases) > 1000:
@@ -539,9 +558,13 @@ def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expe
             normalized_cases[case_id] = text(path, f"reuse_plan.cases.{case_id}", 2000)
         if not set(normalized_cases) <= expected:
             raise ValueError("workflow_reuse_plan_scope_mismatch")
-        if scope_kind == "full" and set(normalized_cases) != expected:
+        if environment_units is not None:
+            wanted = set(environment_units.get(env, []))
+            if plan_scope != "environment" or set(normalized_cases) != wanted or set(item.get("selected", [])) != wanted:
+                raise ValueError("workflow_environment_reuse_scope_mismatch")
+        elif scope_kind == "full" and set(normalized_cases) != expected:
             raise ValueError("workflow_reuse_plan_incomplete")
-        if scope_kind == "smoke" and not selected <= set(normalized_cases):
+        if environment_units is None and scope_kind == "smoke" and not selected <= set(normalized_cases):
             raise ValueError("workflow_reuse_plan_scope_mismatch")
         case_count = item.get("case_count")
         if type(case_count) is not int or case_count != len(normalized_cases):
@@ -778,7 +801,7 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             for target in matrix:
                 if not isinstance(target, dict) or not {'case_ids', 'app_id', 'platform', 'environment', 'surface', 'build'} <= set(target) or set(target) - {'case_ids', 'app_id', 'platform', 'environment', 'surface', 'build', 'inputs_hash'}:
                     raise ValueError('workflow_target_matrix_invalid')
-                ids = unit_list(target['case_ids'], 'target_matrix.case_ids')
+                ids = unit_list(target['case_ids'], 'target_matrix.case_ids', required=args.get('testing_plan') is None)
                 if not set(ids) <= set(selected_units) or any(not isinstance(target.get(k), str) or len(target.get(k, '')) > 200
                         for k in ('app_id', 'platform', 'environment', 'surface', 'build')):
                     raise ValueError('workflow_target_matrix_invalid')
@@ -800,11 +823,25 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                     seen.add((unit, key))
             if selected_units and not matrix:
                 raise ValueError('workflow_target_matrix_incomplete')
+            testing_plan = None
+            if args.get('testing_plan') is not None:
+                from mino_nexus.contract.testing_plan import normalize
+                testing_plan = normalize(args['testing_plan'], {**state, 'target_matrix': matrix})
+                if state.get('testing_plan') and state['testing_plan'] != testing_plan:
+                    raise ValueError('testing_plan_locked')
+                if state.get('task_contexts') and not state.get('testing_plan'):
+                    raise ValueError('testing_plan_requires_new_workflow')
             # Each declared environment/app target runs the same selection. A
             # target that quietly carries fewer cases is a different scope, not
             # an environment variant, and must be rejected before dispatch.
             for key, ids in groups.items():
-                if set(ids) != set(selected_units):
+                if testing_plan:
+                    from mino_nexus.contract.testing_plan import matrix_units
+                    target = next(t for t in matrix if tuple(t.get(k, '') for k in ('app_id', 'platform', 'environment', 'surface', 'build', 'inputs_hash')) == key)
+                    wanted = matrix_units(testing_plan, target) & set(selected_units)
+                else:
+                    wanted = set(selected_units)
+                if set(ids) != wanted:
                     raise ValueError('workflow_target_matrix_incomplete')
             if state.get("target_matrix") and state["target_matrix"] != matrix:
                 prior_matrix = state["target_matrix"]
@@ -818,7 +855,9 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                 if not promoting_to_full or not prior_targets <= set(groups):
                     raise ValueError("workflow_target_matrix_locked")
             state["target_matrix"] = deepcopy(matrix)
-        matrix_environments = {str(target.get("environment") or "") for target in state.get("target_matrix", [])}
+            if testing_plan:
+                state['testing_plan'] = testing_plan
+        matrix_environments = {str(target.get("environment") or "") for target in state.get("target_matrix", []) if target["case_ids"] or not state.get("testing_plan")}
         plan_value = args.get("reuse_plan")
         if plan_value is not None:
             plan_requirements = set()
@@ -840,7 +879,8 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                 requirement_id=requirement_id, expected_units=expected_units,
                 selected_units=selected_units, scope_kind=scope_kind,
                 sheet_id=str((state.get("source") or {}).get("sheet_id") or ""),
-                source_read_id=str(state.get("source_read_id") or ""))
+                source_read_id=str(state.get("source_read_id") or ""),
+                environment_units={env: sorted({cid for target in state["target_matrix"] if target["environment"] == env for cid in target["case_ids"]}) for env in matrix_environments} if state.get("testing_plan") else None)
             if set(plans) != matrix_environments:
                 raise ValueError("workflow_reuse_plan_env_mismatch")
             record = {"envs": plans, "requirement_id": requirement_id, "recorded_at": now}
@@ -854,6 +894,11 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
     if not state:
         raise ValueError("Unknown workflow")
     if operation == "get":
+        return state, summary(state, now)
+    if operation == 'execution':
+        from mino_nexus.contract.testing_lifecycle import update
+        update(state, args.get('execution'), now)
+        state.pop('_preparation_receipts', None)
         return state, summary(state, now)
     if operation == 'plan':
         from mino_nexus.core.protocol import validate_verification_plan, execution_digest

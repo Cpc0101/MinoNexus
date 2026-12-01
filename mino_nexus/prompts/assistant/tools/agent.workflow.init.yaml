@@ -13,6 +13,210 @@ params_schema:
       type: string
       minLength: 1
       maxLength: 128
+    testing_plan:
+      type: object
+      additionalProperties: false
+      properties:
+        version:
+          type: integer
+          enum:
+          - 1
+        review_ref:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        ordering:
+          type: string
+          enum:
+          - strict
+          - priority
+        scopes:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              target: &id001
+                type: object
+                additionalProperties: false
+                properties:
+                  app_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 200
+                  platform:
+                    type: string
+                    enum:
+                    - web
+                    - android
+                    - ios
+                    - mac
+                    - win
+                    - api
+                  environment:
+                    type: string
+                    minLength: 1
+                    maxLength: 200
+                  surface:
+                    type: string
+                    minLength: 0
+                    maxLength: 200
+                  build:
+                    type: string
+                    minLength: 0
+                    maxLength: 200
+                required:
+                - app_id
+                - platform
+                - environment
+                - surface
+                - build
+              cases:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    case_id:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    status:
+                      type: string
+                      enum:
+                      - applicable
+                      - blocked
+                      - not_applicable
+                      - excluded
+                      - unknown
+                    reason:
+                      type: string
+                      minLength: 0
+                      maxLength: 2000
+                    reference:
+                      type: string
+                      minLength: 0
+                      maxLength: 2000
+                  required:
+                  - case_id
+                  - status
+                  - reason
+                  - reference
+                maxItems: 1000
+                minItems: 1
+            required:
+            - target
+            - cases
+          maxItems: 128
+          minItems: 1
+        parts:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              part_id:
+                type: string
+                minLength: 1
+                maxLength: 80
+              title:
+                type: string
+                minLength: 1
+                maxLength: 200
+              kind:
+                type: string
+                enum:
+                - case_suite
+                - data_sweep
+              priority:
+                type: integer
+                minimum: 0
+                maximum: 100
+              depends_on:
+                type: array
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 80
+                maxItems: 64
+                minItems: 0
+              target: *id001
+              script_commit:
+                type: string
+                pattern: ^[0-9a-f]{40}([0-9a-f]{24})?$
+              dataset_ref:
+                type: string
+                minLength: 1
+                maxLength: 2000
+              rows:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 80
+                    case_id:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    inputs:
+                      type: object
+                      additionalProperties: true
+                  required:
+                  - id
+                  - case_id
+                  - inputs
+                maxItems: 10000
+                minItems: 1
+              max_full_runs:
+              type: integer
+              minimum: 1
+              maximum: 20
+              default: 3
+              description: 同一计划代次最多正式全量派单次数；部分诊断不计全量通过
+            preparation_requirements:
+              type: array
+              maxItems: 100
+              items:
+                type: object
+                additionalProperties: false
+                properties:
+                  recipe_id:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  recipe_revision:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                required: [recipe_id, recipe_revision]
+            case_wall_budget_sec:
+                type: integer
+                minimum: 0
+                maximum: 86400
+            required:
+            - part_id
+            - title
+            - kind
+            - priority
+            - depends_on
+            - target
+            - script_commit
+            - dataset_ref
+            - rows
+            - case_wall_budget_sec
+          maxItems: 64
+          minItems: 1
+      required:
+      - version
+      - review_ref
+      - ordering
+      - scopes
+      - parts
+      description: 版本化分项计划；scopes逐目标列出原文全集适用性，parts冻结用例/遍历输入。只对新workflow启用，单次全量按每分项同一run判定，历史累计通过不能拼合。
     scope:
       type: string
       minLength: 1
@@ -107,10 +311,10 @@ params_schema:
             maxLength: 200
           case_ids:
             type: array
-            minItems: 1
+            minItems: 0
             maxItems: 1000
             uniqueItems: true
-            description: 每个 environment/app 目标分组都必须是完整 selection.case_ids；31 条不能冒充 80 条原文全集
+            description: 有testing_plan时等于该目标适用清单；否则每个 environment/app 目标分组都必须是完整 selection.case_ids；31 条不能冒充 80 条原文全集
             items:
               type: string
               minLength: 1
@@ -157,7 +361,7 @@ params_schema:
             maxLength: 128
           scope:
             type: string
-            enum: [full, smoke]
+            enum: [full, smoke, environment]
           selected:
             type: array
             maxItems: 1000
@@ -315,7 +519,7 @@ params_schema:
               maxLength: 128
             scope:
               type: string
-              enum: [full, smoke]
+              enum: [full, smoke, environment]
             selected:
               type: array
               maxItems: 1000

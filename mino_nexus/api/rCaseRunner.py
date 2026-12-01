@@ -141,6 +141,7 @@ class RunRequest(BaseModel):
     revision: str = ""
     expected_build: str = Field(default="", max_length=200)
     workflow_id: str = Field(default="", max_length=120)
+    plan_part_id: str = Field(default="", max_length=80)
     script_targets: Optional[List["ScriptTarget"]] = None
     case_inputs: dict = Field(default_factory=dict)
     case_matrix: dict = Field(default_factory=dict)
@@ -291,6 +292,7 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
             revision=revision,
             expected_build=body.expected_build,
             workflow_id=str(body.workflow_id or "").strip(),
+            plan_part_id=body.plan_part_id,
             script_targets=[item.model_dump() for item in body.script_targets] if body.script_targets else None,
             case_inputs=body.case_inputs,
             case_matrix=body.case_matrix,

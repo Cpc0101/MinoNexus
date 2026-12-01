@@ -56,14 +56,28 @@ def obligation_progress(state):
 
 
 def conclusion(view):
-    buckets = {'verified': [], 'product_mismatch': [], 'partial': [], 'not_executed': []}
+    buckets = {'verified': [], 'product_mismatch': [], 'partial': [], 'not_executed': [], 'out_of_scope': []}
     rows = []
     pending_units = {p['unit'] for p in view['coverage']['obligations']['pending']}
     dependency_units = {d['unit'] for d in view.get('dependencies', []) if d['status'] != 'resolved'}
     for unit in view['expected_units']:
+        planned = view['coverage'].get('testing_plan')
         receipts = view['execution_receipts'].get(unit, [])
+        if planned:
+            part_units = {p['part_id']: {r['case_id'] for r in p['rows']} for p in (view.get('testing_plan') or {}).get('parts', [])}
+            applicable_parts = [p for p in planned['parts'] if unit in part_units.get(p['part_id'], set())]
+            receipts = [r for p in applicable_parts for r in p['receipts'] if r['unit'] == unit]
+            if not applicable_parts:
+                decisions = [c for s in (view.get('testing_plan') or {}).get('scopes', []) for c in s['cases'] if c['case_id'] == unit]
+                outside = bool(decisions) and all(c['status'] in {'not_applicable', 'excluded'} for c in decisions)
+                if outside:
+                    buckets['out_of_scope'].append(unit)
+                    rows.append({'unit': unit, 'status': 'out_of_scope', 'executed': False, 'fully_judged': False, 'targets': [], 'decisions': deepcopy(decisions)})
+                    continue
         executed = bool(receipts) and all(r.get('executed') for r in receipts)
         pending = unit in pending_units
+        if planned:
+            pending = any(not p['testing_closed'] for p in applicable_parts)
         dependency = unit in dependency_units
         judged = bool(receipts) and not pending and not dependency and all(r.get('judged') and not r.get('resource_isolated') and r.get('execution_started') != 'unknown' and not r.get('business_baseline_pending') for r in receipts)
         passed = judged and all(r.get('status') == 'passed' and r.get('disposition') == 'verified' for r in receipts)
@@ -73,10 +87,10 @@ def conclusion(view):
                      'targets': deepcopy(receipts)})
     scope_kind = str(view.get('scope_kind') or 'full')
     smoke = scope_kind == 'smoke'
-    return {'authority': 'admitted_scout_receipts', 'scope_kind': scope_kind,
+    return {**({'testing_plan': deepcopy(view['coverage']['testing_plan'])} if view['coverage'].get('testing_plan') else {}), 'authority': 'admitted_scout_receipts', 'scope_kind': scope_kind,
             'selected_units': deepcopy(view.get('selected_units') or []),
-            'testing_closed': False if smoke else view['coverage']['testing_closed'],
-            'all_verified': False if smoke else view['coverage']['all_verified'],
+            'testing_closed': False if smoke and not view['coverage'].get('testing_plan') else view['coverage']['testing_closed'],
+            'all_verified': False if smoke and not view['coverage'].get('testing_plan') else view['coverage']['all_verified'],
             'counts': {k: len(v) for k, v in buckets.items()},
             'units': buckets, 'items': rows, 'obligations': deepcopy(view['coverage']['obligations']),
             'remaining': deepcopy(view['coverage']['next_actions'])}
@@ -89,9 +103,15 @@ def closeout_text(result, findings):
     bugs = [r['case_id'] for r in findings if r['kind'] == 'bug']
     still = result['units']['partial'] + result['units']['not_executed']
     scope = ''
+    if result.get('testing_plan'):
+        plan = result['testing_plan']
+        scope = '本轮冻结范围：' + str(plan['judged']) + '/' + str(plan['execution_expected']) + ' 组完整判定；通过 ' + str(plan['passed']) + ' 组\n'
+        scope += '\n'.join(p['title'] + '：' + str(p['judged']) + '/' + str(p['expected']) + '；通过 ' + str(p['passed']) + '；run=' + (p['run_id'] or '未派单') for p in plan['parts']) + '\n'
     if result.get('scope_kind') == 'smoke':
         scope = ('范围：smoke 子集 ' + str(len(result.get('selected_units') or []))
                  + ' 条，不构成需求全量通过\n')
+    if result['units'].get('out_of_scope'):
+        scope += '范围外（不计通过）：' + ids(result['units']['out_of_scope']) + '\n'
     return (scope + '通过：' + ids(result['units']['verified']) + '\n'
             + '可接受差异（草稿，待复核）：' + ids(accepted) + '\n'
             + '缺陷草稿（编辑中，未提交）：' + ids(bugs)

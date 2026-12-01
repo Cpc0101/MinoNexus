@@ -14,11 +14,16 @@ def _size(value):
 
 def sections(view):
     values = {k: view.get(k, []) for k in ('units', 'attempts', 'contexts', 'help_requests', 'reports',
-        'dependencies', 'target_matrix', 'findings', 'decisions', 'expected_units', 'draft_actions', 'unresolved_writes', 'wakes')}
+        'dependencies', 'target_matrix', 'findings', 'decisions', 'expected_units', 'draft_actions', 'unresolved_writes', 'wakes', 'testing_diagnoses', 'testing_impacts', 'testing_plan_history')}
     values.update(atoms=(view.get('coverage', {}).get('obligations') or {}).get('items', []),
         remaining=view.get('coverage', {}).get('next_actions', []),
         receipts=[{'unit': unit, **r} for unit, rows in view.get('execution_receipts', {}).items() for r in rows],
         plans=[{'unit': unit, 'plan': plan} for unit, plan in view.get('verification_plans', {}).items()],
+        recovery_actions=(view.get('recovery') or {}).get('next_actions', []),
+        diagnosis_candidates=(view.get('recovery') or {}).get('diagnosis_candidates', []),
+        testing_parts=(view.get('testing_plan') or {}).get('parts', []),
+        testing_scopes=(view.get('testing_plan') or {}).get('scopes', []),
+        testing_preparations=[{'key': k, **v} for k, v in (view.get('testing_preparations') or {}).items()],
         task_contexts=[{'task_id': k, **v} for k, v in view.get('task_contexts', {}).items()])
     return values
 

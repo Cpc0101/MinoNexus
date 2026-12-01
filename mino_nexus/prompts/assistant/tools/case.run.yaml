@@ -68,6 +68,10 @@ params_schema:
             type: array
             items:
               type: string
+    plan_part_id:
+      type: string
+      maxLength: 80
+      description: testing_plan分项ID；使用workflow_get.recovery.next_actions的冻结run配方，不自行减少组合或替换SHA
     workflow_id:
       type: string
       description: 正式脚本执行的 Agent workflow id。只要传了 script_targets 就必填：服务端用 case_source_read

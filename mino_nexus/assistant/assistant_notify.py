@@ -95,9 +95,12 @@ def _notification_payloads(doc: dict[str, Any], task_id: str, *, base_url: str =
         overview = "任务已取消。" + overview
     if not url:
         overview += "\n报告链接未就绪，请在 Workbench 对话设置中配置可访问的报告地址。"
-    show_limited = len(abnormal) > 5
+    planned = bool((doc.get('workflow_binding') or {}).get('plan_part_id'))
+    if planned:
+        overview = '分项 ' + str(doc['workflow_binding']['plan_part_id']) + ' 执行回执；是否完成全量以测试计划看板为准。\n' + overview
+    show_limited = len(abnormal) > 5 or planned
     if show_limited:
-        overview += f"\n下方展示前 5 条未通过用例，共 {len(abnormal)} 条；完整结果见测试报告。"
+        overview += f"\n下方最多展示 5 条未通过执行，共 {len(abnormal)} 条；完整结果见测试报告。"
         selected = abnormal[:5]
     else:
         # 失败摘要前置，同时保留每条用例结果；通过项不附冗长摘要。

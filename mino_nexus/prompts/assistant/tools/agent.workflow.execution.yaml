@@ -1,0 +1,178 @@
+id: agent.workflow.execution
+title: 管理测试分项与续接
+description: 读取workflow_get恢复点后操作：查询/补充不结束任务，暂停取消仅停止新派单（已执行run仍需显式核对/取消）；优先级不改范围。准备和诊断必须绑定本人同项目Scout证据。脚本修改创建新计划代次，原报告不改；验收标准或范围变更必须新workflow。impact只推荐回归，不能缩小执行集合。
+route: POST /assistant/workflows/{workflow_id}/execution
+risk: write
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    execution:
+      type: object
+      additionalProperties: false
+      properties:
+        action:
+          type: string
+          enum:
+          - notify
+          - managed
+          - query
+          - supplement
+          - pause
+          - resume
+          - cancel
+          - reprioritize
+          - revise_script
+          - preparation
+          - diagnosis
+          - impact
+        destination:
+          type: object
+          additionalProperties: false
+          properties:
+            channel: {type: string, minLength: 1, maxLength: 200}
+            node_id: {type: string, minLength: 1, maxLength: 200}
+            chat_id: {type: string, minLength: 1, maxLength: 200}
+            sender_id: {type: string, minLength: 1, maxLength: 200}
+            reply_ctx: {type: object}
+          required: [channel, node_id, chat_id, sender_id, reply_ctx]
+        enabled:
+          type: boolean
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 160
+        expected_revision:
+          type: integer
+          minimum: 0
+        note:
+          type: string
+          minLength: 0
+          maxLength: 2000
+        reference:
+          type: string
+          minLength: 0
+          maxLength: 2000
+        priorities:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+            maximum: 100
+        part_id:
+          type: string
+          minLength: 1
+          maxLength: 80
+        script_commit:
+          type: string
+          minLength: 0
+          maxLength: 64
+        recipe_id:
+          type: string
+          minLength: 0
+          maxLength: 128
+        recipe_revision:
+          type: string
+          minLength: 0
+          maxLength: 128
+        status:
+          type: string
+          enum:
+          - ready
+          - cleanup
+          - cleaned
+          - unknown
+        task_id:
+          type: string
+          minLength: 0
+          maxLength: 160
+        evidence:
+          type: array
+          items:
+            type: string
+            minLength: 0
+            maxLength: 200
+          maxItems: 100
+          minItems: 0
+        expires_at:
+          type: string
+          minLength: 0
+          maxLength: 80
+        resources:
+          type: array
+          items:
+            type: string
+            minLength: 0
+            maxLength: 200
+          maxItems: 100
+          minItems: 0
+        diagnosis_id:
+          type: string
+          minLength: 0
+          maxLength: 160
+        category:
+          type: string
+          enum:
+          - product
+          - script
+          - environment
+          - data
+          - unknown
+        observation:
+          type: string
+          minLength: 0
+          maxLength: 2000
+        hypothesis:
+          type: string
+          minLength: 0
+          maxLength: 2000
+        repair_commit:
+          type: string
+          minLength: 0
+          maxLength: 64
+        changes_expectations:
+          type: boolean
+        review_ref:
+          type: string
+          minLength: 0
+          maxLength: 2000
+        retest_run_id:
+          type: string
+          minLength: 0
+          maxLength: 160
+        change_id:
+          type: string
+          minLength: 0
+          maxLength: 160
+        affected_units:
+          type: array
+          items:
+            type: string
+            minLength: 0
+            maxLength: 128
+          maxItems: 1000
+          minItems: 0
+        unknown_units:
+          type: array
+          items:
+            type: string
+            minLength: 0
+            maxLength: 128
+          maxItems: 1000
+          minItems: 0
+        reason:
+          type: string
+          minLength: 0
+          maxLength: 2000
+      required:
+      - action
+      - request_id
+      - expected_revision
+  required:
+  - workflow_id
+  - execution

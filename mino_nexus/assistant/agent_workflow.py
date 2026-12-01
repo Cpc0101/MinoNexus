@@ -14,6 +14,16 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
     if operation == 'schedule':
         from mino_nexus.casework.workflow_wakes import register
         return {'wake': register(owner, workflow_id, args.get('wake'))}
+    if operation == 'execution' and (args.get('execution') or {}).get('action') == 'notify' and (args.get('execution') or {}).get('enabled'):
+        destination = (args.get('execution') or {}).get('destination') or {}
+        from mino_nexus.assistant.store import require_im_binding
+        try:
+            require_im_binding(owner, str(destination.get('channel') or ''), str(destination.get('node_id') or ''), destination.get('reply_ctx') or {})
+        except PermissionError as exc:
+            raise ValueError('testing_notification_binding_invalid') from exc
+        from mino_nexus.assistant.assistant_gateway import validated_source
+        if validated_source({**destination, 'instance_id': str((destination.get('reply_ctx') or {}).get('instance_id') or (destination.get('reply_ctx') or {}).get('bot_uuid') or '')}) != owner:
+            raise ValueError('testing_notification_binding_invalid')
     with session_scope() as db:
         db.execute(sql("BEGIN IMMEDIATE"))
         row = db.get(AgentWorkflow, (owner, workflow_id))
@@ -85,6 +95,9 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
                 dispositions, executions = reduce_receipts(old, tasks, owner=owner)
                 old["observed_dispositions"] = dispositions
                 old["execution_receipts"] = executions
+                if old.get('testing_plan'):
+                    from mino_nexus.contract.testing_plan import sync_receipts
+                    sync_receipts(old, tasks, owner)
                 if operation == "finish":
                     attempt = next((a for a in old["attempts"] if a["attempt_id"] == args.get("attempt_id")), None)
                     if attempt and attempt["stage"] == "verification" and args.get("task_id"):
@@ -105,6 +118,26 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
                             args = {**args, 'evidence': [r['receipt_id'] for r in rows if r.get('receipt_id')]}
                     elif attempt and attempt["stage"] == "verification" and args.get("outcome") == "complete":
                         raise ValueError("formal_verification_requires_task_id")
+        if old and operation == 'execution' and (args.get('execution') or {}).get('action') == 'preparation':
+            from mino_nexus.casework import run_store
+            from mino_nexus.contract.case_receipts import project
+            from mino_nexus.contract.execution_evidence import bound
+            from mino_nexus.platform.identity import execution_user
+            tid = (args.get('execution') or {}).get('task_id', '')
+            with execution_user(owner):
+                preparation_task = run_store.get(tid)
+            if not preparation_task or preparation_task.get('owner_user_id') != owner or preparation_task.get('project_id') != old.get('project_id'):
+                raise ValueError('testing_preparation_task_scope_mismatch')
+            entries = project(preparation_task)['case_receipts']
+            old['_preparation_receipts'] = []
+            for case in preparation_task.get('cases', []):
+                if not case.get('finished_at') or case.get('record_source') != 'scout' or not bound(case, preparation_task):
+                    continue
+                receipt = next((r for r in entries if r.get('attempt_id') == case.get('attempt_id')), {})
+                contract = case['execution_contract']
+                old['_preparation_receipts'].append({'task_id': tid, 'receipt_id': receipt.get('receipt_id'),
+                    'evidence_bound': True, 'target': deepcopy(contract['target']), 'inputs_hash': contract['inputs_hash'],
+                    'script_commit': contract['script_commit'], 'recipes': deepcopy(case.get('execution_evidence', {}).get('recipes', []))})
         now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         state, result = transition(old, operation, workflow_id, args, now)
         archive(state)

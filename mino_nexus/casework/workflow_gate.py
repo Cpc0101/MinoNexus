@@ -23,6 +23,7 @@ def require_run_scope(
     project_id: str,
     targets: list[dict[str, Any]],
     environment: str = "",
+    plan_part_id: str = "",
 ) -> dict[str, Any]:
     workflow_id = str(workflow_id or "").strip()
     if not workflow_id:
@@ -79,6 +80,16 @@ def require_run_scope(
         selected = [str(unit) for unit in (selection.get('case_ids') or [])] if selection_kind == 'smoke' else list(locked)
         if not selected or not set(selected) <= set(locked):
             raise RunScopeRejected('workflow_selection_invalid')
+        if state.get('testing_plan'):
+            from mino_nexus.contract.testing_plan import part_for
+            part = part_for(state, plan_part_id)
+            if part['target']['environment'] != environment:
+                raise RunScopeRejected('testing_plan_environment_mismatch')
+            selected = sorted({r['case_id'] for r in part['rows']})
+            if state.get('testing_control', {}).get('status', 'running') != 'running':
+                raise RunScopeRejected('testing_plan_not_running')
+        elif plan_part_id:
+            raise RunScopeRejected('testing_plan_required')
         requested = {str(cid) for target in targets for cid in target.get("case_ids") or []}
         unknown = sorted(requested - set(selected))
         if unknown:
@@ -132,12 +143,16 @@ def require_run_scope(
                         'workflow 复用计划锁定的 expected_units 与当前来源不一致',
                         reason_code='workflow_reuse_plan_source_mismatch',
                     )
-            if plan.get('scope') != selection_kind:
+            if plan.get('scope') != ('environment' if state.get('testing_plan') else selection_kind):
                 raise RunScopeRejected(
                     'workflow 复用计划与本次 selection 范围不一致',
                     reason_code='workflow_reuse_plan_scope_mismatch',
                 )
             planned = set((plan.get('cases') or {}).keys()) if isinstance(plan.get('cases'), dict) else set()
+            if state.get('testing_plan'):
+                env_selected = {cid for t in state['target_matrix'] if t['environment'] == plan.get('env') for cid in t['case_ids']}
+                if planned != env_selected:
+                    raise RunScopeRejected('workflow_environment_reuse_scope_mismatch')
             if not set(selected) <= planned:
                 raise RunScopeRejected(
                     'workflow 复用计划未覆盖 selected_units',
@@ -153,6 +168,7 @@ def require_run_scope(
         return {
             'verification_plans': {unit: state['verification_plans'][unit] for unit in requested},
             "workflow_id": workflow_id,
+            **({'plan_part_id': plan_part_id, 'plan_hash': state['testing_plan']['plan_hash']} if state.get('testing_plan') else {}),
             "source_read_id": read_id,
             "expected_units": locked,
             "selected_units": sorted(selected),
@@ -193,6 +209,17 @@ def register_task(owner_user_id, task, *, db=None):
     selected = [str(unit) for unit in (selection.get('case_ids') or [])] if selection.get('kind') == 'smoke' else list(state['expected_units'])
     if not selected or not set(selected) <= set(state['expected_units']):
         raise RunScopeRejected('workflow_selection_invalid')
+    plan_admission = {}
+    if state.get('testing_plan'):
+        from mino_nexus.contract.testing_plan import admission, part_for
+        if binding.get('plan_hash') != state['testing_plan']['plan_hash']:
+            raise RunScopeRejected('testing_plan_changed')
+        from mino_nexus.contract.testing_plan import sync_receipts
+        from mino_nexus.models.run import AppRegressionRun
+        task_rows = {tid: db.get(AppRegressionRun, tid) for tid in state.get('task_contexts', {})}
+        sync_receipts(state, {tid: r.payload for tid, r in task_rows.items() if r and r.owner_user_id == owner_user_id}, owner_user_id)
+        plan_admission = admission(state, task)
+        selected = sorted({r['case_id'] for r in part_for(state, plan_admission['plan_part_id'])['rows']})
     executions = []
     for case in task['cases']:
         if case['case_id'] not in selected:
@@ -219,7 +246,7 @@ def register_task(owner_user_id, task, *, db=None):
             'selected': len(selected), 'admitted_count': len(admitted),
             'started_at': task['started_at'],
         }
-    contexts[task_id] = {'sequence': max((c.get('sequence', 0) for c in contexts.values()), default=0) + 1,
+    contexts[task_id] = {**plan_admission, 'sequence': max((c.get('sequence', 0) for c in contexts.values()), default=0) + 1,
                         'executions': executions, 'revision': task['revision'], 'app_id': task['app_id'],
                         'env_profile': task['env_profile'], 'admitted_at': task['started_at']}
     for execution in executions:

@@ -123,6 +123,7 @@ def run_cases(
     debug: Optional[dict[str, Any]] = None,
     debug_origin: Optional[dict[str, Any]] = None,
     workflow_id: str = "",
+    plan_part_id: str = "",
     quality_binding: Optional[dict[str, Any]] = None,
     quality_baseline_id: str = "",
     quality_context_id: str = "",
@@ -173,6 +174,7 @@ def run_cases(
             workflow_id,
             project_id=project_id,
             environment=resolved_env,
+            plan_part_id=plan_part_id,
             targets=targets,
         )
     include_tags = normalize_case_tags(include_tags)
@@ -214,7 +216,7 @@ def run_cases(
         "requirement_id": requirement_id, "release_id": release_id, "slot_id": slot_id,
         "provider_id": provider_id, "playwright_headless": playwright_headless, "env_profile": env_profile,
         "env_surface": env_surface, "action_scheme": action_scheme, "execution_mode": execution_mode, "expected_build": expected_build,
-        "revision": revision, "script_targets": targets, "case_inputs": case_inputs, "case_matrix": case_matrix, "case_wall_budget_sec": case_wall_budget_sec, "run_wall_budget_sec": run_wall_budget_sec, "max_parallelism": max_parallelism, "phase_budgets": phase_budgets, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
+        "revision": revision, "workflow_id": workflow_id, "plan_part_id": plan_part_id, "script_targets": targets, "case_inputs": case_inputs, "case_matrix": case_matrix, "case_wall_budget_sec": case_wall_budget_sec, "run_wall_budget_sec": run_wall_budget_sec, "max_parallelism": max_parallelism, "phase_budgets": phase_budgets, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
     if client_request_id:
         from mino_nexus.core.database import session_scope
         from mino_nexus.models.run_admission import RunAdmission
@@ -331,7 +333,7 @@ def run_cases(
             revision=str(revision or "").strip(),
         )
         workflow_binding = require_run_scope(require_user_id(plugin_user_id or None), workflow_id,
-            project_id=project_id, environment=resolved_env,
+            project_id=project_id, environment=resolved_env, plan_part_id=plan_part_id,
             targets=[{"requirement_id": requirement_id or targets[0]["requirement_id"],
                 "case_ids": [str(c["case_id"]) for c in cases]}])
         requested_total = len(cases)
@@ -341,7 +343,7 @@ def run_cases(
     if not debug and not targets and any(c.get('script_path') for c in cases):
         from mino_nexus.casework.workflow_gate import require_run_scope
         workflow_binding = require_run_scope(require_user_id(plugin_user_id or None), workflow_id,
-            project_id=project_id, environment=resolved_env,
+            project_id=project_id, environment=resolved_env, plan_part_id=plan_part_id,
             targets=[{'case_ids':[str(c['case_id']) for c in cases]}])
     if workflow_binding and any(not c.get('script_path') for c in cases):
         raise ValueError('workflow_non_script_execution_not_supported')

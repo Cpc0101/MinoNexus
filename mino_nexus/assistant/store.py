@@ -460,7 +460,7 @@ def add_subscription(sub: dict[str, Any]) -> int:
                 AssistantSubscription.node_id == sub.get("node_id", ""),
                 AssistantSubscription.sender_id == sub.get("sender_id", ""),
                 AssistantSubscription.reply_ctx == dict(sub.get("reply_ctx") or {}),
-                AssistantSubscription.status == "active",
+                (AssistantSubscription.status == "active") if sub.get("kind") != "workflow_event" else True,
             )
             .first()
         )

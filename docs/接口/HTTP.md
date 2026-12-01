@@ -827,3 +827,17 @@ memory.source_refs 支持 document、decision、code、case、execution。execut
 - 关键记忆读取回执按账号和上下文 hash 保存，仅冻结并实际断言使用才可形成有效验证；GET context 的元信息不算读取正文。
 
 Quality context 正文页按字节限额缩小返回条数，`limit` 为实际条数，续页使用 `next_offset`，不按原请求步长跳页。只对返回的规则／记忆记录执行账号读取回执。
+
+## 分项测试计划与恢复
+
+`POST /assistant/workflows/{workflow_id}/init` 可传 `testing_plan`：version=1、review_ref、ordering(strict/priority)、scopes、parts。scopes逐目标覆盖成功原文全集，case状态applicable/blocked/not_applicable/excluded/unknown；parts为case_suite/data_sweep、优先级/依赖、固定script_commit/dataset_ref/rows与预算。`target_matrix.case_ids`严格等于该目标适用/阻塞清单与selection的交集；源expected_units不缩小。已有正式准入的旧workflow不得原地升级。
+
+新计划的 `reuse_plan.scope=environment`，来自 `mino-scout reuse-plan --scope environment --select <本环境集合>`；source仍绑定完整回执，cases/selected必须恰好等于环境执行集合。`case_run`新增 `plan_part_id`，配合workflow_id使用；准入校验完整SHA、目标与每行输入，部分run不能补成全量。每分项最新完整run决定本轮，跨环境分开run。
+
+`POST /assistant/workflows/{workflow_id}/execution` body为 `{execution:{action,request_id,expected_revision,...}}`。action支持query/supplement/pause/resume/cancel/reprioritize/revise_script/preparation/diagnosis/impact；详细字段见MCP schema。control_revision用于并发和幂等，旧修订不能覆盖新消息。pause/cancel只停止新派单，原run取消仍调用case-runner接口。revise_script新计划代次不继承旧全量通过。准备必须绑定本人同项目封存Scout配方、声明的recipe版本与目标，ready需有效期，cleaned需清理证据。
+
+GET workflow新增testing_plan/recovery/testing_preparations/testing_diagnoses/testing_impacts/testing_plan_history。`recovery.automatic_agent_resume=false`明确外部Agent待客户端续接；next_actions含冻结run配方，分页不完整时禁止派单。section新增testing_parts/testing_scopes/recovery_actions/testing_preparations/testing_diagnoses/testing_impacts/testing_plan_history。
+
+coverage新增testing_plan分项统计、cumulative_all_verified和requirement_all_verified；testing_closed/all_verified只代表约定计划完整判定/通过，不把排除或不适用当通过。新报告template_version=4，旧模板/快照保持原语义。完整开发交付与未实现边界见`docs/专题/分项测试计划开发交付.md`。
+
+`execution.action=managed` 接受 enabled/reference/note，按当前冻结清单启用持久派单。修订后重新绑定代次；未知ACK只核对同一RunAdmission，不重新派单。完整判定自动封存模板4报告。`execution.action=notify` 接受 enabled/destination/note，destination为本人已绑定的channel/node_id/chat_id/sender_id/reply_ctx；重要事件沿用持久IM发送和披露策略。`diagnosis_candidates`分页只列真实未通过回执及待验证操作，不推断产品缺陷。

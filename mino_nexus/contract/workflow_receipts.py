@@ -62,6 +62,8 @@ def reduce_receipts(state, tasks, *, owner):
                                    session_id=case.get('session_id', ''),
                                    attempt_id=case.get('attempt_id', ''),
                                    accepted_differences=deepcopy(case.get('accepted_differences') or []))
+                        row['script_commit'] = contract.get('script_commit', '')
+                        row['recipes'] = deepcopy((case.get('execution_evidence') or {}).get('recipes', []))
                         row['executed'] = bool(case.get('case_body_started') is True and case.get('record_source') == 'scout')
                         from mino_nexus.contract.execution_evidence import bound
                         row['implemented'] = bound(case, task)

@@ -62,6 +62,8 @@ class WorkflowBody(BaseModel):
     dependency: dict[str, Any] | None = None
     verification_plan: dict[str, Any] | None = None
     wake: dict[str, Any] | None = None
+    testing_plan: dict[str, Any] | None = None
+    execution: dict[str, Any] | None = None
 
 
 def _workflow(uid: str, workflow_id: str, operation: str, args: dict):
@@ -90,7 +92,7 @@ def get_workflow(workflow_id: str, section: str = '', cursor: str = '', report_i
 
 @router.post("/workflows/{workflow_id}/{operation}")
 def update_workflow(workflow_id: str, operation: str, body: WorkflowBody, sess: dict = Depends(current_session)):
-    if operation not in {"bootstrap", "draft", "init", "start", "finish", "resolve", "answer", "context", "report", "finding", "dependency", "plan", "schedule"}:
+    if operation not in {"bootstrap", "draft", "init", "start", "finish", "resolve", "answer", "context", "report", "finding", "dependency", "plan", "schedule", "execution"}:
         raise HTTPException(status_code=404, detail="Unknown operation")
     uid = _uid(sess)
     args = body.model_dump(exclude_unset=True)

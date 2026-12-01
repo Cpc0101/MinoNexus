@@ -49,8 +49,18 @@ def agent_guide() -> dict[str, Any]:
             "help": "question 立即登记问题；get 读取 answers 后 acknowledge，答案已读取不等于问题解决。Nexus 内置助手问题走原 request/revision 续接；外部 Agent 不可由服务端擅自唤醒。",
             "liveness": "执行中超过60秒未有心跳状态为unknown，保留reported_status；心跳不证明设备动作或测试通过。暂停只能由执行方确认，不用UI点击伪造停止。",
         },
+        "testing_plan": {
+            "available": 'agent_workflow_execution' in catalog,
+            "init_field": "testing_plan", "contract": "testing_plan.v1", "legacy_opt_in_only": True,
+            "completion": "coverage.testing_closed", "pass": "coverage.all_verified",
+            "requirement_pass": "coverage.requirement_all_verified", "cumulative_pass": "coverage.cumulative_all_verified",
+            "resume": "recovery.next_actions", "run_binding": "plan_part_id",
+            "environment_reuse_scope": "environment", "source_units_immutable": True,
+            "external_agent_auto_resume": False, "managed_fixed_manifest_dispatch": True, "managed_control": "agent_workflow_execution action=managed", "important_event_notifications": "agent_workflow_execution action=notify", "receipts_destination": "workbench",
+            "partial_response_dispatch_allowed": False,
+        },
         "visible_receipts": {
-            "per_case": "每条回执立即完整输出 case_receipts[].text：身份、环境、预期与实际、证据可用性、原因和下一步，未知不补猜；按 receipt_id 去重，不按 case_id 合并渠道或重跑。按批输出，不等到最终报告；长时间静默违反契约。",
+            "per_case": "testing_plan工作流优先在Workbench展示逐条证据，对话只输出批次摘要、重要问题和报告入口；旧工作流每条回执立即完整输出 case_receipts[].text：身份、环境、预期与实际、证据可用性、原因和下一步，未知不补猜；按 receipt_id 去重，不按 case_id 合并渠道或重跑。按批输出，不等到最终报告；长时间静默违反契约。",
             "help": "缺 OTP、账号、环境、配置、数据或需求歧义，必须在对话流输出 HELP：已查来源、缺失项、需要用户做什么。不得静默等待。",
             "accounts": "禁止编造账号、邮箱、OTP、手机号或业务数据；账号只取 resource.account_*。新账号 0→1 与老账号历史数据分开取证。",
             "alerts": "飞书告警是观察，不是测试证据；没有来源证据不得归因或忽略。",
@@ -58,7 +68,7 @@ def agent_guide() -> dict[str, Any]:
         "agent_workflow": {
             "owner": "agent",
             "applies_when": "用户明确要求测试用例编写、执行或验证；不用于普通研发、运维或只读诊断",
-            "tools": ["case_source_list", "case_source_read", "agent_workflow_init", "agent_workflow_start", "agent_workflow_finish", "agent_workflow_resolve", "agent_workflow_get", "agent_workflow_bootstrap", "agent_workflow_draft", "agent_workflow_list", "agent_workflow_answer", "agent_workflow_context", "agent_workflow_report", "agent_workflow_finding", "agent_workflow_dependency", "quality_memory_list", "quality_memory_propose", "quality_memory_decide", "quality_context_build"],
+            "tools": ["case_source_list", "case_source_read", "agent_workflow_init", "agent_workflow_start", "agent_workflow_finish", "agent_workflow_resolve", "agent_workflow_get", "agent_workflow_bootstrap", "agent_workflow_draft", "agent_workflow_list", "agent_workflow_answer", "agent_workflow_context", "agent_workflow_report", "agent_workflow_finding", "agent_workflow_dependency", "agent_workflow_execution", "quality_memory_list", "quality_memory_propose", "quality_memory_decide", "quality_context_build"],
             "storage": "Nexus 当前部署数据库，按登录用户与 workflow_id 隔离；使用 Python SQLite，不使用 Agent 本地数据库",
             "source_drafting": "来源确实为空时先 bootstrap 登记目标，读取需求、补写人工用例并发布回读，再 init 锁定。读取失败不能当空表。人工业务歧义立即求助，其余继续。",
             "delivery": "每次 finish 自动保存报告；未完成仅 report(final=false)，testing_closed=true 才可 final=true 或结束为 completed。结论由原文校验点和登记 Scout 回执生成，closeout 仅为审核附注。get 读取 help_requests.answer 和 contexts；人工答案需要查证后恢复，不等于问题已解决。",
@@ -70,7 +80,7 @@ def agent_guide() -> dict[str, Any]:
             "编写“所有用例”前必须通过 case_source_list → case_source_read 取得成功 read_id 并由 Nexus 回执锁定 expected_units；不得用 tests/ 当前文件反推全集，也不得把 Agent 扫描或手抄结果当作全集。coverage.missing 或 verification_missing 非空时只能报告 X/Y 和剩余 ID，不能报告需求已全部完成；存在 blocked_units 时必须逐条列出，不能用 implementation_complete=true 掩盖。只有 all_implemented=true 才表示脚本全集写齐，只有 all_verified=true 才表示正式全集通过；二者都必须结合原 Scout task_id/断言证据。",
             "case_run 的 script_targets[].case_ids=[] 只表示 tests/<需求ID>/ 下当前已有脚本全集，不表示原文 expected_units 全集；用户要求执行“所有用例”前必须先用 agent_workflow_get.coverage 对账。带 script_targets 的正式执行必须同时传 agent_workflow_get 返回的 workflow_id；Nexus 用成功 case_source_read 回执、锁定的 expected_units 和项目一致性做硬门禁。"
             "脚本不得硬编码账号、邮箱、手机号或密码；业务测试账号只能来自 Nexus 号池并经 case.nexus.account(...) 租用。账号、商品、模板、订单等业务对象缺失时按 Nexus 资产记忆 → 飞书 CLI → Scout 事实的阶梯查证；阶梯走完仍缺就停下向用户发结构化 help_request（question/missing/checked_sources/affected_units），不得编造，也不得用截图或手抄代替正文。",
-            "执行中必须有可观察回执：每 60 秒（或拿到新证据时）读 task_get.observability.active_cases，并在对话里输出固定格式心跳 [i/N 执行单元] case_id | active_cases.status（真实状态） | 已耗时 | step: 当前步骤 | waiting: 等待对象 | evidence: 最近证据；没有新证据就明说没有。每条用例终态（PASS/FAIL/BLOCKED/SKIPPED/UNVERIFIED/OBSERVED/CANCELLED）完整输出 case_receipts[].text，包含 receipt_id、被测构建和 disposition；证据不足用 UNVERIFIED。script_repair 先改脚本并完成 authoring，再只正式跑 coverage.script_rerun。用例表的预期结果、状态列和备注里的「需求为…」都不是需求正文。非 strict 的空白/大小写差异只能记录待复核差异；原文严格逐字/格式要求必须精确核验，价格符号、小数点、正负号、百分号不能折掉。可接受差异不计完整正式通过，不能改原文掩盖失败。只有需求或设计稿正文写出了不同的词，或界面位置被正文要求、或功能错误，才记 bug。对话收口只写：通过、可接受差异、缺陷草稿（编辑中）、仍未测。不要用 PASS/FAIL 数量当结论，也不要问用户接着补测、配数据还是封存。未完成禁止 final=true；按 coverage.next_actions.pending_obligations 和 dependency_records 继续，准备/等待保存 agent_workflow_dependency，异步任务固定 original_job_id，resolved 必须绑定恢复后的真实 Scout 回执。用例输入有 package_url（https）或 package_path 且版本不符时，version() 会安装后再读版本。precondition_historical 与 build_mismatch 仍停止并保留证据。需求收口看 testing_closed 和 disposition_counts，all_verified 只表示全部正式通过。case_run 在需求指定构建时传 expected_build。正式脚本先 app.version()。界面外预期先用 case.nexus.observed(result, path=...) 提取本次真实观察，再 fact(signal, expected)；不接受自造 actual，不用 on_page 代替。正式脚本声明 CASE_ACTIONS/CASE_KNOWLEDGE，复合预期分 obligation，执行 Scout 强制静态准入。冻结原文、代码 SHA、目标、输入和审核知识；只有同一登记上下文的全部目标回执才能贡献正式通过。",
+            "testing_plan模式按recovery.next_actions继续，不从累计回执拼单次全量；用户补充或查询后续接原workflow，外部客户端失联只显示待恢复，不伪装自动执行。只派发完整分页读取并核对plan_hash后的run配方。其他模式执行中必须有可观察回执：每 60 秒（或拿到新证据时）读 task_get.observability.active_cases，并在对话里输出固定格式心跳 [i/N 执行单元] case_id | active_cases.status（真实状态） | 已耗时 | step: 当前步骤 | waiting: 等待对象 | evidence: 最近证据；没有新证据就明说没有。每条用例终态（PASS/FAIL/BLOCKED/SKIPPED/UNVERIFIED/OBSERVED/CANCELLED）完整输出 case_receipts[].text，包含 receipt_id、被测构建和 disposition；证据不足用 UNVERIFIED。script_repair 先改脚本并完成 authoring，再只正式跑 coverage.script_rerun。用例表的预期结果、状态列和备注里的「需求为…」都不是需求正文。非 strict 的空白/大小写差异只能记录待复核差异；原文严格逐字/格式要求必须精确核验，价格符号、小数点、正负号、百分号不能折掉。可接受差异不计完整正式通过，不能改原文掩盖失败。只有需求或设计稿正文写出了不同的词，或界面位置被正文要求、或功能错误，才记 bug。对话收口只写：通过、可接受差异、缺陷草稿（编辑中）、仍未测。不要用 PASS/FAIL 数量当结论，也不要问用户接着补测、配数据还是封存。未完成禁止 final=true；按 coverage.next_actions.pending_obligations 和 dependency_records 继续，准备/等待保存 agent_workflow_dependency，异步任务固定 original_job_id，resolved 必须绑定恢复后的真实 Scout 回执。用例输入有 package_url（https）或 package_path 且版本不符时，version() 会安装后再读版本。precondition_historical 与 build_mismatch 仍停止并保留证据。需求收口看 testing_closed 和 disposition_counts，all_verified 只表示全部正式通过。case_run 在需求指定构建时传 expected_build。正式脚本先 app.version()。界面外预期先用 case.nexus.observed(result, path=...) 提取本次真实观察，再 fact(signal, expected)；不接受自造 actual，不用 on_page 代替。正式脚本声明 CASE_ACTIONS/CASE_KNOWLEDGE，复合预期分 obligation，执行 Scout 强制静态准入。冻结原文、代码 SHA、目标、输入和审核知识；只有同一登记上下文的全部目标回执才能贡献正式通过。",
             "新账号 0→1 与老账号历史基线验证必须分开：新账号只验证注册/首登/初始态，老账号历史数据必须先有明确的历史订单/商品/模板输入或可查来源；缺少基线就 blocked 并在 help_request 里写清需要哪个对象、已查哪些来源，不得假设历史数据存在，也不得为了推进而新建替代数据。",
             "缺数据后的查找、构造、替代和重试决策只属于 Agent；脚本仓不内置 get_or_create、缺数据自动补数或自动换号。flows 只执行明确业务操作、识别阶段、等待、定位指定对象和复用验证方法。",
             "账号业务标签与资产记忆是选号线索，缺省、未知或未命中不得单独阻塞执行。申请账号时用 case.nexus.account(data_need=描述) 留存所需数据；resource_account_data_list/save/delete 管理独立对象引用记忆，不创建被测业务数据、不进行全量盘点。",

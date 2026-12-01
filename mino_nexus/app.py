@@ -110,6 +110,8 @@ async def lifespan(app: FastAPI):
         while True:
             try:
                 await asyncio.to_thread(retry_pending_notifications)
+                from mino_nexus.assistant.testing_notifications import tick as notification_tick
+                await asyncio.to_thread(notification_tick)
             except Exception as exc:
                 SLog.w(TAG, f"assistant delivery tick: {type(exc).__name__}")
             await asyncio.sleep(30)
@@ -140,6 +142,8 @@ async def lifespan(app: FastAPI):
                 await asyncio.to_thread(repair_terminal_resources)
                 from mino_nexus.loop.workflow_wakes import tick
                 await asyncio.to_thread(tick)
+                from mino_nexus.loop.testing_managed import tick as testing_tick
+                await asyncio.to_thread(testing_tick)
             except Exception as exc:
                 SLog.w(TAG, f"execution policy tick: {type(exc).__name__}")
             await asyncio.sleep(2)

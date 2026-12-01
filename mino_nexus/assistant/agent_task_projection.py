@@ -1,4 +1,5 @@
 """Human-readable facts from owned, explicitly linked ledgers."""
+from copy import deepcopy
 from mino_nexus.contract.agent_question_policy import internal_question
 from mino_nexus.contract.agent_workflow import summary
 from mino_nexus.contract.case_receipts import project as receipts
@@ -17,9 +18,17 @@ def project(db, row):
             workflow = db.get(AgentWorkflow, (row.owner_user_id, ref['id']))
             if workflow:
                 from mino_nexus.contract.workflow_paging import compact
-                full = summary(workflow.state)
+                from mino_nexus.contract.testing_plan import brief_progress
+                workflow_state = deepcopy(workflow.state)
+                if workflow_state.get('testing_plan'):
+                    from mino_nexus.contract.testing_plan import sync_receipts
+                    run_rows = {tid: db.get(AppRegressionRun, tid) for tid in workflow_state.get('task_contexts', {})}
+                    sync_receipts(workflow_state, {tid: r.payload for tid, r in run_rows.items() if r and r.owner_user_id == row.owner_user_id}, row.owner_user_id)
+                full = summary(workflow_state)
                 facts = compact(full, preview_limit=3, maximum=15000)
-                workflows.append({'workflow_id': ref['id'], **{k: facts[k] for k in
+                workflows.append({'workflow_id': ref['id'],
+                    'testing_plan_progress': brief_progress(full['coverage'].get('testing_plan')),
+                    'recovery': facts.get('recovery'), **{k: facts[k] for k in
                     ('scope', 'source_status', 'coverage', 'units', 'help_requests', 'delivery_status', 'draft_actions', 'findings', 'closeout', 'dependencies')},
                     'pages': facts['pages'], 'response_complete': facts['response_complete'],
                     'pending_questions': sum(not q.get('answer') for q in full['help_requests']),

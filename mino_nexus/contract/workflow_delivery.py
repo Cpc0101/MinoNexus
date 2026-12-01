@@ -19,11 +19,15 @@ def seal_report(state, now, *, final=False):
     snapshot['structured_conclusion'] = {k: deepcopy(v) for k, v in result.items() if k not in {'items', 'obligations', 'remaining'}}
     snapshot['structured_conclusion']['obligation_counts'] = deepcopy(result['obligations']['counts'])
     snapshot['verification_plans'] = deepcopy(state.get('verification_plans', {}))
+    if state.get('testing_plan'):
+        for key in ('testing_plan', 'testing_plan_history', 'recovery', 'testing_preparations', 'testing_diagnoses', 'testing_impacts'):
+            snapshot[key] = deepcopy(view.get(key))
+        snapshot['structured_conclusion']['testing_plan'] = deepcopy(view['coverage']['testing_plan'])
     digest = sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     reports = state.setdefault("reports", [])
     if not any(r["content_hash"] == digest and r["final"] == final for r in reports):
         reports.append({"report_id": digest[:24] + ("-final" if final else "-stage"),
-                        "template_version": 3, "created_at": now, "content_hash": digest,
+                        "template_version": 4 if state.get('testing_plan') else 3, "created_at": now, "content_hash": digest,
                         "final": final, "snapshot": snapshot})
     if final:
         state['delivery_status'] = 'delivered' if view['coverage']['all_verified'] else 'delivered_with_findings'
