@@ -26,6 +26,7 @@ SN_LANES = "weblanes"
 SN_ISO = "webiso"
 SN_TERM = "devterm"
 SN_LIVE = "devlive"
+SN_CROSS = "webcross"
 
 
 def _run(db, run_id, *, status="running", sn="", platform="web", cases=(), **payload):
@@ -210,6 +211,34 @@ def check_lane_claim() -> None:
     ok, request = _claim("run-w1", sn=SN_ISO, case_id="c2", unit_id="u2")
     assert ok, request
     print("ok one isolated Web case does not fence another lane or another run")
+
+
+def check_cross_package_web_lease() -> None:
+    """A foreign package's isolated Web lease must not fence this lane.
+
+    Reproduces CR261201090631687: an isolated overseas run kept a lease row on
+    the same Web SN and blocked a domestic run before the lane-scoped fix.
+    """
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.resource_ops import DeviceResourceLease
+    with session_scope() as db:
+        _device(db, SN_CROSS, "web")
+        _run(db, "run-overseas", status="done", sn=SN_CROSS, platform="web",
+             write_safety={"iso": {"state": "isolated", "sn": SN_CROSS,
+                                   "case_id": "overseas", "execution_unit_id": "uo",
+                                   "reason_code": "write_outcome_unknown"}})
+        db.merge(DeviceResourceLease(sn=SN_CROSS, package_id="https://www.hi3d.ai",
+                                     run_id="run-overseas", project_id="project",
+                                     case_id="overseas", platform="web"))
+        _run(db, "run-domestic", sn=SN_CROSS, platform="web", cases=[
+            {"case_id": "cn", "execution_unit_id": "un", "sn": SN_CROSS, "status": "pending"}])
+    ok, request = _claim("run-domestic", sn=SN_CROSS, case_id="cn", unit_id="un")
+    assert ok, request
+    with session_scope() as db:
+        assert db.query(DeviceResourceLease).filter_by(run_id="run-overseas").count() == 1, \
+            "the isolated holder's lease must stay for its own lane/settlement"
+        assert db.query(DeviceResourceLease).filter_by(run_id="run-domestic").count() == 1
+    print("ok foreign-package isolated Web lease does not fence another run's lane")
 
 
 def check_terminal_lease() -> None:
@@ -449,6 +478,7 @@ def main() -> None:
         check_stale_reservation_reaped()
         check_dependency_facts_lane_scoping()
         check_lane_claim()
+        check_cross_package_web_lease()
         check_terminal_lease()
         check_physical_contention()
         check_node_concurrency()
