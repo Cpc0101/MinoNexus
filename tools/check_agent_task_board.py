@@ -73,6 +73,24 @@ def main():
                                     intent='execute_only')
             assert [a['phase'] for a in upgraded['presentation']['activities']] == \
                 ['preparation', 'verification', 'report'], upgraded['presentation']
+            tasks.create('plan-owner', 'legacy-narrow', 'Legacy design plan',
+                         activity_plan=['analysis', 'preparation', 'verification', 'report'])
+            narrowed = tasks.create('plan-owner', 'legacy-narrow', 'Legacy design plan',
+                                    intent='execute_only',
+                                    activity_plan=['preparation', 'verification', 'report'])
+            assert narrowed['activity_plan'] == ['preparation', 'verification', 'report'], narrowed
+            assert [a['phase'] for a in narrowed['presentation']['activities']] == \
+                ['preparation', 'verification', 'report'], narrowed['presentation']
+            tasks.create('plan-owner', 'legacy-conflict', 'Legacy design plan',
+                         activity_plan=['analysis', 'preparation', 'verification', 'report'])
+            try:
+                tasks.create('plan-owner', 'legacy-conflict', 'Legacy design plan',
+                             intent='execute_only',
+                             activity_plan=['preparation', 'verification'])
+            except ValueError as exc:
+                assert 'plan differs' in str(exc), exc
+            else:
+                raise AssertionError('execute_only narrowing beyond dropped design stages accepted')
             for bad in ({'event_id': 'design', 'summary': 'Re-read', 'phase': 'analysis'},
                         {'event_id': 'replan', 'summary': 'Replan',
                          'activity_plan': ['analysis', 'verification']}):

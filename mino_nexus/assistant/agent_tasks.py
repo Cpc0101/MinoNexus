@@ -157,7 +157,16 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
             if row.state["title"] != title or row.project_id != project_id or row.state["source"] != source:
                 raise ValueError("Agent task identity differs")
             if plan is not None and row.state.get("activity_plan") != plan:
-                raise ValueError("Agent task activity plan differs")
+                stored = row.state.get("activity_plan") or []
+                # An execute_only re-registration may narrow a legacy plan by
+                # dropping the design stages it no longer performs. Any other
+                # difference still conflicts: the plan is otherwise immutable.
+                if not (intent == "execute_only" and stored
+                        and plan == [step for step in stored if step not in {"analysis", "case_design", "authoring"}]):
+                    raise ValueError("Agent task activity plan differs")
+                row.state = {**row.state, "activity_plan": plan}
+                row.revision += 1
+                row.updated_at = timestamp
             if graph is not None and row.state.get("activity_dependencies") != graph:
                 raise ValueError("Agent task activity dependencies differ")
             # Intent only tightens. A task registered as execute_only never
