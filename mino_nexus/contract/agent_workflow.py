@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime
+import hashlib
+import json
 import re
 from typing import Any
 
@@ -411,6 +413,93 @@ def coverage(state: dict) -> dict:
     }
 
 
+_TERMINAL_DELIVERY = {"delivered", "delivered_with_findings", "delivered_with_gaps"}
+
+
+def continuation(state: dict, progress: dict | None = None, requests: list | None = None) -> dict:
+    """Machine-readable "keep working" envelope for client-side continuation.
+
+    Nexus never starts an agent on its own. The envelope lets an authorized
+    client (Codex hooks) keep an already-running workflow alive after a mid-run
+    chat message that would otherwise end the turn.
+    """
+    progress = coverage(state) if progress is None else progress
+    if requests is None:
+        requests = []
+        for unit in (state.get("expected_units") if "expected_units" in state else state["units"]):
+            latest = next((a for a in reversed(state["attempts"]) if a["unit"] == unit), None)
+            if latest and latest.get("outcome") in {"blocked", "deferred"} and latest.get("help_request"):
+                requests.append({"unit": unit, "attempt_id": latest["attempt_id"], **deepcopy(latest["help_request"])})
+    delivery_status = str(state.get("delivery_status") or "in_progress")
+    control = state.get("testing_control") or {}
+    control_status = str(control.get("status") or "running")
+    terminal = delivery_status in _TERMINAL_DELIVERY or control_status == "cancelled"
+    paused = control_status == "paused" and not terminal
+    answered = state.get("answers", {}) or {}
+    unanswered = [r for r in requests if not answered.get(r.get("attempt_id"))]
+    coverage_actions = list(progress.get("next_actions") or [])
+    remaining = coverage_actions
+    all_waiting = bool(remaining) and all(a.get("action") == "wait_dependency" for a in remaining)
+    plan_actions = (progress.get("testing_plan") or {}).get("next_actions") or []
+    if plan_actions:
+        first = plan_actions[0]
+        next_action = "run_full_manifest: " + str(first.get("part_id") or "")
+        run = first.get("run") or {}
+        targets = run.get("script_targets") or []
+        next_units = sorted(str(case) for target in targets for case in (target.get("case_ids") or []))[:20]
+        current_phase = "verification"
+    else:
+        runnable = [a for a in coverage_actions if a.get("action") != "wait_dependency"]
+        if runnable:
+            first = runnable[0]
+            next_action = str(first.get("action") or "run_formal") + ": " + str(first.get("unit") or "")
+            next_units = list(progress.get("next_units") or [first.get("unit") or ""])[:20]
+            current_phase = str(first.get("stage") or "verification")
+        else:
+            next_action = "inspect_and_deliver"
+            next_units = []
+            current_phase = "delivery"
+    blocked = (not terminal and not paused) and (bool(unanswered) or all_waiting)
+    required = not (terminal or paused or blocked)
+    reason = ""
+    if unanswered:
+        reason = "unanswered help request: " + ", ".join(str(r.get("question") or r.get("unit")) for r in unanswered[:3])
+    elif all_waiting:
+        reason = "all remaining actions wait on dependencies"
+    identity = {
+        "workflow_id": state.get("workflow_id"),
+        "plan_hash": str((state.get("testing_plan") or {}).get("plan_hash") or ""),
+        "control_revision": control.get("revision", 0),
+        "control_status": control_status,
+        "delivery_status": delivery_status,
+        "executed": progress.get("executed"),
+        "fully_judged": progress.get("fully_judged"),
+        "next_action": next_action,
+        "next_units": next_units,
+        "terminal": terminal,
+        "paused": paused,
+        "blocked": blocked,
+    }
+    token = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    return {
+        "required": required,
+        "workflow_id": str(state.get("workflow_id") or ""),
+        "original_goal": " / ".join(x for x in (str(state.get("scope") or ""), str(state.get("requirement_id") or "")) if x),
+        "plan_hash": identity["plan_hash"],
+        "current_phase": current_phase,
+        "next_action": next_action,
+        "next_units": next_units,
+        "must_continue_without_user_confirmation": True,
+        "terminal": terminal,
+        "paused": paused,
+        "blocked": blocked,
+        "reason": reason[:500],
+        "delivery_status": delivery_status,
+        "state_token": token,
+        "server_can_autostart": False,
+    }
+
+
 def summary(state: dict, now: str | None = None) -> dict:
     from mino_nexus.contract.workflow_results import receipt_index
     attempts = state["attempts"]
@@ -475,7 +564,8 @@ def summary(state: dict, now: str | None = None) -> dict:
             "expected_units": expected, "coverage": progress, "stages": stages, "units": rows,
             "attempts_used": len(attempts), "total_remaining": max(0, state["total_budget"] - len(attempts)),
             "unresolved_writes": unknown, "independent_units": [r["unit"] for r in progress["next_actions"] if not r["dependencies"] and not r["dependency_records"]],
-            "attempts": deepcopy(attempts), "resolutions": deepcopy(state["resolutions"]), "verification_note": VERIFICATION_NOTE}
+            "attempts": deepcopy(attempts), "resolutions": deepcopy(state["resolutions"]), "verification_note": VERIFICATION_NOTE,
+            "continuation": continuation(state, progress, requests)}
     if state.get('testing_plan'):
         from mino_nexus.contract.testing_lifecycle import recovery
         result.update(testing_notification={'enabled': bool(state.get('testing_notification', {}).get('enabled'))}, testing_plan=deepcopy(state['testing_plan']), testing_plan_history=deepcopy(state.get('testing_plan_history', [])), recovery=recovery(state),

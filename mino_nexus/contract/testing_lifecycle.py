@@ -208,7 +208,9 @@ def recovery(state):
     from mino_nexus.contract.testing_managed import projection
     managed = projection(state)
     return {'mode': 'managed_fixed_manifest' if managed and managed.get('enabled') else 'external_agent_checkpoint',
-            'automatic_agent_resume': False, 'automatic_fixed_script_dispatch': bool(managed and managed.get('enabled')), 'managed': managed,
+            'automatic_agent_resume': False, 'server_autonomous_resume': False,
+            'client_continuation_required': True, 'continuation_available': True,
+            'automatic_fixed_script_dispatch': bool(managed and managed.get('enabled')), 'managed': managed,
             'workflow_id': state['workflow_id'], 'source_read_id': state['source_read_id'],
             'control_revision': state.get('testing_control', {}).get('revision', 0),
             'plan_hash': result['plan_hash'], 'status': result['control']['status'],

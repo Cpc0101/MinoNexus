@@ -1,6 +1,6 @@
 id: agent.workflow.execution
 title: 管理测试分项与续接
-description: 读取workflow_get恢复点后操作：查询/补充不结束任务，暂停取消仅停止新派单（已执行run仍需显式核对/取消）；优先级不改范围。准备和诊断必须绑定本人同项目Scout证据。脚本修改创建新计划代次，原报告不改；验收标准或范围变更必须新workflow。impact只推荐回归，不能缩小执行集合。
+description: 读取workflow_get恢复点后操作：查询/补充不结束任务，暂停取消仅停止新派单（已执行run仍需显式核对/取消）；优先级不改范围。准备和诊断必须绑定本人同项目Scout证据。脚本修改创建新计划代次，原报告不改；验收标准或范围变更必须新workflow。impact只推荐回归，不能缩小执行集合。每次workflow summary带continuation（required/workflow_id/next_action/next_units/state_token/terminal/paused/blocked/delivery_status/server_can_autostart）：required=true表示原任务未完成，本轮不能停，用户中途补充或追问只是引导不是取消，先吸收再按next_action继续；terminal/paused/blocked才允许收口。continuation由客户端Stop/UserPromptSubmit hook软续接，Nexus不自动启动Agent，不能把服务端当后台执行器。
 route: POST /assistant/workflows/{workflow_id}/execution
 risk: write
 async: false
