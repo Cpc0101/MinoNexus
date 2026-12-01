@@ -460,6 +460,65 @@ def main():
                 assert not batch_calls
             print('PASS: atomic interrupted-worker + admission-only batch recovery; no admission browser RPC; '
                   'started/isolated admission rejected by fetch and commit; rollback; frozen outcomes; idempotence')
+            # Admission allocated a row, then the process crashed before any
+            # ScoutRecord existed. Only the untouched-case + no-unresolved-write
+            # proof may release that exact unit; a started case still conflicts.
+            from mino_nexus.loop.scout_resource_resolution import _commit, _never_dispatched
+            untouched = {'case_id': 'untouched', 'execution_unit_id': 'unit-untouched', 'status': 'fail',
+                         'execution_started': None, 'failure_stage': None, 'attempt_id': None,
+                         'session_id': None, 'started_at': None, 'finished_at': None, 'sealed': None}
+            other_record = SimpleNamespace(attempt_id='other', context={'resource_request': {
+                'attempt_id': 'other', 'execution_unit_id': 'unit-other'}})
+            orphan = SimpleNamespace(execution_unit_id='unit-untouched', attempt_id='attempt-untouched',
+                                     sn='web-node', resource_key='device:web-node:lock-task')
+            lock_doc = {'run_id': 'lock-task', 'task_id': 'lock-task', 'owner_user_id': 'owner',
+                        'status': 'cancelled', 'finished_at': '2026-11-26T00:00:02Z', 'project_id': 'project',
+                        'cases': [deepcopy(untouched)]}
+            assert _never_dispatched(orphan, [other_record], lock_doc)
+            for field, value in [('status', 'running'), ('attempt_id', 'attempt-untouched'),
+                                 ('started_at', '2026-11-26T00:00:00Z'), ('execution_started', 'yes'),
+                                 ('failure_stage', 'execution')]:
+                changed_case = {**untouched, field: value}
+                assert not _never_dispatched(orphan, [other_record], {**lock_doc, 'cases': [changed_case]}), field
+            assert not _never_dispatched(orphan, [SimpleNamespace(attempt_id='attempt-untouched', context={})], lock_doc)
+            assert not _never_dispatched(orphan, [other_record], {**lock_doc, 'write_safety': {
+                'blank': {'state': 'isolated', 'sn': ''}}})
+            recorded = {**identity, 'task_id': 'lock-task', 'run_id': 'lock-task',
+                        'session_id': 'lock-recorded', 'attempt_id': 'lock-recorded', 'case_id': 'recorded'}
+            recorded_summary = {**summary, **recorded, 'status': 'blocked', 'state': 'completed',
+                                'sealed': True, 'summary_version': 1, 'execution_started': 'no',
+                                'failure_stage': 'admission', 'started_at': None,
+                                'resource_isolated': False, 'reason_code': 'resource_lease_expired',
+                                'last_event_seq': 2}
+            lock_doc['cases'].append({'case_id': 'recorded', 'execution_unit_id': 'unit-recorded',
+                                      'status': 'blocked', 'execution_started': 'no',
+                                      'failure_stage': 'admission', 'attempt_id': None,
+                                      'session_id': None, 'started_at': None, 'finished_at': None,
+                                      'sealed': None})
+            with session_scope() as db:
+                db.add(AppRegressionRun(run_id='lock-task', owner_user_id='owner', status='cancelled',
+                                        finished_at=lock_doc['finished_at'], payload=deepcopy(lock_doc)))
+                db.add(ScoutRecord(**{k: recorded[k] for k in ('task_id', 'session_id', 'attempt_id',
+                    'owner_user_id', 'node_id', 'sn', 'case_id')}, status='blocked', summary_version=1,
+                    cancel_requested=True, payload=deepcopy(recorded), summary=deepcopy(recorded_summary),
+                    context={'project_id': 'project', 'resource_request': {'attempt_id': 'lock-recorded',
+                        'execution_unit_id': 'unit-recorded', 'resource_epochs': {
+                            'device:web-node:lock-recorded': 1}}}, updated_at=lock_doc['finished_at']))
+                db.add(ExecutionResource(resource_key='device:web-node:lock-recorded', project_id='project',
+                    owner_user_id='owner', run_id='lock-task', execution_unit_id='unit-recorded',
+                    attempt_id='lock-recorded', sn='web-node', epoch=1, expires_at=0, state='isolated'))
+                db.add(ExecutionResource(resource_key='device:web-node:lock-task', project_id='project',
+                    owner_user_id='owner', run_id='lock-task', execution_unit_id='unit-untouched',
+                    attempt_id='attempt-untouched', sn='web-node', epoch=1, expires_at=0, state='isolated'))
+            released = _commit('lock-task', 'owner', records.for_task('lock-task'), [])
+            assert [item['attempt_id'] for item in released['resource_resolution'][
+                'never_dispatched_resources']] == ['attempt-untouched']
+            with session_scope() as db:
+                assert db.get(ExecutionResource, 'device:web-node:lock-recorded').state == 'released'
+                assert db.get(ExecutionResource, 'device:web-node:lock-task').state == 'released'
+                assert db.get(AppRegressionRun, 'lock-task').payload['cases'][0]['status'] == 'fail'
+            print('PASS: never-dispatched admission release is limited to untouched units with no Scout record '
+                  'and no unresolved write; started units still conflict')
             from mino_nexus.casework.isolation_exit import commit_baseline_release
             physical_doc = {'run_id': 'physical-task', 'task_id': 'physical-task', 'owner_user_id': 'owner',
                             'status': 'cancelled', 'platform': 'android', 'write_safety': {

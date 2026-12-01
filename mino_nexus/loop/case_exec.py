@@ -320,6 +320,7 @@ def _run_case_list(
         )
         from mino_nexus.casework.execution_resources import admission, claim_without_account, heartbeat, release as release_bundle
         device_held = False
+        resource_attempt: dict = {}
         result = None
         repo: dict = {}
         try:
@@ -487,9 +488,13 @@ def _run_case_list(
                 summary=reason,
             )
         finally:
-            if device_held and not (result or {}).get("resources_owned_by_exit"):
-                release_bundle(run_id, sn, attempt_id=resource_attempt["attempt_id"])
-                release_device_lease(sn, str(package or ""), run_id, attempt_id=resource_attempt["attempt_id"])
+            attempt_id = str(resource_attempt.get("attempt_id") or "")
+            if attempt_id and not (result or {}).get("resources_owned_by_exit"):
+                # A post-claim exception can escape before device_held is copied.
+                # The attempt id is durable, so settle that exact allocation; the
+                # release ledger still isolates expired or unknown-write rows.
+                release_bundle(run_id, sn, attempt_id=attempt_id)
+                release_device_lease(sn, str(package or ""), run_id, attempt_id=attempt_id)
 
 
 @owned_job()

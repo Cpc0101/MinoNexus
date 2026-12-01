@@ -106,13 +106,19 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
             if any(not _action_matches(action, by_attempt, sns) for action in unresolved(doc)):
                 raise ValueError("resource_baseline_required")
             holdings = db.query(ExecutionResource).filter_by(run_id=task_id, owner_user_id=actor).all()
+            never_dispatched = []
             for resource in holdings:
-                if resource.state != "released" and not _owns_epoch(resource, indexed):
-                    raise ValueError("resource_resolution_conflict")
+                if resource.state == "released":
+                    continue
+                if not _owns_epoch(resource, indexed):
+                    if not _never_dispatched(resource, indexed, doc):
+                        raise ValueError("resource_resolution_conflict")
+                    never_dispatched.append(_never_dispatched_proof(resource))
             resolution = {"state": "released", "verification_kind": "retired_web_lane_review" if review_unknown else "web_lane_stop", "actor": actor,
                           "historical_outcome_preserved": True, "automatic_replay_allowed": False,
                           "resolved_at": datetime.now(timezone.utc).isoformat(),
-                          "business_result_unchanged": True, "proofs": deepcopy(proofs)}
+                          "business_result_unchanged": True, "proofs": deepcopy(proofs),
+                          "never_dispatched_resources": never_dispatched}
             for record in indexed:
                 record.context = {**record.context, "resource_resolution": resolution}
             for resource in holdings:
@@ -155,6 +161,49 @@ def _owns_epoch(resource, indexed) -> bool:
                for record in indexed)
 
 
+def _never_dispatched(resource, indexed, doc) -> bool:
+    """Release only an admission allocation that never reached a Scout worker.
+
+    A crash between the resource transaction and dispatch leaves a durable row
+    without any ScoutRecord. The case must also still be untouched, and no
+    unresolved write may be attributable to the device.
+    """
+    from mino_nexus.records.write_state import unresolved
+
+    unit_id = str(getattr(resource, "execution_unit_id", "") or "")
+    attempt_id = str(getattr(resource, "attempt_id", "") or "")
+    if not unit_id or not attempt_id:
+        return False
+    for record in indexed:
+        request = (record.context or {}).get("resource_request") or {}
+        if (str(record.attempt_id or "") == attempt_id
+                or str(request.get("attempt_id") or "") == attempt_id
+                or str(request.get("execution_unit_id") or "") == unit_id):
+            return False
+    case = next((item for item in doc.get("cases") or []
+                 if isinstance(item, dict)
+                 and str(item.get("execution_unit_id") or "") == unit_id), None)
+    if case is None:
+        return False
+    if str(case.get("status") or "") not in {"blocked", "fail", "cancelled"}:
+        return False
+    if any(case.get(key) not in (None, "", False) for key in (
+            "attempt_id", "session_id", "report_run_id", "started_at", "finished_at", "sealed")):
+        return False
+    if str(case.get("execution_started") or "") not in {"", "no"}:
+        return False
+    if str(case.get("failure_stage") or "") not in {"", "admission"}:
+        return False
+    return not any(str(action.get("sn") or "") in {"", str(resource.sn or "")}
+                   for action in unresolved(doc))
+
+
+def _never_dispatched_proof(resource) -> dict:
+    return {"resource_key": resource.resource_key, "execution_unit_id": resource.execution_unit_id,
+            "attempt_id": resource.attempt_id, "sn": resource.sn,
+            "verification_kind": "never_dispatched", "reason": "no_scout_record_and_case_untouched"}
+
+
 def _release_auxiliary(db, task_id, doc, indexed) -> list[str]:
     from mino_nexus.models.pool_account import PoolAccount
     from mino_nexus.models.resource_ops import DeviceResourceLease
@@ -195,7 +244,8 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
             if not records.release_evidence_confirmed(records.view(record)):
                 return
         holdings = db.query(ExecutionResource).filter_by(run_id=task_id, owner_user_id=owner).all()
-        if any(resource.state != "released" and not _owns_epoch(resource, indexed) for resource in holdings):
+        if any(resource.state != "released" and not _owns_epoch(resource, indexed)
+               and not _never_dispatched(resource, indexed, doc) for resource in holdings):
             return
         for resource in holdings:
             if resource.state != "released":
