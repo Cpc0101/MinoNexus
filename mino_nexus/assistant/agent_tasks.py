@@ -15,10 +15,28 @@ STATUSES = ACTIVE | TERMINAL | {"waiting_user", "paused"}
 # events. A long reasoning/tool step is not death, so liveness uses a wide grace
 # that depends on what the agent last reported.
 GRACE_SECONDS = {"running": 600, "waiting_tool": 90}
+# An open tool call is progress only while it is plausible. A crashed client can
+# leave an entry behind forever, so stop trusting it after a generous ceiling;
+# long device runs are exempted through this bound rather than the short grace.
+IN_FLIGHT_CEILING_SECONDS = 6 * 3600
 
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _call_open(call, current):
+    """An open call counts only inside the ceiling; unparseable timestamps do not."""
+    started = call.get("started_at")
+    if not started:
+        return False
+    try:
+        began = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if began.tzinfo is None:
+        began = began.replace(tzinfo=timezone.utc)
+    return (current - began).total_seconds() <= IN_FLIGHT_CEILING_SECONDS
 
 
 def view(row, db=None):
@@ -26,10 +44,16 @@ def view(row, db=None):
     from mino_nexus.assistant.assistant_reports import configuration, agent_board_url
     config = configuration(row.owner_user_id)
     board_url = agent_board_url(row.task_id, base_url=config['effective_url'])
+    current = datetime.now(timezone.utc)
     seen = datetime.fromisoformat(state["last_heartbeat_at"].replace("Z", "+00:00"))
-    age = max(0, (datetime.now(timezone.utc) - seen).total_seconds())
+    age = max(0, (current - seen).total_seconds())
     grace = GRACE_SECONDS.get(state["status"])
-    stale = state["status"] in ACTIVE and grace is not None and age > grace
+    # An external agent runs its tools in its own process. While one of our
+    # recorded calls is still open, that call is the progress signal; Claude and
+    # Codex cannot heartbeat from inside a long MCP call.
+    in_flight = [str(call.get("tool")) for call in state.get("active_calls", {}).values()
+                 if call.get("tool") and _call_open(call, current)]
+    stale = state["status"] in ACTIVE and grace is not None and age > grace and not in_flight
     status = "unknown" if stale else state["status"]
     liveness = "stale" if stale else "ended" if state["status"] in TERMINAL else "active"
     from mino_nexus.assistant.agent_task_projection import project
@@ -48,6 +72,7 @@ def view(row, db=None):
             "updated_at": row.updated_at, "reported_status": state["status"],
             "status": status, "liveness": liveness, "heartbeat_state": liveness,
             "heartbeat_grace_sec": grace or 0,
+            "in_flight_tools": in_flight,
             "resume_required": status == "waiting_agent" and state["source"] == "external_agent",
             "heartbeat_age_sec": round(age), "observation_scope": "nexus_execution_and_explicit_client_events"}
 
@@ -103,7 +128,7 @@ def _append(db, row, event_id, payload, timestamp):
     return True
 
 
-def create(owner, task_id, title, project_id="", source="external_agent", scope="", environment="", activity_plan=None, activity_dependencies=None):
+def create(owner, task_id, title, project_id="", source="external_agent", scope="", environment="", activity_plan=None, activity_dependencies=None, intent=None):
     owner, task_id, title = text(owner, "owner", 128), text(task_id, "task_id", 128), text(title, "title", 500)
     if "/" in task_id or "\\" in task_id:
         raise ValueError("Agent task ID cannot contain path separators")
@@ -116,8 +141,13 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
         with execution_user(owner):
             require_project(project_id)
     scope, environment = text(scope, "scope", required=False), text(environment, "environment", required=False)
+    if intent not in (None, "", "full", "execute_only"):
+        raise ValueError("Invalid agent task intent")
+    intent = str(intent or "")
     from mino_nexus.contract.agent_task_policy import normalize_activity_plan, normalize_activity_dependencies
     plan = normalize_activity_plan(activity_plan) if activity_plan is not None else None
+    if intent == "execute_only" and plan and set(plan) & {"analysis", "case_design", "authoring"}:
+        raise ValueError("execute_only_scope: 需求与用例已锁定，activity_plan 不能包含 analysis/case_design/authoring；需求变化先走 agent_workflow_execution(action=impact)")
     graph = normalize_activity_dependencies(activity_dependencies, plan) if activity_dependencies is not None else None
     timestamp = now()
     with session_scope() as db:
@@ -130,9 +160,15 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
                 raise ValueError("Agent task activity plan differs")
             if graph is not None and row.state.get("activity_dependencies") != graph:
                 raise ValueError("Agent task activity dependencies differ")
+            # Intent only tightens. A task registered as execute_only never
+            # re-enters design, so a later start call cannot widen it.
+            if intent == "execute_only" and row.state.get("intent") != "execute_only":
+                row.state = {**row.state, "intent": "execute_only"}
+                row.revision += 1
+                row.updated_at = timestamp
         else:
             row = AgentTask(owner_user_id=owner, task_id=task_id, project_id=project_id,
-                            state={"title": title, "scope": scope, "environment": environment, "phase": "", "activity_plan": plan, "activity_dependencies": graph, "next_action": "", "startup_delivered": False, "source": source, "status": "running", "current_action": "",
+                            state={"title": title, "scope": scope, "environment": environment, "intent": intent or "full", "phase": "", "activity_plan": plan, "activity_dependencies": graph, "next_action": "", "startup_delivered": False, "source": source, "status": "running", "current_action": "",
                                    "started_at": timestamp, "finished_at": "", "last_heartbeat_at": timestamp,
                                    "active_calls": {}, "questions": [], "links": [], "request_id": ""},
                             updated_at=timestamp, revision=0, next_seq=1)
@@ -205,12 +241,16 @@ def mutate(owner, task_id, operation, args):
             plan = state.get("activity_plan")
             if "activity_plan" in args:
                 proposed = normalize_activity_plan(args["activity_plan"])
+                if state.get("intent") == "execute_only" and set(proposed) & {"analysis", "case_design", "authoring"}:
+                    raise ValueError("execute_only_scope: 已锁定用例的执行任务不能改回设计阶段；需求变化先走 agent_workflow_execution(action=impact)")
                 if plan is not None and proposed != plan:
                     raise ValueError("Agent task activity plan is immutable")
                 plan = extra["activity_plan"] = proposed
             if "phase" in args:
                 if args["phase"] not in PHASES or (plan and args["phase"] not in plan):
                     raise ValueError("Invalid task phase")
+                if state.get("intent") == "execute_only" and args["phase"] in {"analysis", "case_design", "authoring"}:
+                    raise ValueError("execute_only_scope: 任务以 execute_only 登记，需求与用例已锁定；直接执行 preparation/verification/report。需求变化先做 impact 修订")
                 extra["phase"] = args["phase"]
             graph = state.get("activity_dependencies")
             if "activity_status" in args:

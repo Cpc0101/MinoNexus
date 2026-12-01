@@ -98,6 +98,14 @@ def project(db, row):
             if run and run.owner_user_id == row.owner_user_id:
                 doc = run.payload or {}
                 execution = {'task_id': ref['id'], 'status': doc.get('status'), **receipts(doc)}
+    # An execute_only task is registered after requirement and case work are
+    # locked. Even without a linked workflow it must never derive or display the
+    # design stages, because the server also refuses those phases.
+    intent = state.get('intent') or 'full'
+    if intent == 'execute_only':
+        design_open = False
+        if derived is not None:
+            derived = [step for step in derived if step not in DESIGN_STAGES] or ['report']
     phase = state.get('phase', '')
     action = state.get('current_action', '')
     if workflows:
@@ -137,8 +145,18 @@ def project(db, row):
         app = db.get(App, target['app_id'])
         environment = ' · '.join([app.name if app else target['app_id'], target['platform'], target['environment']])
     declared = state.get('activity_plan') or []
-    if declared and derived is not None and not design_open:
+    if declared and (intent == 'execute_only' or (derived is not None and not design_open)):
         declared = [step for step in declared if step not in DESIGN_STAGES]
+    if (declared and phase and phase not in declared
+            and state['status'] not in {'completed', 'failed', 'cancelled'}):
+        # The declared plan is authoritative once design stages are filtered.
+        # A stale phase declaration (e.g. analysis for a rerun) must not show a
+        # step the plan and admission gate do not contain.
+        progress = state.get('activity_progress') or {}
+        phase = next((step for step in declared if progress.get(step) in {'running', 'failed'}), '')
+        if not phase:
+            phase = next((step for step in declared if progress.get(step, 'pending') != 'completed'), declared[0])
+        action = ''
     if declared:
         activities = [{'phase': step, 'label': LABELS[step],
                        **({'status': state.get('activity_progress', {}).get(step, 'pending'),

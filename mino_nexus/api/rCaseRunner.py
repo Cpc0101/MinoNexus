@@ -48,6 +48,51 @@ class DebugControlRequest(BaseModel):
     wait_timeout_sec: float = Field(default=20, ge=0, le=30)
 
 
+def _busy_detail(exc) -> dict:
+    """One structured refusal shape for formal runs and local debug sessions."""
+    from mino_nexus.resources.resource_claim_tx import admission_block
+    block = admission_block(getattr(exc, "busy_task_id", ""), getattr(exc, "sn", ""))
+    # A refusal computed at the refusal point is more precise than one
+    # reconstructed later (e.g. a Web lane pool snapshot with no write-safety
+    # ledger). Prefer its code/capacity and keep the ledger only as fallback.
+    own_code = str(getattr(exc, "reason_code", "") or "")
+    # ``resource_busy`` is ResourceBusy's constructor default, not a finding.
+    # Let the holder ledger supply the precise code (write_outcome_unknown /
+    # write_safety_isolated) instead of masking it with the generic default.
+    if own_code == "resource_busy":
+        own_code = ""
+    # A generic ResourceBusy also carries constructor defaults for retryability.
+    # When the ledger is the only precise source, those defaults must not turn an
+    # isolation hold into a retryable conflict.
+    precise = bool(own_code)
+    own_capacity = getattr(exc, "capacity", None) or {}
+    return {"message": "device busy", "busy_task_id": getattr(exc, "busy_task_id", ""),
+            "sn": getattr(exc, "sn", ""),
+            "reason": own_code if own_code.startswith(("web_", "resource_")) else (block.get("reason") or "resource_busy"),
+            "reason_code": own_code or block.get("reason_code") or "resource_busy",
+            "decision": block.get("decision") or "blocked",
+            "retryable": (getattr(exc, "retryable", True) if precise
+                          else block.get("retryable", True)),
+            "retry_after_sec": (getattr(exc, "retry_after_sec", None) if precise
+                                else block.get("retry_after_sec")),
+            "wait_condition": ((getattr(exc, "wait_condition", "") or block.get("wait_condition"))
+                               if precise else (block.get("wait_condition") or "")
+                               ) or "",
+            "required_action": block.get("required_action") or "",
+            "conflict_key": getattr(exc, "conflict_key", "") or block.get("conflict_key") or getattr(exc, "sn", ""),
+            "capacity": own_capacity or block.get("capacity") or {},
+            "reason_detail": block.get("reason_detail") or {}}
+
+
+def _web_full_detail(exc) -> dict:
+    from mino_nexus.resources.resource_claim_tx import web_capacity
+    return {"message": "web parallel full", "sn": exc.sn, "active": exc.active, "max": exc.limit,
+            "reason": "web_parallel_full", "reason_code": "web_parallel_full",
+            "decision": "blocked", "retryable": True, "retry_after_sec": 15,
+            "wait_condition": "等待任一并行 lane 释放后重试", "conflict_key": exc.sn,
+            "capacity": web_capacity(exc.sn)}
+
+
 @router.post("/debug")
 def start_debug(body: DebugStartRequest, sess: dict = Depends(current_session)):
     from mino_nexus.loop.debug_cases import DebugCallError, start
@@ -57,6 +102,13 @@ def start_debug(body: DebugStartRequest, sess: dict = Depends(current_session)):
         return ok(start(app, body.model_dump()))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="App not found") from exc
+    except (cr.DeviceBusy, ResourceBusy) as exc:
+        # Local authoring binds the same admission. A debug refusal must keep the
+        # same 409 decision/capacity payload as a formal run; a plain 422 would
+        # hide the conflict and invite blind retries.
+        raise HTTPException(status_code=409, detail=_busy_detail(exc)) from exc
+    except cr.WebSlotFull as exc:
+        raise HTTPException(status_code=409, detail=_web_full_detail(exc)) from exc
     except DebugCallError as exc:
         raise HTTPException(
             status_code=504 if exc.transport else 409,
@@ -307,46 +359,9 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
         )
         return ok(snapshot, msg="AI-led 回归任务已启动")
     except (cr.DeviceBusy, ResourceBusy) as exc:
-        from mino_nexus.resources.resource_claim_tx import admission_block
-        block = admission_block(getattr(exc, "busy_task_id", ""), getattr(exc, "sn", ""))
-        # A refusal computed at the refusal point is more precise than one
-        # reconstructed later (e.g. a Web lane pool snapshot with no write-safety
-        # ledger). Prefer its code/capacity and keep the ledger only as fallback.
-        own_code = str(getattr(exc, "reason_code", "") or "")
-        own_capacity = getattr(exc, "capacity", None) or {}
-        raise HTTPException(
-            status_code=409,
-            detail={"message": "device busy", "busy_task_id": exc.busy_task_id, "sn": exc.sn,
-                    "reason": own_code if own_code.startswith(("web_", "resource_")) else (block.get("reason") or "resource_busy"),
-                    "reason_code": own_code or block.get("reason_code") or "resource_busy",
-                    "decision": block.get("decision") or "blocked",
-                    "retryable": getattr(exc, "retryable", block.get("retryable", True)),
-                    "retry_after_sec": getattr(exc, "retry_after_sec", block.get("retry_after_sec")),
-                    "wait_condition": getattr(exc, "wait_condition", "") or block.get("wait_condition") or "",
-                    "required_action": block.get("required_action") or "",
-                    "conflict_key": getattr(exc, "conflict_key", "") or block.get("conflict_key") or exc.sn,
-                    "capacity": own_capacity or block.get("capacity") or {},
-                    "reason_detail": block.get("reason_detail") or {}},
-        ) from exc
+        raise HTTPException(status_code=409, detail=_busy_detail(exc)) from exc
     except cr.WebSlotFull as exc:
-        from mino_nexus.resources.resource_claim_tx import web_capacity
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "web parallel full",
-                "sn": exc.sn,
-                "active": exc.active,
-                "max": exc.limit,
-                "reason": "web_parallel_full",
-                "reason_code": "web_parallel_full",
-                "decision": "blocked",
-                "retryable": True,
-                "retry_after_sec": 15,
-                "wait_condition": "等待任一并行 lane 释放后重试",
-                "conflict_key": exc.sn,
-                "capacity": web_capacity(exc.sn),
-            },
-        ) from exc
+        raise HTTPException(status_code=409, detail=_web_full_detail(exc)) from exc
     except cr.UiNotCoverable as exc:
         raise HTTPException(
             status_code=409 if exc.compilation_jobs else 400,

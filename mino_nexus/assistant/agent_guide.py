@@ -47,7 +47,7 @@ def _full_guide() -> dict[str, Any]:
         "agent_execution": {
             "tools": ["agent_task_start", "agent_task_event", "agent_task_heartbeat", "agent_task_question",
                       "agent_task_answer", "agent_task_acknowledge", "agent_task_link", "agent_task_target", "agent_task_get", "agent_task_events", "agent_task_list"],
-            "contract": "仅用户明确要求的多步测试/QA任务开始先 agent_task_start，立即在可见对话展示 startup_message/board_url，通过 agent_task_event(startup_delivered=true,summary 含 board_url) 声明发送后再执行业务；该声明不证明用户已读。上报 phase/summary/next_action/scope/environment（明确应用、端与环境）。已有真实需求 ID 时用 agent_task_target 挂载应用/端/环境节点；同节点可挂多个任务，禁止猜测归属。空地址报告入口未配置。后续 Mino 工具调用带 agent_task_id；Nexus 自动记录真实调用起止、耗时与引用。客户端本地分析、写文件与其他工具不可见，必须显式 event 和实际心跳。测试和工作流入口缺少业务 task_id 则拒绝；只读独立调用归入技术诊断，不推断 Agent 运行。",
+            "contract": "仅用户明确要求的多步测试/QA任务开始先 agent_task_start，立即在可见对话展示 startup_message/board_url，通过 agent_task_event(startup_delivered=true,summary 含 board_url) 声明发送后再执行业务；该声明不证明用户已读。上报 phase/summary/next_action/scope/environment（明确应用、端与环境）。已有真实需求 ID 时用 agent_task_target 挂载应用/端/环境节点；同节点可挂多个任务，禁止猜测归属。空地址报告入口未配置。后续 Mino 工具调用带 agent_task_id；Nexus 自动记录真实调用起止、耗时与引用。需求与用例已锁定、只要求执行时传 agent_task_start(intent='execute_only')，activity_plan 只列 execution 阶段；服务端拒绝 analysis/case_design/authoring，需求变化先走 impact。客户端本地分析、写文件与其他工具不可见，必须显式 event 和实际心跳。测试和工作流入口缺少业务 task_id 则拒绝；只读独立调用归入技术诊断，不推断 Agent 运行。",
             "help": "question 立即登记问题；get 读取 answers 后 acknowledge，答案已读取不等于问题解决。Nexus 内置助手问题走原 request/revision 续接；外部 Agent 不可由服务端擅自唤醒。",
             "liveness": "心跳只表示 Agent 仍在本地推进，不证明设备动作或测试通过。状态 running 的宽限 600 秒、waiting_tool 的宽限 90 秒，超过后才记为 liveness=stale / status=unknown 并保留 reported_status；短暂本地推理或长工具调用不应被判失联。暂停只能由执行方确认，不用UI点击伪造停止。",
         },

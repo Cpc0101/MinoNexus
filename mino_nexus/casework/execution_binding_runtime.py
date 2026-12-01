@@ -358,11 +358,94 @@ def menu_projection(binding, phase):
     return {operation['event_id'] for operation in value['operations']}
 
 
+def _web_lane_isolated(run_id, doc, *, sn, attempt_id):
+    """Whether this exact Web lane is fenced by an unsettled write.
+
+    A Web slot is a pool of independent browser units. Ledger entries and
+    ``ExecutionResource`` rows are keyed per case/unit, so one lane's unknown
+    write must never fence another lane of the same run or another run.
+    Unattributable legacy entries stay conservative.
+    """
+    from mino_nexus.records.write_state import blocking_actions, case_attempt_scopes
+    from mino_nexus.resources.resource_claim_tx import execution_resource_key
+    import time
+    scopes = case_attempt_scopes(doc)
+    scope = scopes.get(str(attempt_id or '')) if attempt_id else None
+    case_id, unit = scope or ('', '')
+    if blocking_actions(doc, sn=sn, case_id=case_id, execution_unit_id=unit,
+                        web=True, attempt_scopes=scopes):
+        return True
+    if not run_id:
+        return False
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.execution_resource import ExecutionResource
+    with session_scope() as db:
+        # Materialize inside the session: ORM attributes expire on exit.
+        rows = [(row.resource_key, row.execution_unit_id, row.attempt_id,
+                 row.state, row.expires_at)
+                for row in db.query(ExecutionResource).filter_by(run_id=run_id, sn=sn).all()]
+    now = time.time()
+    own_key = execution_resource_key(sn, run_id, unit, True) if scope else ''
+    legacy_key = 'device:' + str(sn) + ':' + str(run_id)
+    for key, row_unit, row_attempt, state, expires_at in rows:
+        if state != 'isolated' and not (state == 'held' and expires_at <= now):
+            continue
+        if own_key and key == own_key:
+            return True
+        if not row_unit and key == legacy_key:
+            # A run-wide row predates per-lane keys. It is this lane's only when
+            # the attempt is unknown or the row names the same attempt.
+            if scope is None or (attempt_id and row_attempt == attempt_id):
+                return True
+    return False
+
+
+def _web_lane_run(doc_run_id, attempt_id):
+    """Resolve the run that owns an attempt so lane fencing can use its ledger."""
+    if doc_run_id:
+        return doc_run_id
+    if not attempt_id:
+        return ''
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.session_event import SessionMeta
+    from mino_nexus.models.run import AppRegressionRun
+    with session_scope() as db:
+        meta = db.get(SessionMeta, str(attempt_id))
+        if meta is None or not meta.run_id:
+            return ''
+        run = db.get(AppRegressionRun, meta.run_id)
+        if run is None or not meta.owner_user_id or meta.owner_user_id != run.owner_user_id:
+            return ''
+        return str(run.run_id)
+
+
+def _web_lane_state(*, sn, target_context, doc_run_id, attempt_id, busy):
+    """Admission state for one Web lane: isolated, contended or ready."""
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.run import AppRegressionRun
+    run_id = _web_lane_run(doc_run_id, attempt_id)
+    doc = {}
+    if run_id:
+        with session_scope() as db:
+            row = db.get(AppRegressionRun, run_id)
+            if row is not None and isinstance(row.payload, dict):
+                doc = row.payload
+    if _web_lane_isolated(run_id, doc, sn=sn, attempt_id=attempt_id):
+        return 'isolated'
+    if target_context.get('_attempt_admitted'):
+        # This attempt already holds its own lane; a full pool is not contention.
+        return 'ready'
+    if busy and busy != run_id:
+        return 'contended'
+    return 'ready'
+
+
 def _dependency_facts(requirements, target_context, target, identifier, env_doc, *, node=None, events=None, executors=()):
     """Read-only facts. No account import, lease acquisition or provider secrets in output."""
     from mino_nexus.resources.device_resource_lease import get_active_lease
     from mino_nexus.resources.device_admission import busy_for
     from mino_nexus.casework.run_write_safety import protected
+    from mino_nexus.contract.execution.device import is_web_slot
     rid = str(target_context.get('task_id') or '')
     lease = get_active_lease(target['sn'], identifier)
     holder = str((lease or {}).get('run_id') or '')
@@ -378,8 +461,13 @@ def _dependency_facts(requirements, target_context, target, identifier, env_doc,
             reservations = db.query(DeviceReservation).filter(DeviceReservation.run_id == rid).all()
             if any(row.resource_key == group or row.resource_key.startswith(group + ':') for row in reservations):
                 busy = rid
-    state = 'isolated' if (holder and protected(holder, sn=target['sn'])) or (rid and protected(rid, sn=target['sn'])) else (
-        'contended' if (holder and holder != rid) or (busy and busy != rid) else 'ready')
+    if is_web_slot(str(target['sn']), str(target.get('platform') or '')):
+        state = _web_lane_state(sn=str(target['sn']), target_context=target_context,
+                                doc_run_id=rid, attempt_id=str(target_context.get('attempt_id') or ''),
+                                busy=busy)
+    else:
+        state = 'isolated' if (holder and protected(holder, sn=target['sn'])) or (rid and protected(rid, sn=target['sn'])) else (
+            'contended' if (holder and holder != rid) or (busy and busy != rid) else 'ready')
     facts = {}
     if requirements.get('execution_mode') == 'v5':
         return facts, state

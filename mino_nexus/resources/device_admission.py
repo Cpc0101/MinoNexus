@@ -190,7 +190,11 @@ def reap_terminal_reservations(db, *, keep_run_id: str = "") -> int:
         if holder is not None and str(holder.status or "") in {"running", "queued"}:
             continue
         try:
-            if protected(row.run_id, db=db):
+            if protected(row.run_id, db=db) and not row.resource_key.startswith("web:"):
+                # A terminal Web run's lane token is pool capacity, not evidence.
+                # The unknown write stays fenced by its ExecutionResource row and
+                # Scout's quarantined lane count; keeping the token would leak a
+                # lane forever and block unrelated tasks on the same Scout.
                 continue
         except Exception:
             continue
@@ -210,6 +214,12 @@ def admit_in_transaction(db, doc: dict) -> None:
         import time
         pending += [{"sn": row.sn} for row in db.query(ExecutionResource).filter_by(run_id=rid).all()
                     if row.state == "isolated" or (row.state == "held" and row.expires_at <= time.time())]
+        # Web lane/queue rows only reserve pool capacity for a live run. Once the
+        # run is terminal that capacity must return to the pool; isolation is
+        # carried by the ledger and ExecutionResource rows, never by the token.
+        for reservation in list(db.query(DeviceReservation).filter_by(run_id=rid).all()):
+            if reservation.resource_key.startswith("web:"):
+                db.delete(reservation)
         if not pending:
             db.query(DeviceReservation).filter_by(run_id=rid).delete()
             return
@@ -217,7 +227,7 @@ def admit_in_transaction(db, doc: dict) -> None:
         for action in pending:
             sn = str(action.get("sn") or "")
             if not sn:
-                return  # Unknown device identity must retain all reservations.
+                return  # Unknown device identity must retain all physical reservations.
             target = _recorded_target(db, doc, sn)
             if not target.get("platform") or not target.get("node_id"):
                 return

@@ -58,6 +58,33 @@ def main():
                 pass
             else:
                 raise AssertionError('Out-of-plan activity accepted')
+            try:
+                tasks.create('plan-owner', 'bad-intent', 'Bad intent', intent='execute_only',
+                             activity_plan=['analysis', 'verification'])
+            except ValueError as exc:
+                assert 'execute_only_scope' in str(exc), exc
+            else:
+                raise AssertionError('execute_only accepted a design activity plan')
+            legacy = tasks.create('plan-owner', 'legacy-exec', 'Legacy design plan',
+                                  activity_plan=['analysis', 'authoring', 'preparation',
+                                                 'verification', 'report'])
+            assert 'analysis' in [a['phase'] for a in legacy['presentation']['activities']]
+            upgraded = tasks.create('plan-owner', 'legacy-exec', 'Legacy design plan',
+                                    intent='execute_only')
+            assert [a['phase'] for a in upgraded['presentation']['activities']] == \
+                ['preparation', 'verification', 'report'], upgraded['presentation']
+            for bad in ({'event_id': 'design', 'summary': 'Re-read', 'phase': 'analysis'},
+                        {'event_id': 'replan', 'summary': 'Replan',
+                         'activity_plan': ['analysis', 'verification']}):
+                try:
+                    tasks.mutate('plan-owner', 'legacy-exec', 'event', bad)
+                except ValueError as exc:
+                    assert 'execute_only_scope' in str(exc), exc
+                else:
+                    raise AssertionError('execute_only accepted design mutation %r' % (bad,))
+            assert tasks.mutate('plan-owner', 'legacy-exec', 'event', {
+                'event_id': 'run-locked', 'summary': 'Run locked cases',
+                'phase': 'preparation'})['presentation']['phase'] == 'preparation'
             tasks.create('plan-owner', 'graph', 'Parallel preparation',
                          activity_plan=['authoring', 'preparation', 'verification'],
                          activity_dependencies={'verification': ['authoring', 'preparation']})
@@ -160,6 +187,14 @@ def main():
             declared_plan = tasks.get('routing-owner', 'implemented')['presentation']
             assert [a['phase'] for a in declared_plan['activities']] == ['preparation', 'verification', 'report'], declared_plan
             assert not declared_plan['activities'][0].get('derived'), declared_plan
+            for stale_phase in ('analysis', 'authoring', 'case_design'):
+                with session_scope() as db:
+                    row = db.get(AgentTask, ('routing-owner', 'implemented'))
+                    row.state = {**row.state, 'phase': stale_phase, 'current_action': 'stale design report'}
+                shown = tasks.get('routing-owner', 'implemented')['presentation']
+                phases = [a['phase'] for a in shown['activities']]
+                assert shown['phase'] in phases, (stale_phase, shown)
+                assert shown['phase'] not in {'analysis', 'case_design', 'authoring'}, (stale_phase, shown)
             from mino_nexus.assistant.agent_task_projection import _derived_activities
             sealed_no_plan = {'expected_units': ['A'], 'source_read_id': 'fixture-read', 'attempts': []}
             run_sequence = _derived_activities(sealed_no_plan, {'verification_missing': ['A'], 'next_actions': []})
@@ -207,6 +242,29 @@ def main():
             assert stale['reported_status'] == 'waiting_tool' and stale['heartbeat_state'] == 'stale'
             tool_running = rebase(60, 'waiting_tool')
             assert tool_running['liveness'] == 'active' and tool_running['status'] == 'waiting_tool', tool_running
+            # An open MCP call is progress: the agent cannot heartbeat from
+            # inside a long tool, so grace must not expire while it is open.
+            tasks.tool_begin('routing-owner', 'liveness', 'long-call', 'debug.case.execute', 'Long device call')
+            long_call = rebase(1800, 'waiting_tool')
+            assert long_call['liveness'] == 'active' and long_call['status'] == 'waiting_tool', long_call
+            assert long_call['in_flight_tools'] == ['debug.case.execute'], long_call
+            tasks.tool_end('routing-owner', 'liveness', 'long-call', 'debug.case.execute', True, 1800000)
+            after_call = rebase(1800, 'waiting_tool')
+            assert after_call['liveness'] == 'stale' and after_call['in_flight_tools'] == [], after_call
+            # A crashed client can leave an open call behind; the ceiling must end
+            # that trust instead of hiding the task as active forever.
+            with session_scope() as db:
+                row = db.get(AgentTask, ('routing-owner', 'liveness'))
+                row.state = {**row.state, 'status': 'waiting_tool',
+                             'active_calls': {'ghost': {'tool': 'debug.case.execute',
+                                                        'started_at': (datetime.now(timezone.utc) - timedelta(seconds=tasks.IN_FLIGHT_CEILING_SECONDS + 60))
+                                                        .isoformat().replace('+00:00', 'Z'),
+                                                        'return_status': 'waiting_tool'}}}
+            ghost = rebase(7200, 'waiting_tool')
+            assert ghost['liveness'] == 'stale' and ghost['in_flight_tools'] == [], ghost
+            with session_scope() as db:
+                row = db.get(AgentTask, ('routing-owner', 'liveness'))
+                row.state = {**row.state, 'active_calls': {}}
             tasks.create('routing-owner', 'heartbeat', 'Heartbeat recovery fixture')
             heartbeat_calls = {'attempts': 0, 'ok': 0}
             real_mutate = tasks.mutate

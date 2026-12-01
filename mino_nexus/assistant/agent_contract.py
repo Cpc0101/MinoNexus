@@ -33,7 +33,7 @@ EXECUTION ROUTING (testing/QA only; pick the row that matches the user, not the 
 - No cases yet -> analysis -> case_design -> authoring, then verification.
 - Only raw case text exists -> case_source_read -> agent_workflow_init -> authoring.
 - Exploratory sweep -> exploration, not the sealed-case flow.
-- Report the real activity sequence on agent_task_start(activity_plan=[...]) and keep it to steps that actually run (case reuse: preparation, verification, report).
+- Report the real activity sequence on agent_task_start(activity_plan=[...]) and keep it to steps that actually run (case reuse: preparation, verification, report). When requirement and cases are already locked and only execution is requested, start with agent_task_start(intent="execute_only", activity_plan=[...]) using execution stages only; the server rejects analysis/case_design/authoring, and a requirement change must first go through agent_workflow_execution(action=impact).
 - Heartbeat is liveness only: running is live for 600s and waiting_tool for 90s; heartbeat is not progress and never a pass.
 
 EXECUTION REUSE AND CONTEXT
@@ -168,6 +168,6 @@ def agent_contract() -> dict[str, Any]:
             "memory_effectiveness": "Read the exact critical revisions from context rules/memories as the executing owner, then map each to the bound business assertion; login/preparation references cannot satisfy usage.",
             "recovery": "Use Scout case.preparation durable fixed recipes and agent.workflow.schedule for explicit original-task resumes; inspect never writes and unknown acknowledgements never cause blind re-submission.",
             "paging": "agent.workflow.get returns bounded previews; response_complete=false requires section/cursor. export chunks form complete immutable report JSON. Revision changes invalidate live cursors.",
-            "routing": "Choose the path from the user's situation, not from habit: sealed cases + implemented scripts run directly with case_run (no analysis/design/authoring phase); a requirement change goes through agent_workflow_execution(action=impact) and only affected units; a script failure repairs that script via its authoring next_action; a truly empty source is the only case that starts at analysis -> case_design -> authoring. Record the actual activity order on agent_task_start(activity_plan=[...]) and keep it to steps that really run.",
+            "routing": "Choose the path from the user's situation, not from habit: sealed cases + implemented scripts run directly with case_run (no analysis/design/authoring phase); a requirement change goes through agent_workflow_execution(action=impact) and only affected units; a script failure repairs that script via its authoring next_action; a truly empty source is the only case that starts at analysis -> case_design -> authoring. Record the actual activity order on agent_task_start(activity_plan=[...]) and keep it to steps that really run; for execute-only reruns also pass intent='execute_only' so design stages cannot reappear.",
         },
     }

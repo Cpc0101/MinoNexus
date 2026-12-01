@@ -139,6 +139,38 @@ def check_admission_block() -> None:
     print("ok admission block is structured and non-retryable while isolated")
 
 
+def check_api_refusal_payload() -> None:
+    """Refusals must carry the exact conflict and capacity through HTTP detail."""
+    import inspect
+    from mino_nexus.api import rCaseRunner
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.loop.case_runner import WebSlotFull
+    from mino_nexus.resources.device_admission import ResourceBusy
+
+    with session_scope() as db:
+        _run(db, "run-api-iso", status="done", sn="dev-api", platform="android",
+             write_safety={"x": {"state": "isolated", "sn": "dev-api", "case_id": "c1",
+                                 "reason_code": "write_outcome_unknown", "stop_confirmed": False}})
+    detail = rCaseRunner._busy_detail(ResourceBusy("dev-api", "run-api-iso"))
+    assert detail["reason"] == "resource_isolated", detail
+    assert detail["reason_code"] == "write_outcome_unknown", detail
+    assert detail["decision"] == "blocked" and detail["retryable"] is False, detail
+    assert detail["required_action"] == "task_write_safety_recheck", detail
+    assert detail["conflict_key"] == "dev-api" and detail["sn"] == "dev-api", detail
+
+    full = rCaseRunner._web_full_detail(WebSlotFull("webfull", 4, 4))
+    assert full["reason_code"] == "web_parallel_full" and full["decision"] == "blocked", full
+    assert full["retryable"] is True and full["retry_after_sec"] == 15, full
+    assert full["wait_condition"] and full["active"] == 4 and full["max"] == 4, full
+    assert full["conflict_key"] == "webfull", full
+
+    source = inspect.getsource(rCaseRunner.start_debug)
+    assert "except (cr.DeviceBusy, ResourceBusy)" in source, source
+    assert source.index("ResourceBusy") < source.index("except ValueError"), \
+        "ResourceBusy is a ValueError; debug must catch it before the generic 422"
+    print("ok API refusals keep structured decision, required_action and capacity")
+
+
 def check_attempt_scoping() -> None:
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.session_event import SessionMeta
@@ -255,7 +287,14 @@ def check_stale_reservation_reaped() -> None:
             DeviceReservation.resource_key.startswith(f"web:{sn}:lane:", autoescape=True))}
         assert db.get(DeviceReservation, f"web:{sn}:lane:0") is None, \
             "a terminal holder's lane must be reclaimed"
-    assert holders == {"run-gc-live", "run-gc-protected"}, holders
+        assert db.get(DeviceReservation, f"web:{sn}:lane:2") is None, \
+            "a terminal run's isolated write must not leak lane capacity"
+    assert holders == {"run-gc-live"}, holders
+
+    # The isolation fence survives independent of the reclaimed lane token.
+    from mino_nexus.records.write_state import protected
+    with session_scope() as db:
+        assert protected("run-gc-protected", db=db) is True
 
     _admit({"run_id": "run-gc-new", "status": "running", "platform": "web", "sn": sn,
             "cases": [{"case_id": "n0", "sn": sn, "execution_unit_id": "un0"}]})
@@ -263,7 +302,6 @@ def check_stale_reservation_reaped() -> None:
         rows = {row.resource_key: row.run_id for row in db.query(DeviceReservation).filter(
             DeviceReservation.resource_key.startswith(f"web:{sn}:lane:", autoescape=True))}
     assert rows == {f"web:{sn}:lane:1": "run-gc-live",
-                    f"web:{sn}:lane:2": "run-gc-protected",
                     f"web:{sn}:lane:0": "run-gc-new"}, rows
 
     # A vanished run row is an orphan, not a live holder.
@@ -271,7 +309,75 @@ def check_stale_reservation_reaped() -> None:
         db.merge(DeviceReservation(resource_key="device:ghost-dev", run_id="run-gone-forever"))
         reap_terminal_reservations(db)
         assert db.get(DeviceReservation, "device:ghost-dev") is None
-    print("ok stale reservations reaped; live and write-protected holders kept")
+    print("ok stale reservations reaped; terminal Web lanes return capacity, live holders kept")
+
+
+def check_dependency_facts_lane_scoping() -> None:
+    """Readiness facts must never widen one lane's fence to the whole Scout."""
+    from mino_nexus.casework.execution_binding_runtime import _dependency_facts, _web_lane_state
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.execution_resource import ExecutionResource
+
+    sn, dev = "webfacts", "devfacts"
+    with session_scope() as db:
+        _device(db, sn, "web")
+        _device(db, dev, "android")
+        _run(db, "run-facts", sn=sn, platform="web", cases=[
+            {"case_id": "c1", "execution_unit_id": "u1", "attempt_id": "att-1", "sn": sn, "status": "running"},
+            {"case_id": "c2", "execution_unit_id": "u2", "attempt_id": "att-2", "sn": sn, "status": "pending"},
+            {"case_id": "c3", "execution_unit_id": "u3", "attempt_id": "att-3", "sn": sn, "status": "pending"}],
+            write_safety={"iso": {"state": "isolated", "sn": sn, "case_id": "c1",
+                                  "execution_unit_id": "u1", "reason_code": "write_outcome_unknown"}})
+        _run(db, "run-facts-other", sn=sn, platform="web", cases=[
+            {"case_id": "c7", "execution_unit_id": "u7", "attempt_id": "att-7", "sn": sn, "status": "running"}],
+            write_safety={"iso": {"state": "isolated", "sn": sn, "case_id": "c7", "execution_unit_id": "u7"}})
+        db.merge(ExecutionResource(resource_key="device:webfacts:run-facts:u3",
+                                   project_id="project", owner_user_id="owner",
+                                   run_id="run-facts", execution_unit_id="u3",
+                                   attempt_id="att-3", sn=sn, expires_at=0.0, state="isolated"))
+        db.merge(ExecutionResource(resource_key="device:webfacts:run-facts-other:u7",
+                                   project_id="project", owner_user_id="owner",
+                                   run_id="run-facts-other", execution_unit_id="u7",
+                                   attempt_id="att-7", sn=sn, expires_at=0.0, state="isolated"))
+        _run(db, "run-facts-new", sn=sn, platform="web", cases=[
+            {"case_id": "c9", "execution_unit_id": "u9", "attempt_id": "att-9", "sn": sn, "status": "pending"}])
+        _run(db, "run-facts-unknown", sn=sn, platform="web", cases=[
+            {"case_id": "c5", "execution_unit_id": "u5", "attempt_id": "att-5", "sn": sn, "status": "pending"}],
+            write_safety={"orphan": {"state": "pending", "sn": sn}})
+        _run(db, "run-facts-phys", status="done", sn=dev, platform="android", cases=[
+            {"case_id": "p1", "execution_unit_id": "pu1", "sn": dev, "status": "done"}],
+            write_safety={"iso": {"state": "isolated", "sn": dev, "case_id": "p1",
+                                  "execution_unit_id": "pu1"}})
+
+    def lane(run_id, attempt, *, busy="", admitted=False):
+        return _web_lane_state(sn=sn, target_context={
+            "task_id": run_id, "attempt_id": attempt, "headless": True,
+            **({"_attempt_admitted": True} if admitted else {})},
+            doc_run_id=run_id, attempt_id=attempt, busy=busy)
+
+    assert lane("run-facts", "att-1") == "isolated"
+    assert lane("run-facts", "att-2") == "ready", \
+        "a sibling lane of the same run must stay runnable"
+    assert lane("run-facts-new", "att-9") == "ready", \
+        "another run's isolated lane must not fence this run"
+    assert lane("run-facts", "att-3") == "isolated", \
+        "an isolated ExecutionResource row fences its own unit"
+    assert lane("run-facts", "att-2", busy="run-facts-other") == "contended"
+    assert lane("run-facts-new", "att-9", busy="run-facts", admitted=True) == "ready", \
+        "an attempt that already holds a lane is not contended by its own pool"
+    assert lane("run-facts-unknown", "att-5") == "isolated", \
+        "an unattributable ledger entry stays conservative"
+
+    facts, state = _dependency_facts({"execution_mode": "v5"},
+                                     {"task_id": "run-facts-phys", "headless": True},
+                                     {"sn": dev, "node_id": "node-1", "platform": "android"},
+                                     "pkg", {})
+    assert state == "isolated", (facts, state)
+    facts, state = _dependency_facts({"execution_mode": "v5"},
+                                     {"task_id": "run-facts-new", "attempt_id": "att-9", "headless": True},
+                                     {"sn": sn, "node_id": "node-1", "platform": "web"}, "pkg", {})
+    assert state == "ready", (facts, state)
+    print("ok readiness facts fence one lane, physical SN-wide, and never the node")
 
 
 def check_node_concurrency() -> None:
@@ -337,9 +443,11 @@ def main() -> None:
         check_scoped_fencing()
         check_capacity_snapshot()
         check_admission_block()
+        check_api_refusal_payload()
         check_legacy_attempt_attribution()
         check_attempt_scoping()
         check_stale_reservation_reaped()
+        check_dependency_facts_lane_scoping()
         check_lane_claim()
         check_terminal_lease()
         check_physical_contention()
