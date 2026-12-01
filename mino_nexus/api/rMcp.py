@@ -27,6 +27,16 @@ router = APIRouter(tags=["MCP"])
 
 PROTOCOL = "2025-03-26"
 
+# 有界工具响应减少上下文占用；超出部分改用引用分页读取。
+RESPONSE_BYTES = 65536
+SESSION_EVENTS_BYTES = 49152
+# 跑批主路径必须能一次拿到逐条回执，否则要重查；这些工具保留更大的预算。
+_RESULT_BYTES = {"case.run": 131072, "task.get": 131072, "task.snapshot": 131072}
+
+
+def _result_budget(spec_id: str) -> int:
+    return _RESULT_BYTES.get(str(spec_id or ""), RESPONSE_BYTES)
+
 
 def _rpc_error(rid: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
@@ -44,19 +54,52 @@ def _annotations(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# 这些关键字只影响服务端参数校验，客户端每次请求都要重传，不必写进 inputSchema。
+_SCHEMA_VALIDATION_ONLY = frozenset({
+    "minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum",
+    "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "pattern", "uniqueItems",
+    "minProperties", "maxProperties", "$schema", "title",
+})
+# 这些键下面是「名字 -> 子 schema」的映射，名字不是 schema 关键字，不能当关键字裁掉。
+_SCHEMA_KEY_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
+_SCHEMA_CHILDREN = frozenset({"items", "additionalItems", "additionalProperties", "unevaluatedItems",
+                              "unevaluatedProperties", "contains", "propertyNames", "not", "if", "then", "else"})
+_SCHEMA_ARRAYS = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
+
+
+def _compact_schema(node: Any) -> Any:
+    if isinstance(node, dict):
+        out: dict[str, Any] = {}
+        for key, value in node.items():
+            if key in _SCHEMA_VALIDATION_ONLY:
+                continue
+            if key in _SCHEMA_KEY_MAPS and isinstance(value, dict):
+                out[key] = {name: _compact_schema(sub) for name, sub in value.items()}
+            elif key in _SCHEMA_CHILDREN:
+                out[key] = ([_compact_schema(item) for item in value] if isinstance(value, list)
+                            else _compact_schema(value))
+            elif key in _SCHEMA_ARRAYS and isinstance(value, list):
+                out[key] = [_compact_schema(item) for item in value]
+            else:
+                # enum/default/const/examples are instance data, not child schemas.
+                out[key] = value
+        return out
+    return node
+
+
 def _task_schema(spec):
     from copy import deepcopy
     schema = deepcopy(spec.get("params_schema") or {"type": "object", "properties": {}})
     if not str(spec.get("id") or "").startswith("agent.task."):
         schema.setdefault("properties", {})["agent_task_id"] = {
-            "type": "string", "minLength": 1, "maxLength": 128,
-            "description": "仅明确测试/QA工作流必填：传 agent_task_start 返回的稳定 task_id，先展示 startup_message 并声明 startup_delivered=true。普通研发、运维及只读控制面诊断不要求业务看板，可省略。"}
+            "type": "string",
+            "description": "明确测试/QA工作流必填：传 agent_task_start 返回的 task_id；普通研发、运维和只读诊断可省略。"}
         from mino_nexus.contract.agent_task_policy import requires_task
         if requires_task(str(spec.get("id") or "")):
             required = schema.setdefault("required", [])
             if "agent_task_id" not in required:
                 required.append("agent_task_id")
-    return schema
+    return _compact_schema(schema)
 
 
 def _tools_payload() -> list[dict[str, Any]]:
@@ -77,6 +120,7 @@ def _tools_payload() -> list[dict[str, Any]]:
     forwarded = forward_tool_specs()
     for item in forwarded:
         item["inputSchema"] = _task_schema({"params_schema": item.get("inputSchema", {})})
+
     return rows + forwarded
 
 
@@ -114,12 +158,13 @@ def _call_forward(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         logging.getLogger(__name__).exception("MCP history recording failed: %s", name)
     payload = json.dumps(body, ensure_ascii=False, default=str)
-    if len(payload.encode("utf-8")) > 262144:
-        return _oversized_result(body, write=name != "nexus_resolve")
+    budget = _result_budget(name)
+    if len(payload.encode("utf-8")) > budget:
+        return _oversized_result(body, write=name != "nexus_resolve", budget=budget)
     return {"isError": not out.ok, "content": [{"type": "text", "text": payload}]}
 
 
-def _oversized_result(body: dict[str, Any], *, write: bool) -> dict[str, Any]:
+def _oversized_result(body: dict[str, Any], *, write: bool, budget: int = RESPONSE_BYTES) -> dict[str, Any]:
     data = body.get("data")
     if isinstance(data, dict) and isinstance(data.get("data"), dict):
         data = data["data"]
@@ -132,8 +177,9 @@ def _oversized_result(body: dict[str, Any], *, write: bool) -> dict[str, Any]:
                 refs[key] = value
     payload = {"ok": False, "code": "response_too_large", "retryable": not write,
                "operation_ok": bool(body.get("ok")), "response_omitted": True, "data": refs,
-               "summary": "响应超过 256KB；操作回执引用已保留，正文未返回。",
-               "hint": "先按原任务/原请求引用查询结果，不要重复执行写操作" if write else "缩小查询范围或分块读取，不要重复相同大查询"}
+               "summary": f"响应超过 {budget // 1024}KB；操作回执引用已保留，正文未返回。",
+               "hint": ("先按原任务/原请求引用查询结果，不要重复执行写操作" if write
+                        else "缩小查询范围或分页读取（session_events 用 from_seq，agent_workflow_get 用 section/cursor），不要重复相同大查询")}
     return {"isError": True, "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
 
 
@@ -157,7 +203,7 @@ def _error_hint(code: str) -> str:
         "not_found": "检查 project_id/app_id/state_id/account_id/control_id/block_id 是否来自同一项目的最新列表",
         "conflict": "先重新读取最新状态（revision/租约）再决定是否重试，不要盲改",
         "invalid_argument": "按 inputSchema 修正参数；不要用手机号、页面标题猜 id",
-        "rate_limited": "稍后重试",
+        "rate_limited": "按服务端等待提示退避；不要立即重试、重复全量查询或重放写操作。连续限流则保留原任务并报告阻塞",
         "result_uncertain": "结果不确定；先查询原对象/原任务，不要重复执行写操作",
     }.get(code, "先读取最新状态，再决定是否重试")
 
@@ -176,9 +222,9 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     if spec is None or "mcp" not in (spec.get("surfaces") or ["mcp"]):
         return {"isError": True, "content": [{"type": "text", "text": f"没有这个工具：{name}"}]}
     if spec["id"] == "session.events":
-        # Keep enough room below the 256 KiB MCP envelope limit. Scout moves a
-        # larger event payload into an artifact that session_artifact can page.
-        args = {**(args if isinstance(args, dict) else {}), "max_bytes": 196608}
+        # Scout moves a larger event payload into an artifact that session_artifact
+        # can page, so keep each page well inside the MCP response budget.
+        args = {**(args if isinstance(args, dict) else {}), "max_bytes": SESSION_EVENTS_BYTES}
     profile = assistant_store.get_profile(uid)
     started = time.time()
     out = run_tool(spec, args if isinstance(args, dict) else {}, user_id=uid, profile=profile, surface="mcp")
@@ -228,8 +274,9 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
                 {"type": "text", "text": json.dumps(metadata, ensure_ascii=False)},
                 {"type": "image", "data": data["image_base64"], "mimeType": data["mimeType"]}]}
     payload = json.dumps(body, ensure_ascii=False, default=str)
-    if len(payload.encode("utf-8")) > 262144:
-        return _oversized_result(body, write=spec.get("risk") != "read")
+    budget = _result_budget(str(spec["id"]))
+    if len(payload.encode("utf-8")) > budget:
+        return _oversized_result(body, write=spec.get("risk") != "read", budget=budget)
     return {
         "isError": not out.ok,
         "content": [{"type": "text", "text": payload}],

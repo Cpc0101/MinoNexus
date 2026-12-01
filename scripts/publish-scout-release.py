@@ -38,10 +38,11 @@ def validate_public_url(value):
         port = parsed.port
     except ValueError as exc:
         raise ValueError("invalid_public_release_url") from exc
-    if (parsed.scheme != "https" or not parsed.hostname or port not in (None, 443, 8443)
+    if (parsed.scheme != "https" or not parsed.hostname or port not in (None, 443)
             or parsed.username or parsed.password or parsed.path != PUBLIC_RELEASE_PATH or parsed.query or parsed.fragment):
         raise ValueError("invalid_public_release_url")
-    return value
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    return f"https://{host}{PUBLIC_RELEASE_PATH}"
 
 
 def load_release_asset_sizes(path):

@@ -460,6 +460,10 @@ Workbench 入口：项目配置 → 「项目维护者」。
 
 访问令牌前缀 `mino_oat_`，一小时有效，只能调用 `/mcp`，受众必须是本次 MCP 地址。权限等于同意的那个用户。`assistant_mcp_tokens` 里的手动令牌仍然有效。同意页在开发环境跳到 Workbench 的 60101，与 Nexus 同主机名。
 
+对外 origin 优先取 `MINO_NEXUS_PUBLIC_URL`；默认 HTTPS 端口和旧 TLS 迁移入口均归一到无端口地址，401 challenge、OAuth resource 和 Scout 安装地址不回显迁移端口。旧端口签发的 MCP audience 保持迁移兼容，不放宽域名匹配。
+
+MCP 普通工具正文预算为 64 KiB，case.run/task.get/task.snapshot 为 128 KiB；session.events 页预算为 48 KiB。超大正文返回 `response_too_large` 和原任务引用；写操作已成功时 `operation_ok=true`、`retryable=false`，查询原回执而不重放写操作。默认 brief guide 仅每会话调用一次，恢复使用摘要与游标增量；限制响应体积不代表客户端 429 已消失。
+
 ## MCP 安全读模型与预约
 
 前缀 `/project/{project_id}/resources`；应用逻辑读模型在 `/project/{project_id}/apps/{app_id}/logic` 与 `/project/{project_id}/logic`。这些路由是为 MCP 新加的返回字段受控模型；账号接口只返回账号元数据和凭据配置状态，日志/环境/设备继续脱敏。不登记 Workbench 现有的账号/环境/设备/控件路由（MCP token 的 HTTP 白名单是路由级；旧路由也不能作为凭据明文通道）。读接口要求登录；写接口沿用 `project_maintainer`。详细设计与工具表见 [测试资源与应用逻辑的 MCP 暴露方案](../排查/MCP与LLM响应.md)。转给 Scout 的那一类调用另有统一入口，见下文「转给 Scout 的统一入口」。

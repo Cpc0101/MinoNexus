@@ -11,22 +11,30 @@ from fastapi import HTTPException, Request
 from mino_nexus.core.mdns import bind_port, http_origin
 
 
-def public_nexus_url(request: Request) -> str:
-    configured = str(os.environ.get("MINO_NEXUS_PUBLIC_URL") or "").strip().rstrip("/")
-    base = configured or str(request.base_url).rstrip("/")
-    parsed = urlsplit(base)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise HTTPException(status_code=503, detail="Nexus 对外地址无效，请检查 MINO_NEXUS_PUBLIC_URL")
-    hostname = parsed.hostname.lower()
+def _local_host(origin: str) -> bool:
+    hostname = (urlsplit(origin).hostname or "").lower()
     local = hostname == "localhost" or hostname.endswith(".localhost")
     try:
         address = ipaddress.ip_address(hostname)
         local = local or address.is_loopback or address.is_unspecified
     except ValueError:
         pass
-    if local:
-        if configured:
+    return local
+
+
+def public_nexus_url(request: Request) -> str:
+    from mino_nexus.core.url_norm import canonical_origin
+
+    configured = str(os.environ.get("MINO_NEXUS_PUBLIC_URL") or "").strip()
+    if configured:
+        base = canonical_origin(configured)
+        if not base:
+            raise HTTPException(status_code=503, detail="Nexus 对外地址无效，请检查 MINO_NEXUS_PUBLIC_URL")
+        if _local_host(base):
             raise HTTPException(status_code=503, detail="Nexus 对外地址不能是 localhost，请配置目标电脑可访问的域名")
+        return base
+    base = canonical_origin(str(request.base_url))
+    if not base or _local_host(base):
         return http_origin(bind_port())
     return base
 

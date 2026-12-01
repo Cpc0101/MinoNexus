@@ -10,6 +10,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import secrets
 import socket
@@ -61,7 +62,21 @@ def _hash(value: str) -> str:
 
 
 def public_origin(base_url: str) -> str:
-    return str(base_url or "").rstrip("/")
+    """对外 origin。部署用 MINO_NEXUS_PUBLIC_URL 固定，否则按请求推断。
+
+    对外只发布标准 443 入口；请求经 8443 迁移别名或带默认端口进来时同样归一到标准入口，
+    授权发现文档和令牌 resource 才不会把内部端口写给客户端。
+    """
+    raw = str(base_url or "").rstrip("/")
+    from mino_nexus.core.url_norm import canonical_origin
+
+    configured = str(os.environ.get("MINO_NEXUS_PUBLIC_URL") or "")
+    if configured:
+        normalized = canonical_origin(configured)
+        if not normalized:
+            raise ValueError("invalid_nexus_public_url")
+        return normalized
+    return canonical_origin(raw)
 
 
 def canonical_resource(base_url: str) -> str:
@@ -69,16 +84,21 @@ def canonical_resource(base_url: str) -> str:
 
 
 def _norm_resource(value: str) -> str:
-    parts = urlsplit(str(value or "").strip())
+    try:
+        parts = urlsplit(str(value or "").strip())
+        port = parts.port
+    except ValueError:
+        return ""
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         return ""
     if parts.username or parts.password or parts.query or parts.fragment:
         return ""
     host = parts.hostname.lower()
-    port = parts.port
-    if (parts.scheme == "https" and port == 443) or (parts.scheme == "http" and port == 80):
+    # 8443 与 443 是同一 nginx 服务块的迁移别名，两边的既有令牌必须继续有效。
+    if (parts.scheme == "https" and port in {443, 8443}) or (parts.scheme == "http" and port == 80):
         port = None
     path = (parts.path or "").rstrip("/")
+    host = f"[{host}]" if ":" in host else host
     netloc = host if port is None else f"{host}:{port}"
     return f"{parts.scheme.lower()}://{netloc}{path}"
 
@@ -362,19 +382,23 @@ def begin_authorization(params: dict[str, str], resource_expected: str, remote: 
 
 
 def consent_target(base_url: str) -> str:
-    """同意页放在用户已经登录的 Workbench 上。开发时这是另一个端口。"""
+    """同意页放在用户已经登录的 Workbench 上：开发是另一个端口，生产是另一个域名。"""
     from mino_nexus.core.browser_origins import browser_origins
 
-    base = public_origin(base_url)
-    base_parts = urlsplit(base)
-    origins = browser_origins()
-    for origin in origins:
+    def key(origin: str) -> tuple[str, int | None]:
         parts = urlsplit(origin)
-        if parts.hostname == base_parts.hostname and parts.port != base_parts.port:
-            return origin
-    for origin in origins:
-        if urlsplit(origin).port != base_parts.port:
-            return origin
+        return ((parts.hostname or "").lower(), parts.port)
+
+    base = public_origin(base_url)
+    base_host, _base_port = key(base)
+    origins = [origin for origin in browser_origins() if key(origin) != key(base)]
+    same_host = [origin for origin in origins if key(origin)[0] == base_host]
+    if same_host:
+        return same_host[0]
+    other_host = [origin for origin in origins if key(origin)[0] != base_host]
+    if other_host:
+        portless = [origin for origin in other_host if key(origin)[1] in (None, 443)]
+        return (portless or other_host)[0]
     return base
 
 

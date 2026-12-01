@@ -43,13 +43,13 @@ env:
   TENCENT_USER: ${{ vars.TENCENT_USER }}
   TENCENT_DEPLOY_DIR: ${{ vars.TENCENT_DEPLOY_DIR }}
   TENCENT_HOST_KEY_FINGERPRINT: ${{ vars.TENCENT_HOST_KEY_FINGERPRINT }}
-  # Public HTTPS uses standard port 443; the legacy Workbench origin remains allowed during migration. Workbench and Nexus remain separate origins.
+  # Public HTTPS uses standard port 443 only; Workbench and Nexus remain separate origins.
   MINO_NEXUS_PUBLIC_URL: ${{ vars.MINO_NEXUS_PUBLIC_URL || 'https://nexus.minocc.top' }}
   MINO_WORKBENCH_PUBLIC_URL: ${{ vars.MINO_WORKBENCH_PUBLIC_URL || 'https://workbench.minocc.top' }}
   MINO_NEXUS_HEALTH_URL: ${{ vars.MINO_NEXUS_HEALTH_URL || 'https://nexus.minocc.top/health' }}
   MINO_WORKBENCH_URL: ${{ vars.MINO_WORKBENCH_URL || 'https://workbench.minocc.top/BUILD.json' }}
   MINO_SCOUT_MANIFEST_URL: ${{ vars.MINO_SCOUT_MANIFEST_URL || 'https://nexus.minocc.top/scout-release/manifest.json' }}
-  MINO_WORKBENCH_ORIGINS: ${{ vars.MINO_WORKBENCH_ORIGINS || 'https://workbench.minocc.top,https://workbench.minocc.top:8443' }}
+  MINO_WORKBENCH_ORIGINS: ${{ vars.MINO_WORKBENCH_ORIGINS || 'https://workbench.minocc.top' }}
   MINO_DEPLOY_MIN_FREE_KB: ${{ vars.MINO_DEPLOY_MIN_FREE_KB || '3145728' }}
   TCR_REGISTRY: hkccr.ccs.tencentyun.com
   TCR_IMAGE: hkccr.ccs.tencentyun.com/mino/mino-nexus
@@ -128,7 +128,7 @@ jobs:
           for value in [nexus, workbench, *allowed]:
               parsed = urlsplit(value)
               if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
-                      or parsed.port not in (None, 443, 8443) or parsed.path or parsed.query or parsed.fragment):
+                      or parsed.port not in (None, 443) or parsed.path or parsed.query or parsed.fragment):
                   raise SystemExit(f"Invalid HTTPS origin: {value}")
               if value in allowed and parsed.hostname != urlsplit(workbench).hostname:
                   raise SystemExit(f"CORS origin must belong to the Workbench host: {value}")

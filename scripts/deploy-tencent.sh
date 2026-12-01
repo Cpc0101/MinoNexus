@@ -108,13 +108,39 @@ fi
 set_public_env() {
   key=$1
   value=$2
-  case "$value" in
-    https://*) ;;
-    *) echo "$key must use an https:// URL: $value" >&2; return 1 ;;
-  esac
-  case "$value" in
-    *[[:space:]]*) echo "$key contains whitespace: $value" >&2; return 1 ;;
-  esac
+  value=$(python3 - "$key" "$value" <<'PUBLIC_URL'
+import ipaddress
+import sys
+from urllib.parse import urlsplit
+
+key, raw = sys.argv[1:]
+values = raw.split(',') if key == 'MINO_WORKBENCH_ORIGINS' else [raw]
+normalized = []
+for value in values:
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+        host = parts.hostname or ''
+        valid = (parts.scheme == 'https' and bool(host) and port in (None, 443)
+                 and parts.username is None and parts.password is None
+                 and not parts.query and not parts.fragment
+                 and not any(c.isspace() or ord(c) < 32 for c in value))
+        try:
+            valid = valid and ipaddress.ip_address(host).is_global
+        except ValueError:
+            valid = valid and host != 'localhost' and not host.endswith('.localhost')
+        if key != 'MINO_SCOUT_MANIFEST_URL':
+            valid = valid and parts.path in ('', '/')
+        if not valid:
+            raise ValueError()
+    except ValueError:
+        raise SystemExit(f'{key} must use a public HTTPS URL on standard port 443')
+    host = f'[{host}]' if ':' in host else host
+    path = parts.path if key == 'MINO_SCOUT_MANIFEST_URL' else ''
+    normalized.append(f'https://{host}{path}')
+print(','.join(dict.fromkeys(normalized)))
+PUBLIC_URL
+  ) || return 1
   sed -i "/^${key}=/d" .env.next
   printf '%s=%s\n' "$key" "$value" >> .env.next
 }
@@ -122,7 +148,7 @@ set_public_env() {
 set_public_env MINO_NEXUS_PUBLIC_URL "${MINO_NEXUS_PUBLIC_URL:-https://nexus.minocc.top}"
 set_public_env MINO_WORKBENCH_PUBLIC_URL "${MINO_WORKBENCH_PUBLIC_URL:-https://workbench.minocc.top}"
 set_public_env MINO_SCOUT_MANIFEST_URL "${MINO_SCOUT_MANIFEST_URL:-https://nexus.minocc.top/scout-release/manifest.json}"
-set_public_env MINO_WORKBENCH_ORIGINS "${MINO_WORKBENCH_ORIGINS:-https://workbench.minocc.top,https://workbench.minocc.top:8443}"
+set_public_env MINO_WORKBENCH_ORIGINS "${MINO_WORKBENCH_ORIGINS:-https://workbench.minocc.top}"
 
 credential_key_file=${MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE:-$deploy_dir/.secrets/credential-master.key}
 case "$credential_key_file" in
