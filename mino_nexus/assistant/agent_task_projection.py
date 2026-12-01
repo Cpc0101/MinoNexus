@@ -108,6 +108,11 @@ def project(db, row):
             derived = [step for step in derived if step not in DESIGN_STAGES] or ['report']
     phase = state.get('phase', '')
     action = state.get('current_action', '')
+    design_phase_stale = intent == 'execute_only' and phase in DESIGN_STAGES
+    if design_phase_stale:
+        # Legacy tasks registered before execute_only existed can still carry
+        # the design action text; the plan gate says that work never ran.
+        action = ''
     if workflows:
         flow = workflows[0]
         if flow['source_status'] == 'drafting':
@@ -132,7 +137,7 @@ def project(db, row):
     workflow_questions = [q for flow in workflows for q in flow['help_requests'] if not q.get('answer')]
     actionable = [q for q in state.get('questions', []) if not internal_question(q.get('missing'))]
     questions = [q for q in actionable if q['status'] == 'open']
-    next_action = state.get('next_action', '')
+    next_action = '' if design_phase_stale else state.get('next_action', '')
     if state['status'] in {'completed', 'failed', 'cancelled'}:
         next_action = '任务已结束；沟通记录仅作历史保留，未读取不代表仍需回答。'
     elif questions or any(flow['pending_questions'] for flow in workflows):

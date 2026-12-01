@@ -164,15 +164,7 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
                 if not (intent == "execute_only" and stored
                         and plan == [step for step in stored if step not in {"analysis", "case_design", "authoring"}]):
                     raise ValueError("Agent task activity plan differs")
-                narrowed = {**row.state, "activity_plan": plan}
-                if narrowed.get("phase") in {"analysis", "case_design", "authoring"}:
-                    # The dropped design stages were the stale position of a
-                    # task registered before the intent existed; its action
-                    # text describes that same design work and is no longer
-                    # true once the task is execute_only.
-                    narrowed.update({"phase": plan[0] if plan else "",
-                                     "current_action": "", "next_action": ""})
-                row.state = narrowed
+                row.state = {**row.state, "activity_plan": plan}
                 row.revision += 1
                 row.updated_at = timestamp
             if graph is not None and row.state.get("activity_dependencies") != graph:
@@ -181,6 +173,15 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
             # re-enters design, so a later start call cannot widen it.
             if intent == "execute_only" and row.state.get("intent") != "execute_only":
                 row.state = {**row.state, "intent": "execute_only"}
+                row.revision += 1
+                row.updated_at = timestamp
+            if intent == "execute_only" and row.state.get("phase") in {"analysis", "case_design", "authoring"}:
+                # The design position of a legacy task is no longer true once
+                # the task is execute_only; its action text described the
+                # dropped work, so clear it rather than replay it as history.
+                steps = row.state.get("activity_plan") or [""]
+                row.state = {**row.state, "phase": steps[0],
+                             "current_action": "", "next_action": ""}
                 row.revision += 1
                 row.updated_at = timestamp
         else:

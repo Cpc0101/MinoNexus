@@ -113,7 +113,8 @@ def main():
                 state = {'title': 'Legacy', 'scope': 'S', 'environment': 'test',
                          'intent': 'execute_only', 'phase': 'analysis',
                          'activity_plan': ['preparation', 'verification', 'report'],
-                         'activity_dependencies': None, 'next_action': '', 'current_action': '',
+                         'activity_dependencies': None, 'next_action': 'Read the wiki cells',
+                         'current_action': 'Reading the wiki cells',
                          'status': 'running', 'activity_progress': {}, 'questions': [],
                          'links': [{'kind': 'workflow', 'id': 'sealed'}]}
 
@@ -126,6 +127,8 @@ def main():
             with patch.object(projection_module, 'summary', return_value=flow_summary):
                 projected = project_task(_FlowDB(), _DeclaredRow())
             assert projected['phase'] == 'preparation', projected
+            assert projected['action'] == '尚未收到业务进度上报', projected
+            assert projected['next_action'] == '下一步尚未上报', projected
             assert [a['phase'] for a in projected['activities']] == \
                 ['preparation', 'verification', 'report'], projected['activities']
             for bad in ({'event_id': 'design', 'summary': 'Re-read', 'phase': 'analysis'},
