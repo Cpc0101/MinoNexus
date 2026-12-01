@@ -60,6 +60,12 @@ def main():
         check('full recipe covers all units', progress(state)['next_actions'][0]['run']['script_targets'][0]['case_ids'] == ['A','B'])
         incomplete = deepcopy(raw); incomplete['parts'][0]['rows'].pop()
         reject('missing applicable case rejected',lambda:normalize(incomplete,state),'applicable_scope_incomplete')
+        partitioned = deepcopy(raw)
+        other = deepcopy(partitioned['parts'][0]); other.update(part_id='sweep', kind='data_sweep', rows=[other['rows'][1]])
+        partitioned['parts'][0]['rows'].pop(); partitioned['parts'].append(other)
+        reject('full suite cannot omit cases covered by sweeps',lambda:normalize(partitioned,state),'case_suite_incomplete')
+        multiple = deepcopy(raw); another = deepcopy(multiple['parts'][0]); another['part_id']='another-suite'; multiple['parts'].append(another)
+        reject('full suite cannot be partitioned into separate runs',lambda:normalize(multiple,state),'single_case_suite_required')
         duplicate = deepcopy(raw); duplicate['parts'][0]['rows'].append({'id':'duplicate','case_id':'A','inputs':{}})
         reject('duplicate input rejected',lambda:normalize(duplicate,state),'duplicate_combination')
         cycle = deepcopy(raw); cycle['parts'][0]['depends_on']=['suite']
@@ -75,8 +81,8 @@ def main():
         check('environment manifest is smaller',progress(env_state)['execution_expected']==1)
         reject('legacy cannot silently narrow targets',lambda:transition(None,'init','legacy',{'scope':'offline','source_read_id':'fixture-read','source':canonical['source'],'expected_units':['A','B'],'target_matrix':[{**target,'case_ids':['A']}]},'2026-12-01T00:00:00Z'),'target_matrix_incomplete')
         priorities=deepcopy(raw)
-        first=deepcopy(priorities['parts'][0]);first.update(part_id='first',priority=100,rows=[first['rows'][1]])
-        second=deepcopy(priorities['parts'][0]);second.update(part_id='second',priority=10,rows=[second['rows'][0]])
+        first=deepcopy(priorities['parts'][0]);first.update(kind='data_sweep',part_id='first',priority=100,rows=[first['rows'][1]])
+        second=deepcopy(priorities['parts'][0]);second.update(kind='data_sweep',part_id='second',priority=10,rows=[second['rows'][0]])
         priorities['parts']=[first,second];priorities['ordering']='strict'
         priority_state={**state,'testing_plan':normalize(priorities,state)}
         check('strict ordering chooses highest priority',progress(priority_state)['next_actions'][0]['part_id']=='first')

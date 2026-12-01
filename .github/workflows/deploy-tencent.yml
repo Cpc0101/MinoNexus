@@ -154,6 +154,16 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/mino-nexus-deploy
           chmod 0600 ~/.ssh/mino-nexus-deploy
           ssh-keygen -y -f ~/.ssh/mino-nexus-deploy > /dev/null
+          # Reuse the verified host connection for post-deploy read-only checks.
+          cat > ~/.ssh/config <<EOF
+          Host $TENCENT_HOST
+            ControlMaster auto
+            ControlPersist 60
+            ControlPath $RUNNER_TEMP/mino-deploy-%C
+            ConnectTimeout 20
+            ConnectionAttempts 3
+          EOF
+          chmod 0600 ~/.ssh/config
           ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > ~/.ssh/known_hosts
           actual=$(ssh-keygen -lf ~/.ssh/known_hosts | awk 'NR == 1 {print $2}')
           test "$actual" = "$TENCENT_HOST_KEY_FINGERPRINT" || {

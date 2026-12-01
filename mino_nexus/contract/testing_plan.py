@@ -131,6 +131,11 @@ def normalize(raw, state):
         required = {c['case_id'] for c in scope['cases'] if c['status'] in {'applicable', 'blocked'}} & selected
         if required != represented[target_key(scope['target'])]:
             raise ValueError('testing_plan_applicable_scope_incomplete')
+        suites = [p for p in parts if p['kind'] == 'case_suite' and target_key(p['target']) == target_key(scope['target'])]
+        if len(suites) > 1:
+            raise ValueError('testing_plan_single_case_suite_required_per_target')
+        if suites and {r['case_id'] for r in suites[0]['rows']} != required:
+            raise ValueError('testing_plan_case_suite_incomplete')
     by_id = {p['part_id']: p for p in parts}
     visited = set()
     def check(pid, stack):
@@ -299,15 +304,24 @@ def progress(state):
         if first:
             dependencies(first['part_id'])
         ready = [r for r in ready if r['part_id'] in chain][:1]
+    selected = set((state.get('selection') or {}).get('case_ids', state['expected_units']))
+    suite_consistent, full_suite_targets = True, True
+    for scope in plan['scopes']:
+        required = {c['case_id'] for c in scope['cases'] if c['status'] in {'applicable', 'blocked'}} & selected
+        suites = [p for p in plan['parts'] if p['kind'] == 'case_suite' and target_key(p['target']) == target_key(scope['target'])]
+        complete = len(suites) == 1 and {r['case_id'] for r in suites[0]['rows']} == required
+        suite_consistent = suite_consistent and (not suites or complete)
+        full_suite_targets = full_suite_targets and (not required or complete)
     unsafe_receipts = [r for values in runs.values() for r in values if r.get('resource_isolated') or r.get('execution_started') == 'unknown' or r.get('business_baseline_pending')]
     unsafe_preparations = [p for p in preparations if p['status'] in {'unknown', 'cleanup'}]
-    closed = bool(parts) and all(p['testing_closed'] for p in parts) and not decisions['unknown'] and not blocked_units and not unsafe_receipts and not unsafe_preparations and control['status'] not in {'cancelled', 'paused'}
+    closed = bool(parts) and suite_consistent and all(p['testing_closed'] for p in parts) and not decisions['unknown'] and not blocked_units and not unsafe_receipts and not unsafe_preparations and control['status'] not in {'cancelled', 'paused'}
     return {'contract': 'testing_plan.v1', 'plan_hash': plan['plan_hash'], 'source_read_id': plan['source_read_id'],
             'ordering': plan['ordering'], 'control': deepcopy(control), 'decision_counts': dict(decisions),
             'unsafe_execution_count': len(unsafe_receipts), 'unsafe_preparation_count': len(unsafe_preparations),
             'source_expected': len(state['expected_units']), 'parts': parts, 'next_actions': ready,
             'testing_closed': closed, 'all_verified': closed and all(p['all_verified'] for p in parts),
-            'requirement_all_verified': closed and all(p['all_verified'] for p in parts) and not decisions['excluded'] and not decisions['not_applicable'] and (state.get('selection') or {}).get('kind', 'full') == 'full',
+            'case_suite_consistent': suite_consistent, 'single_run_suite_targets_complete': full_suite_targets,
+            'requirement_all_verified': closed and full_suite_targets and all(p['all_verified'] for p in parts) and not decisions['excluded'] and not decisions['not_applicable'] and (state.get('selection') or {}).get('kind', 'full') == 'full',
             'execution_expected': sum(p['expected'] for p in parts), 'executed': sum(p['executed'] for p in parts),
             'judged': sum(p['judged'] for p in parts), 'passed': sum(p['passed'] for p in parts)}
 
