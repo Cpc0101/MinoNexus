@@ -8,7 +8,7 @@ import time
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from mino_nexus.core.http_util import ok
 from mino_nexus.api.deps import current_session
@@ -69,7 +69,11 @@ def _workflow(uid: str, workflow_id: str, operation: str, args: dict):
     from mino_nexus.platform.identity import execution_user
     try:
         with execution_user(uid):
-            return ok(operate(uid, workflow_id, operation, args))
+            result = operate(uid, workflow_id, operation, args)
+            if operation == 'get' and args.get('section') == 'work_package':
+                from mino_nexus.assistant.workflow_work_package import add_current_resources
+                result = add_current_resources(result)
+            return ok(result)
     except ValueError as exc:
         status_code = 404 if str(exc) in {"Unknown workflow", "source_read_missing"} else 422
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
@@ -84,8 +88,51 @@ def get_workflows(project_id: str = "", limit: int = Query(50, ge=1, le=100),
 
 @router.get("/workflows/{workflow_id}")
 def get_workflow(workflow_id: str, section: str = '', cursor: str = '', report_id: str = '',
-                 limit: int = Query(20, ge=1, le=100), sess: dict = Depends(current_session)):
-    return _workflow(_uid(sess), workflow_id, 'get', {'section': section, 'cursor': cursor, 'limit': limit, 'report_id': report_id})
+                 limit: int = Query(20, ge=1, le=100), case_order: str = 'locked',
+                 environment: str = '', app_id: str = '', surface: str = '', writeback_case_id: str = '',
+                 expected_sheet_id: str = '', expected_spreadsheet_token: str = '', quality_context_id: str = '',
+                 sess: dict = Depends(current_session)):
+    return _workflow(_uid(sess), workflow_id, 'get', {'quality_context_id': quality_context_id, 'section': section, 'cursor': cursor, 'limit': limit, 'report_id': report_id,
+        'case_order': case_order, 'environment': environment, 'app_id': app_id, 'surface': surface, 'writeback_case_id': writeback_case_id,
+        'expected_sheet_id': expected_sheet_id, 'expected_spreadsheet_token': expected_spreadsheet_token})
+
+
+class SheetWritebackBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    app_id: str = Field(min_length=1, max_length=128)
+    environment: str = Field(min_length=1, max_length=128)
+    surface: str = Field(default='', max_length=128)
+    sheet_id: str = Field(pattern=r'^[A-Za-z0-9_-]{1,128}$')
+    spreadsheet_token: str = Field(pattern=r'^[A-Za-z0-9_-]{1,128}$')
+    result_column: str = Field(pattern=r'^[A-Z]{1,3}$')
+    result_header: str = Field(min_length=1, max_length=120)
+    note: str = Field(default='', max_length=2000)
+
+
+@router.post("/workflows/{workflow_id}/sheet-writeback/{case_id}")
+def apply_sheet_writeback(workflow_id: str, case_id: str, body: SheetWritebackBody,
+                         sess: dict = Depends(current_session)):
+    from mino_nexus.assistant.workflow_sheet_writeback import apply
+    from mino_nexus.platform.identity import execution_user
+    owner = _uid(sess)
+    try:
+        with execution_user(owner):
+            return ok(apply(owner, workflow_id, case_id, body))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/workflows/{workflow_id}/sheet-writeback/{case_id}")
+def reconcile_sheet_writeback(workflow_id: str, case_id: str, writeback_id: str = '',
+                             sess: dict = Depends(current_session)):
+    from mino_nexus.assistant.workflow_sheet_writeback import recover
+    from mino_nexus.platform.identity import execution_user
+    owner = _uid(sess)
+    try:
+        with execution_user(owner):
+            return ok(recover(owner, workflow_id, case_id, writeback_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/workflows/{workflow_id}/{operation}")

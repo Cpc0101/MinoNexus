@@ -35,6 +35,8 @@ def main():
         ensure_db()
         assert Path(engine.url.database).resolve().parent == Path(root).resolve()
         from mino_nexus.api.rCaseSources import SourceBody
+        from mino_nexus.assistant.agent_workflow import operate
+        from mino_nexus.assistant.workflow_execution_view import _writeback
         from mino_nexus.casework import case_sources
         from mino_nexus.casework.workflow_gate import RunScopeRejected, require_run_scope
         from mino_nexus.contract.agent_workflow import coverage, transition
@@ -98,7 +100,9 @@ def main():
                 db.add(CaseSourceRow(source_id='src', external_case_no=unit, case_id='i-' + unit, content_digest=HASH))
             db.add(CaseSourceSnapshot(read_id='read', project_id='p', source_id='src', generation=1, content_hash=HASH,
                                       configuration={}, created_at=AT,
-                                      rows=[{'number': u, 'fields': {'precondition': 'P', 'steps_raw': 'S', 'expected_raw': 'E'}} for u in units]))
+                                      rows=[{'number': u, 'position': {'row': i + 2, 'sheet_id': ''},
+                                             'fields': {'precondition': 'P', 'steps_raw': 'S', 'expected_raw': 'E'}}
+                                            for i, u in enumerate([*units[1:], units[0]])]))
 
         def plan(env='pre', scope='full', cases=None, content=HASH, rows=None, requirement='REQ',
                  read_id='read', plan_units=None):
@@ -152,6 +156,46 @@ def main():
                 row.state = state
 
         with patch.object(case_sources, 'owned', return_value='owner'):
+            # Use the persisted receipt, not fixture sort order or a fresh source read.
+            def execution(**overrides):
+                return operate('owner', 'w-exec', 'get',
+                               {'section': 'execution', 'case_order': 'source_desc', 'limit': 2,
+                                'environment': 'pre', **overrides})
+            original = make_workflow('w-exec')
+            canonical = case_sources.resolve_successful_read('read', 'owner')
+            mutate_workflow(lambda state: state.update(source=canonical['source']), 'w-exec')
+            first = execution()
+            assert [item['case_id'] for item in first['items']] == ['C00', 'C79'], first
+            assert first['next_action']['source_position']['row'] == 81
+            assert first['next_action']['reason_code'] == 'script_binding_missing'
+            assert first['selected'] == len(original['expected_units'])
+            assert execution(expected_sheet_id='tab')['next_action']['reason_code'] == 'workflow_writeback_source_mismatch'
+            fixed = 'a' * 40
+            make_workflow('w-exec', [dict(plan(), script_revision=fixed)])
+            mutate_workflow(lambda state: state.update(source=canonical['source']), 'w-exec')
+            pinned = execution()
+            next_action = pinned['next_action']
+            assert next_action['case_id'] == 'C00' and next_action['action'] == 'run_formal', next_action
+            assert next_action['revision'] == fixed and next_action['script_targets'][0]['case_ids'] == ['C00']
+            def pinned_scope(revision):
+                return require_run_scope('owner', 'w-exec', project_id='p', environment='pre',
+                                         targets=[{'case_ids': ['C00']}], revision=revision)
+            expect(lambda: pinned_scope('b' * 40), 'workflow_reuse_plan_script_revision_mismatch')
+            assert pinned_scope(fixed)['requested_units'] == ['C00']
+            assert execution()['revision'] == pinned['revision']  # Readiness itself admits no task or write.
+            results.append('execution view uses physical order, exposes missing script, and admits only its fixed SHA')
+            receipt = dict(executed=True, judged=True, evidence_bound=True, receipt_id='r', task_id='t',
+                           finished_at=AT, status='failed', disposition='product_mismatch')
+            position = {'sheet_id': 'tab', 'row': 81}
+            source_info = {'kind': 'sheets', 'sheet_id': 'tab', 'spreadsheet_token': 's'}
+            assert _writeback([receipt], position, source_info)['verdict'] == 'failed'
+            assert _writeback([dict(receipt, status='passed', disposition='verified')], position, source_info)['verdict'] == 'passed'
+            assert not _writeback([receipt, dict(receipt, judged=False)], position, source_info)
+            assert not _writeback([receipt, dict(receipt, status='failed', disposition='script_repair')], position, source_info)
+            assert not _writeback([receipt], dict(position, sheet_id='other'), source_info)
+            assert not _writeback([receipt], position, dict(source_info, kind='file'))
+            results.append('writeback excludes unjudged, technical, wrong-sheet and non-sheet results')
+
             # 4. A plan bound to a different source digest is rejected both when
             # recorded and again immediately before dispatch.
             expect(lambda: transition(None, 'init', 'w-bad-hash', init_args([plan(content='d' * 64)]), AT),

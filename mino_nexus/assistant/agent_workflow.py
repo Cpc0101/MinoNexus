@@ -24,8 +24,13 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
         from mino_nexus.assistant.assistant_gateway import validated_source
         if validated_source({**destination, 'instance_id': str((destination.get('reply_ctx') or {}).get('instance_id') or (destination.get('reply_ctx') or {}).get('bot_uuid') or '')}) != owner:
             raise ValueError('testing_notification_binding_invalid')
+    live_projection = operation == 'get' and args.get('section') in {'execution', 'work_package'}
+    if live_projection and (args.get('report_id') or args.get('cursor')):
+        raise ValueError('workflow_execution_view_live_only')
     with session_scope() as db:
-        db.execute(sql("BEGIN IMMEDIATE"))
+        # The run store can hold its own lock while persisting callbacks.
+        # A live read must not reserve the SQLite writer before reading it.
+        db.execute(sql("BEGIN" if live_projection else "BEGIN IMMEDIATE"))
         row = db.get(AgentWorkflow, (owner, workflow_id))
         from copy import deepcopy
         old = deepcopy(row.state) if row else None
@@ -42,7 +47,8 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
                     db.add(WorkflowReport(owner_user_id=owner, workflow_id=workflow_id,
                         report_id=report['report_id'], metadata_json=deepcopy(report), snapshot=snapshot))
             db.flush()
-        archive(old)
+        if not live_projection:
+            archive(old)
         if operation == "init":
             source_read_id = text(args.get("source_read_id", ""), "source_read_id", 128, required=False)
             if not source_read_id:
@@ -140,6 +146,10 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
                     'script_commit': contract['script_commit'], 'recipes': deepcopy(case.get('execution_evidence', {}).get('recipes', []))})
         now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         state, result = transition(old, operation, workflow_id, args, now)
+        if live_projection:
+            from mino_nexus.assistant.workflow_execution_view import project
+            result['revision'] = row.revision
+            return project(state, result, owner=owner, db=db, args=args)
         archive(state)
         stored = row.state if row else None
         synced = stored is not None and state != stored

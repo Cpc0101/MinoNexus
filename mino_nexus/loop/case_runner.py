@@ -175,6 +175,7 @@ def run_cases(
             project_id=project_id,
             environment=resolved_env,
             plan_part_id=plan_part_id,
+            revision=str(revision or "").strip(),
             targets=targets,
         )
     include_tags = normalize_case_tags(include_tags)
@@ -334,7 +335,7 @@ def run_cases(
         )
         workflow_binding = require_run_scope(require_user_id(plugin_user_id or None), workflow_id,
             project_id=project_id, environment=resolved_env, plan_part_id=plan_part_id,
-            targets=[{"requirement_id": requirement_id or targets[0]["requirement_id"],
+            revision=str(revision or "").strip(), targets=[{"requirement_id": requirement_id or targets[0]["requirement_id"],
                 "case_ids": [str(c["case_id"]) for c in cases]}])
         requested_total = len(cases)
         cases, execution_selection = select_cases_by_tags(cases, source_revision=revision)
@@ -344,7 +345,7 @@ def run_cases(
         from mino_nexus.casework.workflow_gate import require_run_scope
         workflow_binding = require_run_scope(require_user_id(plugin_user_id or None), workflow_id,
             project_id=project_id, environment=resolved_env, plan_part_id=plan_part_id,
-            targets=[{'case_ids':[str(c['case_id']) for c in cases]}])
+            revision=str(revision or "").strip(), targets=[{'case_ids':[str(c['case_id']) for c in cases]}])
     if workflow_binding and any(not c.get('script_path') for c in cases):
         raise ValueError('workflow_non_script_execution_not_supported')
     if quality_binding:

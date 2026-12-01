@@ -29,6 +29,7 @@ from mino_nexus.models.scout_record import ScoutRecord
 from mino_nexus.models.execution_resource import ExecutionResource, ResourceDomain
 from mino_nexus.models.case_import_preview import CaseImportPreview
 from mino_nexus.models.case_import_receipt import CaseImportReceipt
+from mino_nexus.models.workflow_sheet_writeback import WorkflowSheetWriteback
 from mino_nexus.models.case_import_receipt_line import CaseImportReceiptLine
 from mino_nexus.models.catalog import CatalogEntry, CatalogMeta
 from mino_nexus.models.device_reservation import DeviceReservation

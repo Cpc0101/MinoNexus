@@ -28,6 +28,7 @@ STARTUP (only for explicitly requested testing/QA)
 
 EXECUTION ROUTING (testing/QA only; pick the row that matches the user, not the tool you saw last)
 - User says cases exist / do not analyze / just run -> case_run with the locked workflow_id. Do NOT call case_source_read, agent_workflow_init/bootstrap/draft, or report phase analysis|case_design|authoring.
+- For execute-only, read section=execution (or work_package for first-case facts), use the given fixed revision and client_request_id, and recover existing task IDs before retrying. For bound Feishu rows, use case_sheet_writeback on formal writeback candidates; use case_sheet_reconcile after a timeout, not a replay.
 - Requirement changed -> agent_workflow_execution(action=impact) naming affected_units/unknown_units, then revise and rerun only those units.
 - A script failed -> fix that script (authoring/repair_script next_action), then rerun; do not redesign the requirement.
 - No cases yet -> analysis -> case_design -> authoring, then verification.

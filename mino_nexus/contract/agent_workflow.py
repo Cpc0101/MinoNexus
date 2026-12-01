@@ -618,7 +618,7 @@ def selection_spec(value: Any, expected_units: list[str]) -> dict:
 
 
 REUSE_PLAN_FIELDS = {"ok", "env", "requirement", "scope", "selected", "case_count", "cases",
-                     "source", "identity", "fixtures", "blockers", "questions", "next_action"}
+                     "source", "identity", "fixtures", "blockers", "questions", "next_action", "script_revision"}
 REUSE_NEXT_ACTIONS = {"run", "ask_user", "fix_config", "fix_script", "provide_source"}
 
 
@@ -731,7 +731,12 @@ def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expe
             raise ValueError("workflow_reuse_plan_blocked")
         if env in plans:
             raise ValueError("workflow_reuse_plan_duplicate_env")
+        script_revision = item.get("script_revision")
+        if script_revision is not None and (not isinstance(script_revision, str)
+                or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", script_revision)):
+            raise ValueError("workflow_reuse_plan_script_revision_invalid")
         plans[env] = {
+            **({"script_revision": script_revision} if script_revision else {}),
             "ok": True, "env": env, "requirement": requirement or requirement_id,
             "scope": plan_scope, "case_count": case_count,
             "cases": dict(sorted(normalized_cases.items())),

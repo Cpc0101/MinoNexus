@@ -138,6 +138,13 @@ def main():
         req('POST', q+'/memories', {**rule_body, 'request_id': 'bad-decision', 'source_refs': [
             {'kind': 'decision', 'reference': 'ticket-1', 'author': 'product', 'decided_at': 'not a timestamp'}]}, expected=400)
         pending = req('POST', q+'/memories', rule_body)
+        assert req('POST', q+'/memories', {**rule_body, 'request_id': 'oversize-memory',
+            'content': '知'*3000}, expected=400)['detail']['reason_code'] == 'memory_snapshot_too_large'
+        assert req('POST', q+'/memories', {**rule_body, 'request_id': 'too-many-sources',
+            'source_refs': rule_body['source_refs']*13}, expected=400)['detail']['reason_code'] == 'memory_sources_too_many'
+        assert req('POST', q+'/memories/'+pending['id']+'/decision', {'request_id': 'oversize-review',
+            'expected_revision': pending['revision'], 'action': 'approve', 'reason': '知'*700},
+            expected=400)['detail']['reason_code'] == 'memory_review_too_large'
         approved = req('POST', q+'/memories/'+pending['id']+'/decision', {'request_id': 'approve-one',
             'expected_revision': pending['revision'], 'action': 'approve', 'reason': 'Product confirmed'})
         assert req('POST', q+'/memories', rule_body)['id'] == pending['id']
@@ -367,6 +374,51 @@ def main():
         assert not unequal['comparable'] and unequal['metrics']['delta']['direct_usable_rate'] is None
         req('DELETE', p+'/members/'+peer['user_id'])
         req('GET', q+'/baselines/'+baseline['id'], token=peer['token'], expected=404)
+
+        import sqlite3
+        from contextlib import closing
+        from time import perf_counter
+
+        def storage(db):
+            return tuple(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
+                         for table in ('knowledge_revisions', 'quality_context_packs'))
+
+        def file_bytes(db):
+            return Path(engine.url.database).stat().st_size, db.execute('PRAGMA freelist_count').fetchone()[0]
+
+        with closing(sqlite3.connect(engine.url.database)) as db:
+            assert db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0] == 0
+            before_db, before_free = file_bytes(db)
+            revisions, contexts = storage(db)
+            write_times = []
+            for i in range(50):
+                sample = {**rule_body, 'kind': 'strategy', 'title': f'Capacity fixture {i}',
+                          'request_id': f'capacity-fixture-{i}', 'content': '可复用测试条件。'*60}
+                started = perf_counter()
+                candidate = req('POST', q+'/memories', sample)
+                decision = {'request_id': f'capacity-review-{i}', 'expected_revision': candidate['revision'],
+                            'action': 'approve', 'reason': 'Fixture review'}
+                decided = req('POST', q+'/memories/'+candidate['id']+'/decision', decision)
+                write_times.append((perf_counter()-started)*1000)
+                assert req('POST', q+'/memories', sample)['revision_id'] == candidate['revision_id']
+                assert req('POST', q+'/memories/'+candidate['id']+'/decision', decision)['revision_id'] == decided['revision_id']
+            assert storage(db) == (revisions+100, contexts)
+            for _ in range(100):
+                req('GET', q+'/memories', params={'limit': 5})
+            assert storage(db) == (revisions+100, contexts)
+            wal = Path(engine.url.database + '-wal')
+            wal_bytes = wal.stat().st_size if wal.exists() else 0
+            assert db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0] == 0
+            after_db, after_free = file_bytes(db)
+            page_size = db.execute('PRAGMA page_size').fetchone()[0]
+            with closing(sqlite3.connect(str(Path(root)/'capacity-backup.db'))) as restored:
+                db.backup(restored)
+                assert restored.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+                assert storage(restored) == (revisions+100, contexts)
+            print(f'PASS: 50 memories / 100 revisions; database delta={after_db-before_db:,} bytes, '
+                  f'used-page delta={after_db-before_db+(before_free-after_free)*page_size:,} bytes, '
+                  f'WAL before checkpoint={wal_bytes:,} bytes, '
+                  f'submit+approve p95={sorted(write_times)[47]:.1f} ms; 100 reads created no rows; backup restored')
         client.close()
         # Recreate absent quality tables as a version-15 upgrade; preserve old-domain rows.
         from mino_nexus.core.schema_migrations import QUALITY_TABLES

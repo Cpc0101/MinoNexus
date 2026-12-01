@@ -1,0 +1,19 @@
+id: case.sheet.reconcile
+title: 查找或只读核对原飞书回写回执
+description: 不发起任何飞书写入。未收到回写 ID 时先按原 workflow 与用例列出回执；再带 writeback_id 核对编号、结果值和颜色。
+route: GET /assistant/workflows/{workflow_id}/sheet-writeback/{case_id}
+risk: read
+async: false
+timeout_sec: 40
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id: {type: string, minLength: 1, maxLength: 128}
+    case_id: {type: string, minLength: 1, maxLength: 128}
+    writeback_id: {type: string, maxLength: 128}
+  required: [workflow_id, case_id]
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

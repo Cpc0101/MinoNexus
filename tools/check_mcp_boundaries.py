@@ -119,6 +119,13 @@ def main():
                     assert response.status_code == 200, response.text
                 assert client.get('/assistant/agent-guide', params={'detail': 'invalid'}).status_code == 422
                 assert client.get('/assistant/agent-guide').status_code == 200
+            tools = {tool['name']: tool['inputSchema'] for tool in rMcp._tools_payload()}
+            assert 'quality_context_id' in tools['agent_workflow_get']['properties']
+            assert 'agent_task_id' in tools['case_sheet_writeback']['required']
+            assert 'agent_task_id' not in tools['case_sheet_reconcile']['required']
+            denied = rMcp._call('fixture-owner', 'case_sheet_writeback', {})
+            assert denied['isError'] and json.loads(denied['content'][0]['text'])['reason_code'] == 'agent_task_binding_required'
+            assert 'writeback_id' in tools['case_sheet_reconcile']['properties']
             brief, full = agent_guide('brief'), agent_guide('full')
             assert 'execution_reuse' in brief and 'context_budget' in brief
             assert 'environment_boundary' in brief

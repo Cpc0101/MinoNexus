@@ -43,6 +43,8 @@ def _full_guide() -> dict[str, Any]:
         "first_call": "明确测试/QA意图时先 agent_guide；普通研发和只读诊断不强制测试启动",
         "trigger": "Agent按用户明确测试/QA意图判断。普通产品研发、代码审查、部署、域名/TLS运维或仅提到Mino，不启动测试工作流、不锁定用例、不要求业务看板。控制面查询仍走MCP；只读诊断可省略agent_task_id。",
         "execution_reuse": "用户明确只执行已有用例时，先查询并复用原任务/工作流与锁定范围，核对脚本版本、应用、端及环境；不重读需求、不重建来源、不重新分析或编写。没有原工作流时报告缺口，不能推断全集。失败仅修受影响脚本；需求变化先记录 impact。",
+        "first_case_work_package": "缺首条项目事实时，把同一条 execution 查询改为 section=work_package，不重读原始文档。锁定原文与判定计划、适用的审核记忆、历史入口及当前账号库存是不同证据。前置与角色仍由 Agent 依据当前证据验证；只用 next_action 的固定版本和 client_request_id 派单，不猜测绑定。",
+        "formal_sheet_writeback": "只对 writeback_candidates 中已正式判定的条目用 case_sheet_writeback（原 agent_task_id）；Nexus 核对原行身份和结果列、持久登记、写入并回读。只有 confirmed 才算回写成功；超时或未知用 case_sheet_reconcile 按原 workflow/用例查回执，用同一 writeback_id 只读核对，不重放或手工补写。严格逐条且要求回写时，先确认当前已判定条目的回写再派下一条。",
         "context_budget": "每会话一次 brief guide，按需 full；续接只读原 task/workflow 的摘要与游标增量，不重复全量日志和技能。429 按等待提示退避，持续限流保留任务并报告，禁止重放写操作。",
         "agent_execution": {
             "tools": ["agent_task_start", "agent_task_event", "agent_task_heartbeat", "agent_task_question",
@@ -194,7 +196,7 @@ def _full_guide() -> dict[str, Any]:
         "公共环境阻塞用case.flow.require(name, probe, shared=True)保存一次真实失败证据。"
         "代表性debug路径验证后关闭调试取得停止证据，固定完整commit，使用case_run.case_matrix正式派单，Web并发先2–4。"
         "run_wall_budget_sec、case_wall_budget_sec和phase_budgets分别控制任务/单例/阶段；自动任务预算在准入事务按实际保留lane冻结，不用短超时冒充成功。"
-        "只读报告先task_snapshot，活跃任务用task_wait(after_version=version,timeout_sec=20)；debug用debug_case_wait，"
+        "只读报告先task_snapshot，活跃任务用task_wait(after_version=version,timeout_sec=20)；调试已派发命令用debug_case_wait(terminal_only=true,client_request_id=原请求)，"
         "wait超时不取消、不重复execute，不用shell sleep轮询。缺工具时回退原只读status，不能重复派单。"
         "session_network分页读取脱敏网络证据，curl仅导出不执行，capture_gap/body_omitted不是完整回执。"
         "case.flow.phase记录阶段与本轮ID；completed/observed不是整例通过。resume仅用新任务和显式source_context，"
@@ -204,7 +206,7 @@ def _full_guide() -> dict[str, Any]:
     return guide
 
 
-BRIEF_HINT = "细节规则用 agent_guide(detail='full') 读取；工具参数看 tools/list 的 inputSchema，不要凭记忆填字段。"
+BRIEF_HINT = "仅执行已有用例先用 agent_workflow_get(section=execution)；表尾向上传 case_order=source_desc，缺事实用 section=work_package，缺绑定不扩展编写；回写结果未知用 case_sheet_reconcile。细节规则用 agent_guide(detail='full') 读取；工具参数看 tools/list 的 inputSchema，不要凭记忆填字段。"
 BRIEF_WORKFLOW_CONTRACT = (
     "先 case_source_list 取 generation，再 case_source_read 取得成功 read_id；agent_workflow_init 只传 source_read_id，"
     "Nexus 按回执锁定 expected_units（必须等于回执全集，不得因 smoke 或 tests/ 现状缩小）。正式 case_run 只要带 script_targets "

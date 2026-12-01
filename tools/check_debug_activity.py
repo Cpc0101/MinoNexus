@@ -2,6 +2,7 @@
 import copy
 import sys
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mino_nexus.contract.case_receipts import project
 from mino_nexus.casework.task_snapshot import snapshot
@@ -49,5 +50,35 @@ def main():
     print('PASS: idle/active/closed/unknown debug, command receipts/duration/dedup, snapshot cursor, formal compatibility')
 
 
+def check_terminal_wait_transport():
+    from mino_nexus.loop import debug_cases
+    record = {'task_id': 'task', 'session_id': 'session', 'attempt_id': 'attempt', 'sn': 'web',
+              'status': 'running', 'payload': {'execution_kind': 'debug', 'platform': 'web'}}
+    args = {'client_request_id': 'req', 'after_version': 10, 'wait_timeout_sec': 2, 'terminal_only': True}
+    with (patch('mino_nexus.resources.scout_record_store.get', return_value=record),
+          patch.object(debug_cases, 'require_user_id', return_value='owner'),
+          patch.object(debug_cases, '_wait_control_node', return_value=(None, record)),
+          patch.object(debug_cases, 'wire_owner', return_value='owner'),
+          patch.object(debug_cases, 'normalize_incoming', side_effect=lambda _, data, __: data),
+          patch.object(debug_cases, '_call') as wire):
+        wire.return_value = {'command': {'state': 'running'}, 'changed': True, 'next_version': 12}
+        try:
+            debug_cases.control('session', 'wait', args)
+        except ValueError as exc:
+            assert str(exc) == 'debug_terminal_wait_unsupported'
+        else:
+            raise AssertionError('legacy Scout early return accepted as terminal wait')
+        wire.return_value.update(terminal_only=True, wait_timed_out=True)
+        requested = debug_cases.control('session', 'wait', args)
+        assert requested['wait_timed_out'] and requested['changed'] and requested['next_version'] == 12
+        assert wire.call_args.args[1] == 'debug.wait'
+        assert wire.call_args.args[2]['terminal_only'] is True
+        assert wire.call_args.kwargs['timeout'] == 7
+        debug_cases.control('session', 'wait', {**args, 'terminal_only': False})
+        assert 'terminal_only' not in wire.call_args.args[2]
+    print('PASS: terminal wait reaches Scout; legacy response fails explicitly without breaking cursor mode')
+
+
 if __name__ == '__main__':
     main()
+    check_terminal_wait_transport()

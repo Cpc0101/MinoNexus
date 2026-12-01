@@ -1,0 +1,26 @@
+id: case.sheet.writeback
+title: 将已正式判定的用例回写到锁定的飞书表
+description: 仅针对已有正式结果；核对原当前编号格和结果列表头，再批量更新颜色及自测结果并回读。先持久登记再派发；未知状态使用 case_sheet_reconcile，只查不重写。失败 note 应描述正式发生的差异。
+route: POST /assistant/workflows/{workflow_id}/sheet-writeback/{case_id}
+risk: write
+async: false
+timeout_sec: 115
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id: {type: string, minLength: 1, maxLength: 128}
+    case_id: {type: string, minLength: 1, maxLength: 128}
+    app_id: {type: string, minLength: 1, maxLength: 128}
+    environment: {type: string, minLength: 1, maxLength: 128}
+    surface: {type: string, maxLength: 128}
+    sheet_id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+    spreadsheet_token: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+    result_column: {type: string, pattern: '^[A-Z]{1,3}$'}
+    result_header: {type: string, minLength: 1, maxLength: 120}
+    note: {type: string, maxLength: 2000}
+  required: [workflow_id, case_id, app_id, environment, sheet_id, spreadsheet_token, result_column, result_header]
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

@@ -24,6 +24,7 @@ def require_run_scope(
     targets: list[dict[str, Any]],
     environment: str = "",
     plan_part_id: str = "",
+    revision: str = "",
 ) -> dict[str, Any]:
     workflow_id = str(workflow_id or "").strip()
     if not workflow_id:
@@ -124,6 +125,9 @@ def require_run_scope(
         if not content_hash:
             raise RunScopeRejected('workflow_reuse_plan_source_mismatch', reason_code='workflow_reuse_plan_source_mismatch')
         for plan in candidates:
+            if plan.get("script_revision") and plan["script_revision"] != revision:
+                raise RunScopeRejected("workflow_reuse_plan_script_revision_mismatch",
+                                       reason_code="workflow_reuse_plan_script_revision_mismatch")
             source = plan.get('source') if isinstance(plan.get('source'), dict) else {}
             if str(source.get('content_sha256') or '') != content_hash:
                 raise RunScopeRejected(

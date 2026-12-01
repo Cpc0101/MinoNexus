@@ -363,6 +363,8 @@ def control(session_id, operation, args):
         cursor, timeout = args.get("after_version", 0), args.get("wait_timeout_sec", 20)
         if type(cursor) is not int or cursor < 0 or type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
             raise ValueError("record_wait_invalid")
+        if args.get("terminal_only") and not args.get("client_request_id"):
+            raise ValueError("debug_terminal_wait_requires_request")
     record = scout_record_store.get(session_id)
     if not record:
         # A just-created task may not yet have reached durable Scout admission.
@@ -384,7 +386,7 @@ def control(session_id, operation, args):
         node = get_registry().get_node(str(record.get("node_id") or ""))
         if node is not None and node.alive and node.send and _owned_by_node_account(node, require_user_id(), str(record.get("sn") or "")):
             try:
-                retained.update(_call(node, "debug.status", {**args, **_scope(record, node)},
+                retained.update(_call(node, "debug.status", {**{k: v for k, v in args.items() if k != "terminal_only"}, **_scope(record, node)},
                                       run_id=record["task_id"], sn=record["sn"], platform=record["payload"]["platform"]))
             except DebugCallError:
                 retained["detail_availability"] = "unavailable"
@@ -396,17 +398,25 @@ def control(session_id, operation, args):
                 "formal_runs": run_store.debug_formal_runs(session_id),
                 **({"next_version": int(retained.get("summary_version") or 0),
                     "changed": int(retained.get("summary_version") or 0) > args.get("after_version", 0),
-                    "wait_timed_out": False} if operation == "wait" else {})}
+                    "wait_timed_out": False, **({"terminal_only": True} if args.get("terminal_only") else {})}
+                   if operation == "wait" else {})}
     if operation == "checkpoint_get" and record.get("status") in scout_record_store.TERMINAL:
         node = get_registry().get_node(str(record.get("node_id") or ""))
         if node is None or not node.alive or not node.send or not _owned_by_node_account(node, require_user_id(), str(record.get("sn") or "")):
             raise DebugCallError("debug_node_unavailable", "debug_node_unavailable")
     else:
         node, record = _wait_control_node(record, require_user_id())
-    params = {**args, **{key: record[key] for key in ("task_id", "attempt_id", "session_id")},
+    params = {**{k: v for k, v in args.items() if k != "terminal_only"},
+              **{key: record[key] for key in ("task_id", "attempt_id", "session_id")},
               "owner_user_id": wire_owner(record, node)}
+    terminal_wait = operation == "wait" and args.get("terminal_only")
+    if terminal_wait:
+        params["terminal_only"] = True
     data = _call(node, "debug." + operation, params, run_id=record["task_id"], sn=record["sn"], platform=record["payload"]["platform"],
                  timeout=float(args.get("wait_timeout_sec", 20)) + 5 if operation == "wait" else 15)
+    if terminal_wait and data.get("terminal_only") is not True:
+        if not (data.get("sealed") or (data.get("command") or {}).get("state") == "completed"):
+            raise ValueError("debug_terminal_wait_unsupported")
     data = normalize_incoming(record, data, node)
     if operation == "status":
         data["formal_runs"] = run_store.debug_formal_runs(session_id)

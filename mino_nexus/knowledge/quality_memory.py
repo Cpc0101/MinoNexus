@@ -1,6 +1,7 @@
 """Reviewed, versioned project memory; execution observations are not test oracles."""
 from copy import deepcopy
 from datetime import datetime, timezone
+import json
 from sqlalchemy import text, func, and_
 from mino_nexus.contract.quality import bounded, digest, now
 from mino_nexus.core.database import session_scope
@@ -14,6 +15,15 @@ from mino_nexus.models.quality_baseline import QualityBaseline
 from mino_nexus.platform.quality_access import project_actor, validate_apps
 
 KINDS = ('business_rule', 'implementation', 'defect_pattern', 'strategy', 'fixture', 'correction', 'observation')
+MEMORY_SNAPSHOT_BYTES = 16 * 1024
+MEMORY_SOURCE_LIMIT = 12
+MEMORY_REVIEW_BYTES = 4 * 1024
+
+
+def _check_json_size(value, limit, code):
+    # Match SQLAlchemy's default SQLite JSON serializer, including Unicode escapes.
+    if len(json.dumps(value, allow_nan=False).encode('utf-8')) > limit:
+        raise ValueError(code)
 
 
 def public(row):
@@ -188,6 +198,8 @@ def propose(project_id, body, knowledge_id=''):
         replay = _replay(db, project_id, body.request_id, request_hash)
         if replay:
             return replay
+        if len(body.source_refs) > MEMORY_SOURCE_LIMIT:
+            raise ValueError('memory_sources_too_many')
         previous = db.query(KnowledgeRevision).filter_by(project_id=project_id, knowledge_id=knowledge_id).order_by(KnowledgeRevision.revision.desc()).first() if knowledge_id else None
         if knowledge_id and previous is None:
             raise ValueError('memory_missing')
@@ -232,6 +244,7 @@ def propose(project_id, body, knowledge_id=''):
                 if not any(r.knowledge_id == rule_id and r.kind == 'business_rule' for r in current_rows(db, project_id)):
                     raise ValueError('implementation_rule_missing')
         value.update(request_hash=request_hash, status='pending')
+        _check_json_size(value, MEMORY_SNAPSHOT_BYTES, 'memory_snapshot_too_large')
         return _append(db, actor, knowledge_id or prefixed('memory'), value, 'pending',
             (previous.revision if previous else 0)+1)
 
@@ -244,6 +257,7 @@ def decide(project_id, knowledge_id, body):
         replay = _replay(db, project_id, body.request_id, request_hash)
         if replay:
             return replay
+        _check_json_size(body.reason, MEMORY_REVIEW_BYTES, 'memory_review_too_large')
         row = db.query(KnowledgeRevision).filter_by(project_id=project_id, knowledge_id=knowledge_id).order_by(KnowledgeRevision.revision.desc()).first()
         if row is None:
             raise ValueError('memory_missing')

@@ -1,7 +1,7 @@
 id: agent.workflow.get
 title: 读取 Agent 进度
 description: 读取有界进度预览；response_complete=false 时按 section/cursor 读取完整明细。游标绑定账号、工作流修订或报告哈希；变化需从第一页重读。export
-  返回可拼接 JSON 分片，报告历史不覆盖。
+  返回可拼接 JSON 分片，报告历史不覆盖。只执行用 section=execution，返回首个待执行项、固定绑定或准确缺口；按表尾向上时传 case_order=source_desc。section=work_package 返回首条源文、可信项目事实、证据和缺口。
 route: GET /assistant/workflows/{workflow_id}
 risk: read
 async: false
@@ -13,6 +13,30 @@ params_schema:
     workflow_id:
       type: string
       minLength: 1
+      maxLength: 128
+    case_order:
+      type: string
+      enum: [locked, source_asc, source_desc]
+    environment:
+      type: string
+      maxLength: 128
+    app_id:
+      type: string
+      maxLength: 128
+    surface:
+      type: string
+      maxLength: 128
+    quality_context_id:
+      type: string
+      maxLength: 128
+    expected_sheet_id:
+      type: string
+      maxLength: 128
+    expected_spreadsheet_token:
+      type: string
+      maxLength: 128
+    writeback_case_id:
+      type: string
       maxLength: 128
     section:
       type: string

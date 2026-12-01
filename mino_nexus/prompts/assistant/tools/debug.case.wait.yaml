@@ -9,6 +9,11 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
+      "terminal_only": {
+        "type": "boolean",
+        "default": false,
+        "description": "配合 client_request_id 等待该命令终态，普通日志不会提前唤醒。旧 Scout 可能返回 debug_terminal_wait_unsupported。"
+      },
       "session_id": {
         "type": "string"
       },

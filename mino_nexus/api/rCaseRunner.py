@@ -46,6 +46,7 @@ class DebugControlRequest(BaseModel):
     timeout_sec: float = Field(default=60, ge=1, le=3600)
     after_version: int = Field(default=0, ge=0)
     wait_timeout_sec: float = Field(default=20, ge=0, le=30)
+    terminal_only: bool = Field(default=False, strict=True)
 
 
 def _busy_detail(exc) -> dict:
