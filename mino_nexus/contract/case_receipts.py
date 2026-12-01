@@ -8,6 +8,7 @@ import re
 from datetime import datetime
 
 from mino_nexus.contract.execution_report import purpose, result
+from mino_nexus.contract.debug_activity import project as debug_activity, command_case
 
 
 def _safe_text(value: object, limit: int = 400) -> str:
@@ -113,19 +114,31 @@ def _disposition(case: dict, status: str) -> str:
 
 
 def project(task: dict) -> dict:
-    receipts, active = [], []
+    receipts, active, sessions = [], [], []
     cases = [c for c in task.get("cases") or [] if isinstance(c, dict)]
     now = datetime.now().astimezone()
     for index, case in enumerate(cases, 1):
+        debug = debug_activity(case, task)
+        if debug is not None:
+            sessions.append({**{k: v for k, v in debug.items() if k != 'command'},
+                             'reason_code': _safe_text(debug['reason_code'], 128),
+                             'summary': _safe_text(debug['summary'])})
+            if debug['activity'] == 'unknown':
+                continue
+            if debug['request_id'] and (debug['command_pending'] or debug['command_state'] in {'completed', 'failed', 'cancelled', 'interrupted'}):
+                case = command_case(case, debug)
+            elif not (case.get('sealed') is True and case.get('status') not in {'running', 'queued', 'pending', 'accepted', 'cancel_requested'}):
+                continue
         state = result(case, task)
         reporting = purpose(case, task)
         identity = {"task_id": task.get("task_id") or task.get("run_id") or "",
                     "case_id": case.get("case_id") or "", "sn": case.get("sn") or "",
                     "attempt_id": case.get("attempt_id") or "", "session_id": case.get("session_id") or "",
                     "revision": case.get("revision") or task.get("revision") or "",
-                    "source_hash": case.get("source_hash") or ""}
+                    "source_hash": case.get("source_hash") or "",
+                    **({"request_id": case["request_id"]} if debug is not None and case.get("request_id") else {})}
         if state == "pending":
-            active.append(_active_case(case, task, identity, index, len(cases), now))
+            active.append(_active_case(case, {} if debug is not None else task, identity, index, len(cases), now))
             continue
         status = {"passed": "PASS" if reporting == "formal" else "OBSERVED", "failed": "FAIL"}.get(state, state.upper())
         summary = _safe_text(case.get("summary") or case.get("error"))
@@ -172,10 +185,14 @@ def project(task: dict) -> dict:
                          "accepted_differences": differences,
                          "evidence_summary": evidence, "next_action": next_action,
                          "text": "\n".join(lines)})
-    return {"case_receipts": receipts, "active_cases": active,
+    sessions_open = any(row['session_open'] for row in sessions)
+    return {"case_receipts": receipts, "active_cases": active, "debug_sessions": sessions,
+            "sessions_open": sessions_open,
             "execution_pending": bool(active),
             "status_issue": "task_terminal_with_active_cases" if active and task.get("status") not in
-                            {"pending", "queued", "running", "accepted", "cancel_requested"} else "",
+                            {"pending", "queued", "running", "accepted", "cancel_requested"} else
+                            "debug_session_state_unknown" if any(row['activity'] == 'unknown' for row in sessions) else
+                            "debug_session_open" if sessions_open and not active else "",
             "delivery": {"mode": "snapshot", "deduplicate_by": "receipt_id", "acknowledged": False,
                          "owner": "calling_agent_or_client", "requires_visible_receipt": True}}
 
