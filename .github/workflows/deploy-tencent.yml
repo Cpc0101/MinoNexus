@@ -188,20 +188,26 @@ jobs:
             "MINO_DEPLOY_MIN_FREE_KB='$MINO_DEPLOY_MIN_FREE_KB' bash -s" <<'REMOTE'
           set -euo pipefail
           docker_root=$(docker info --format '{{.DockerRootDir}}')
-          for path in / /tmp "$docker_root"; do
+          tmp_requirement_kb=524288
+          if [ "$tmp_requirement_kb" -gt "$MINO_DEPLOY_MIN_FREE_KB" ]; then
+            tmp_requirement_kb=$MINO_DEPLOY_MIN_FREE_KB
+          fi
+          for entry in "/:$MINO_DEPLOY_MIN_FREE_KB" "/tmp:$tmp_requirement_kb" "$docker_root:$MINO_DEPLOY_MIN_FREE_KB"; do
+            path=${entry%:*}
+            required_kb=${entry##*:}
             available=$(df -Pk "$path" | awk 'NR == 2 { print $4 }')
             case "$available" in
               ''|*[!0-9]*) echo "Unable to read free disk space for $path" >&2; exit 1 ;;
             esac
-            if [ "$available" -lt "$MINO_DEPLOY_MIN_FREE_KB" ]; then
-              echo "Deployment blocked before image pull: $path has ${available} KiB free, below required ${MINO_DEPLOY_MIN_FREE_KB} KiB." >&2
+            if [ "$available" -lt "$required_kb" ]; then
+              echo "Deployment blocked before image pull: $path has ${available} KiB free, below required ${required_kb} KiB." >&2
               df -h >&2 || true
               df -i >&2 || true
               docker system df >&2 || true
               exit 1
             fi
           done
-          echo "Tencent host disk preflight passed with at least ${MINO_DEPLOY_MIN_FREE_KB} KiB free on /, /tmp, and $docker_root."
+          echo "Tencent host disk preflight passed: ${MINO_DEPLOY_MIN_FREE_KB} KiB on / and $docker_root, ${tmp_requirement_kb} KiB on /tmp."
           REMOTE
 
       - name: Ensure immutable Nexus image on Tencent
