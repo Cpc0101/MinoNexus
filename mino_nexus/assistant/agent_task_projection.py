@@ -118,7 +118,10 @@ def project(db, row):
             attempt = flow['active_attempts'][-1]
             phase = attempt['stage']
             action = f"{attempt['unit']}：{attempt['action']}"
-    if derived is not None and phase not in derived and state['status'] not in {'completed', 'failed', 'cancelled'}:
+    declared = state.get('activity_plan') or []
+    if declared and (intent == 'execute_only' or (derived is not None and not design_open)):
+        declared = [step for step in declared if step not in DESIGN_STAGES]
+    if derived is not None and not declared and phase not in derived and state['status'] not in {'completed', 'failed', 'cancelled'}:
         # A stale phase declaration cannot override the linked workflow's pending work.
         phase = derived[0]
         action = ''
@@ -144,9 +147,6 @@ def project(db, row):
         from mino_nexus.models.project import App
         app = db.get(App, target['app_id'])
         environment = ' · '.join([app.name if app else target['app_id'], target['platform'], target['environment']])
-    declared = state.get('activity_plan') or []
-    if declared and (intent == 'execute_only' or (derived is not None and not design_open)):
-        declared = [step for step in declared if step not in DESIGN_STAGES]
     if (declared and phase and phase not in declared
             and state['status'] not in {'completed', 'failed', 'cancelled'}):
         # The declared plan is authoritative once design stages are filtered.

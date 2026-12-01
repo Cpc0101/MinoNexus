@@ -75,12 +75,18 @@ def main():
                 ['preparation', 'verification', 'report'], upgraded['presentation']
             tasks.create('plan-owner', 'legacy-narrow', 'Legacy design plan',
                          activity_plan=['analysis', 'preparation', 'verification', 'report'])
+            tasks.mutate('plan-owner', 'legacy-narrow', 'event',
+                         {'event_id': 're-read', 'summary': 'Re-read the source sheet',
+                          'phase': 'analysis', 'next_action': 'Read the wiki cells'})
             narrowed = tasks.create('plan-owner', 'legacy-narrow', 'Legacy design plan',
                                     intent='execute_only',
                                     activity_plan=['preparation', 'verification', 'report'])
             assert narrowed['activity_plan'] == ['preparation', 'verification', 'report'], narrowed
             assert [a['phase'] for a in narrowed['presentation']['activities']] == \
                 ['preparation', 'verification', 'report'], narrowed['presentation']
+            assert narrowed['presentation']['phase'] == 'preparation', narrowed['presentation']
+            assert narrowed['presentation']['action'] == '尚未收到业务进度上报', narrowed['presentation']
+            assert narrowed['presentation']['next_action'] == '下一步尚未上报', narrowed['presentation']
             tasks.create('plan-owner', 'legacy-conflict', 'Legacy design plan',
                          activity_plan=['analysis', 'preparation', 'verification', 'report'])
             try:
@@ -91,6 +97,37 @@ def main():
                 assert 'plan differs' in str(exc), exc
             else:
                 raise AssertionError('execute_only narrowing beyond dropped design stages accepted')
+            class _Flow:
+                def __init__(self, state):
+                    self.state = state
+                    self.owner_user_id = 'plan-owner'
+
+            class _FlowDB:
+                def get(self, model, key):
+                    return _Flow({'expected_units': ['U1'], 'units': ['U1'], 'source_read_id': 'read',
+                                  'attempts': [], 'resolutions': [], 'stage_budget': 3}) \
+                        if model.__name__ == 'AgentWorkflow' else None
+
+            class _DeclaredRow:
+                owner_user_id = 'plan-owner'
+                state = {'title': 'Legacy', 'scope': 'S', 'environment': 'test',
+                         'intent': 'execute_only', 'phase': 'analysis',
+                         'activity_plan': ['preparation', 'verification', 'report'],
+                         'activity_dependencies': None, 'next_action': '', 'current_action': '',
+                         'status': 'running', 'activity_progress': {}, 'questions': [],
+                         'links': [{'kind': 'workflow', 'id': 'sealed'}]}
+
+            from mino_nexus.assistant.agent_task_projection import project as project_task
+            import mino_nexus.assistant.agent_task_projection as projection_module
+            flow_summary = {'scope': 'S', 'source_status': 'locked', 'coverage': {}, 'units': [],
+                            'attempts': [], 'help_requests': [], 'draft_actions': [],
+                            'findings': [], 'dependencies': [], 'closeout': '',
+                            'delivery_status': 'in_progress', 'recovery': None}
+            with patch.object(projection_module, 'summary', return_value=flow_summary):
+                projected = project_task(_FlowDB(), _DeclaredRow())
+            assert projected['phase'] == 'preparation', projected
+            assert [a['phase'] for a in projected['activities']] == \
+                ['preparation', 'verification', 'report'], projected['activities']
             for bad in ({'event_id': 'design', 'summary': 'Re-read', 'phase': 'analysis'},
                         {'event_id': 'replan', 'summary': 'Replan',
                          'activity_plan': ['analysis', 'verification']}):
