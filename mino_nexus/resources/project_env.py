@@ -515,7 +515,8 @@ def account_ident(row: dict | None) -> str:
 def account_label(row: dict | None, channels: Optional[List[dict]] = None) -> str:
     row = row if isinstance(row, dict) else {}
     ident = account_ident(row) or "未填号码"
-    env = str(row.get("env") or "").strip() or "-"
+    from mino_nexus.resources.accounts.env_scope import account_envs
+    env = " / ".join(account_envs(row)) or "-"
     return f"{ident} · {env}"
 
 
@@ -540,6 +541,8 @@ def _norm_test_accounts(raw: Any, env_doc: dict | None = None) -> List[dict]:
         profile_id = str(item.get("profile_id") or "").strip()[:40]
         from mino_nexus.resources.accounts.app_scope import normalize_app_ids
         app_ids = normalize_app_ids(item.get("app_ids", []))
+        from mino_nexus.resources.accounts.env_scope import normalize_envs
+        envs = normalize_envs(item["envs"] if "envs" in item else [item.get("env") or "test"])
         stored = item.get("facets") if isinstance(item.get("facets"), dict) else {}
         defaults = facets_defaults_from_catalog(env_doc)
         stored_lower = {
@@ -596,6 +599,7 @@ def _norm_test_accounts(raw: Any, env_doc: dict | None = None) -> List[dict]:
                 "target_package": 1000,
                 "env_surface": 120,
                 "lease_id": 80,
+                "env": 24,
             }
             for key, limit in optional_lease_text.items():
                 value = str(lease_raw.get(key) or "").strip()
@@ -606,7 +610,8 @@ def _norm_test_accounts(raw: Any, env_doc: dict | None = None) -> List[dict]:
             "account_id": aid,
             "display_name": display_name or ident[:40],
             "name": display_name or ident[:40],
-            "env": _slug(item.get("env") or "test", "test"),
+            "env": envs[0],
+            "envs": envs,
             "kind": str(item.get("kind") or "mixed").strip() or "mixed",
             "phone": phone,
             "email": email,
@@ -704,7 +709,10 @@ def save_test_accounts(env_doc: dict, rows: List[dict], *, project_id: str = "")
             validate_project_apps(pid, app_ids)
         elif not old and pid:
             raise ValueError("account_app_ids_required")
-        prepared.append({"app_ids": old.get("app_ids", []), **row})
+        from mino_nexus.resources.accounts.env_scope import account_envs, normalize_envs, validate_environment_scope
+        envs = normalize_envs(row["envs"] if "envs" in row else [row["env"]] if row.get("env") else account_envs(old) or [doc.get("default_profile") or "test"])
+        validate_environment_scope(doc, envs)
+        prepared.append({"app_ids": old.get("app_ids", []), **row, "envs": envs})
     incoming = _norm_test_accounts(prepared, env_doc=doc)
     if pid:
         from mino_nexus.resources.pool_account_store import env_without_test_accounts_blob, replace_all
@@ -750,6 +758,12 @@ def save_one_test_account(
     elif not old:
         raise ValueError("account_app_ids_required")
     payload = dict(row)
+    from mino_nexus.resources.accounts.env_scope import normalize_envs, validate_environment_scope
+    if "envs" in row or "env" in row or not old:
+        envs = normalize_envs(row["envs"] if "envs" in row else [row.get("env") or doc.get("default_profile") or "test"])
+        validate_environment_scope(doc, envs)
+        payload["envs"] = envs
+        payload["env"] = envs[0]
     if aid:
         payload["id"] = aid
         payload["account_id"] = aid

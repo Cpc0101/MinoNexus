@@ -391,10 +391,11 @@ def provision_gmail_alias_account(
     from mino_nexus.resources.accounts.app_scope import validate_project_apps
     validate_project_apps(pid, [scoped_app_id])
     with _project_lock(pid):
+        from mino_nexus.resources.accounts.env_scope import account_matches_env
         existing_emails = {
             str(row.get("email") or "").strip().lower()
             for row in list_test_accounts(env_doc, project_id=pid)
-            if str(row.get("env") or "test") == env_profile
+            if account_matches_env(row, env_profile)
         }
         local_collisions: list[str] = []
         for _ in range(1000):

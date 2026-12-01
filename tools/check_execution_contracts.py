@@ -109,6 +109,7 @@ def check_account_callback_preserves_app_scope():
     )
     row = {
         "id": "acct-a", "account_id": "acct-a", "app_ids": ["app-a"],
+        "env": "test", "envs": ["test"],
         "email": "acct-a@example.invalid", "password": "fixture-password",
         "otp": "fixture-otp", "platform": "web",
         "target_package": "pkg:app-a:web", "env_surface": "surface:app-a:web",

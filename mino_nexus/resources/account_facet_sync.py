@@ -40,7 +40,7 @@ _SNAPSHOT_SCALAR_FIELDS = (
     "username",
     "note",
 )
-_RECOVERABLE_FIELDS = frozenset((*_SNAPSHOT_SCALAR_FIELDS, "app_ids"))
+_RECOVERABLE_FIELDS = frozenset((*_SNAPSHOT_SCALAR_FIELDS, "app_ids", "envs"))
 _CREDENTIAL_FIELDS = ("password", "otp")
 
 
@@ -78,11 +78,11 @@ def log_context_from_run_ctx(ctx: Any, *, source: str, case_id: str = "") -> Fac
 def _scalar_snapshot(row: dict[str, Any]) -> dict[str, Any]:
     """返回可审计、可恢复的非凭据快照。"""
     out: dict[str, Any] = {}
-    for key in (*_SNAPSHOT_SCALAR_FIELDS, "app_ids"):
+    for key in (*_SNAPSHOT_SCALAR_FIELDS, "app_ids", "envs"):
         if key not in row:
             continue
         val = row.get(key)
-        if key == "app_ids":
+        if key in {"app_ids", "envs"}:
             out[key] = list(val or [])
         elif val is None:
             out[key] = ""
@@ -189,7 +189,7 @@ def apply_account_template_state(
     save_payload: dict[str, Any] = {}
     if after_facets != before_facets:
         save_payload["facets"] = after_facets
-    for key in (*_WRITABLE_SCALAR_FIELDS, "app_ids"):
+    for key in (*_WRITABLE_SCALAR_FIELDS, "app_ids", "envs"):
         if key not in patch:
             continue
         save_payload[key] = patch[key]

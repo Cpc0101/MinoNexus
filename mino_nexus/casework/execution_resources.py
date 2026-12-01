@@ -5,6 +5,7 @@ import threading
 import time
 from mino_nexus.core.ids import prefixed
 from sqlalchemy import text
+from mino_nexus.resources.accounts.env_scope import account_matches_env
 from mino_nexus.core.database import session_scope
 from mino_nexus.platform.identity import require_user_id, execution_user
 from mino_nexus.models.execution_resource import ExecutionResource, ResourceDomain
@@ -92,7 +93,8 @@ def renew(request):
                 except (TypeError, ValueError, OverflowError):
                     expiry = 0
                 if (account is None or account.locked or account.project_id != request["project_id"]
-                        or account.env != request["env"] or (expiry <= current_time and not durable)
+                        or not account_matches_env(account, request["env"])
+                        or str(lease.get("env") or account.env or "") != request["env"] or (expiry <= current_time and not durable)
                         or any(lease.get(key) != request[key] for key in ("run_id", "case_id", "sn"))):
                     valid = False
                     break

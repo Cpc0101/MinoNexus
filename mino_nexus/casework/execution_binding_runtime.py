@@ -410,13 +410,14 @@ def _dependency_facts(requirements, target_context, target, identifier, env_doc,
     elif requirements.get('lease_requirements'):
         from mino_nexus.resources.pool_account_store import list_accounts
         from mino_nexus.resources.resource_pool import match_requirements, lease_blocks_other_holder, account_facet_values_for_match
+        from mino_nexus.resources.accounts.env_scope import account_matches_env
         account = (requirements.get('resource_claim') or {}).get('account') or {}
         req = account.get('requirements') or {}
         # env_doc=None is intentional: preview never imports accounts into SQLite.
         rows = list_accounts(requirements['project_id'])
         matched = [row for row in rows if not row.get('locked')
-                   and (not row.get('env') or row['env'] == target['env_profile'])
-                   and match_requirements(account_facet_values_for_match(row), req)[0]]
+                   and account_matches_env(row, target['env_profile'])
+                   and match_requirements(account_facet_values_for_match({**row, 'env': target['env_profile']}), req)[0]]
         usable = [row for row in matched if not lease_blocks_other_holder(row.get('lease') or {}, run_id=rid, sn=target['sn'])
                   and not protected(str((row.get('lease') or {}).get('run_id') or ''), sn=str((row.get('lease') or {}).get('sn') or ''))]
         facts['resource:account'] = {'status': 'ready' if usable else 'blocked' if matched else 'unknown'}

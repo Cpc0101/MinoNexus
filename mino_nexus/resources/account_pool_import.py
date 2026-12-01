@@ -353,6 +353,8 @@ def _apply_duplicate_policy(
     old = dict(existing)
     aid = str(old.get("id") or old.get("account_id") or "")
     payload: dict[str, Any] = {"id": aid, "account_id": aid}
+    from mino_nexus.resources.accounts.env_scope import account_envs, normalize_envs
+    payload["envs"] = normalize_envs(account_envs(old) + account_envs(incoming))
 
     if on_duplicate == "merge":
         for field in ("display_name", "phone", "email", "username", "note", "env"):

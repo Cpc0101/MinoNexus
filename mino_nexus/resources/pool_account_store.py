@@ -9,6 +9,7 @@ from mino_nexus.core.database import session_scope
 from mino_nexus.models.pool_account import PoolAccount, PoolAccountFacet
 from mino_nexus.models.account_data import AccountData, AccountDataRequest
 from mino_nexus.resources.credential_cipher import decrypt_secret, encrypt_secret
+from mino_nexus.resources.accounts.env_scope import account_envs, account_matches_env, normalize_envs
 
 
 def _now() -> int:
@@ -53,6 +54,7 @@ def _account_to_dict(
         "display_name": row.display_name or "",
         "name": row.display_name or "",
         "env": row.env or "test",
+        "envs": account_envs(row),
         "kind": row.kind or "mixed",
         "phone": row.phone or "",
         "email": row.email or "",
@@ -155,7 +157,11 @@ def _upsert_row(
     if (existing.lease or {}).get("run_id") and app_ids != (existing.app_ids or []):
         raise ValueError("account_busy; cannot change app_ids while leased")
     existing.app_ids = app_ids
-    existing.env = str(row.get("env") or "test")[:32]
+    envs = normalize_envs(row["envs"] if "envs" in row else [row["env"]] if row.get("env") else account_envs(existing) or ["test"])
+    if (existing.lease or {}).get("run_id") and envs != account_envs(existing):
+        raise ValueError("account_busy; cannot change envs while leased")
+    existing.envs = envs
+    existing.env = envs[0]
     existing.display_name = str(row.get("display_name") or "")[:80]
     existing.phone = str(row.get("phone") or "")[:32]
     existing.email = str(row.get("email") or "")[:80]
@@ -269,6 +275,7 @@ def read_leased_account_credentials(
     case_id: str = "",
     sn: str = "",
     app_id: str = "",
+    env: str = "",
     fields: tuple[str, ...] = ("password", "otp"),
 ) -> dict[str, str] | None:
     """严格校验当前租约后，按字段返回单账号明文。"""
@@ -305,6 +312,10 @@ def read_leased_account_credentials(
         if not scope_app_id:
             return None
         if not account_matches_app({"app_ids": row.app_ids or []}, scope_app_id):
+            return None
+        if not account_matches_env(row, str(lease.get("env") or row.env or "")):
+            return None
+        if env and str(lease.get("env") or row.env or "") != env:
             return None
         return _read_credentials(row, fields=requested)
 
@@ -458,12 +469,15 @@ def try_claim_account_lease(
         facets = _facets_for_account(db, pid, aid)
         if facets.get("health") in {"dirty", "quarantine", "bad"}:
             return False
+        env = str(payload.get("env") or (requirements or {}).get("env") or row.env or "")
+        if not account_matches_env(row, env):
+            return False
+        if requirements is not None and requirements.get("env") and requirements["env"] != env:
+            return False
+        payload["env"] = env
         if requirements is not None:
             from mino_nexus.resources.resource_pool import account_facet_values_for_match, match_requirements
-            env = str(requirements.get("env") or "")
-            if env and row.env != env:
-                return False
-            values = account_facet_values_for_match(_account_to_dict(row, facets))
+            values = account_facet_values_for_match({**_account_to_dict(row, facets), "env": env})
             if not match_requirements(values, requirements, field_defs=field_defs)[0]:
                 return False
         existing = row.lease if isinstance(row.lease, dict) else {}
@@ -491,7 +505,8 @@ def try_claim_account_lease(
             return False
         slot_changed = bool(holder) and str(existing.get("slot") or "default") != str(payload.get("slot") or "default")
         scope_changed = bool(holder) and any(existing.get(key) and payload.get(key) and existing[key] != payload[key]
-            for key in ("case_id", "session_id", "app_id", "platform", "target_package", "env_surface"))
+            for key in ("case_id", "session_id", "app_id", "env", "platform", "target_package", "env_surface"))
+        scope_changed = scope_changed or bool(holder and str(existing.get("env") or row.env or "") != env)
         if lease_blocks_other_holder(existing, run_id=rid, sn=sn) or slot_changed or scope_changed:
             code = "resource_account_lease_held" if holder != rid else "account_slot_scope_mismatch"
             deny_claim("resource_busy", code, **lease_detail())

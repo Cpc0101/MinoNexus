@@ -9,7 +9,7 @@ from __future__ import annotations
 from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 NAV_ENTRY_TABLES = (
     "nav_page_entries",
@@ -72,7 +72,7 @@ def _backup_before_account_scope(engine: Engine) -> None:
     with engine.connect() as conn:
         if _user_version(conn) >= SCHEMA_VERSION or "pool_accounts" not in inspect(conn).get_table_names():
             return
-        if "app_ids" in {column["name"] for column in inspect(conn).get_columns("pool_accounts")}:
+        if {"app_ids", "envs"} <= {column["name"] for column in inspect(conn).get_columns("pool_accounts")}:
             return
         path = Path(database)
         with tempfile.NamedTemporaryFile(prefix=f"{path.name}.pre-schema-{SCHEMA_VERSION}-", suffix=".backup", dir=path.parent, delete=False) as file:
@@ -107,6 +107,9 @@ def apply_additive_migrations(engine: Engine, metadata) -> None:
                 columns = {column["name"] for column in inspect(conn).get_columns("pool_accounts")}
                 if "app_ids" not in columns:
                     conn.exec_driver_sql("ALTER TABLE pool_accounts ADD COLUMN app_ids JSON NOT NULL DEFAULT '[]'")
+                if "envs" not in columns:
+                    conn.exec_driver_sql("ALTER TABLE pool_accounts ADD COLUMN envs JSON")
+                    conn.exec_driver_sql("UPDATE pool_accounts SET envs = json_array(COALESCE(NULLIF(env, ''), 'test'))")
             for name in ADDITIVE_TABLES:
                 if name in present:
                     continue

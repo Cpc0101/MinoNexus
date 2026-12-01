@@ -1,5 +1,11 @@
 # HTTP 接口
 
+## 测试账号可用环境
+
+账号新建、PATCH 与整表保存支持 `envs: string[]`（例如 `["pre", "prod"]`）；必须非空、最多 100 项、去重且属于当前项目环境。省略时保留已有范围，旧 `env` 单环境写入兼容为单元素列表。新增账号省略环境时使用项目默认环境。占用期间禁止变更环境范围，普通字段更新不清空已有环境或凭据。
+
+账号读模型返回 `envs`，兼容 `env` 为首个环境。`GET /project/{project_id}/accounts?env=prod` 按范围成员关系筛选，不复制账号。选号与领取都重新校验范围；租约与实际下发账号的 `env` 为本次执行环境。多个环境共用账号级互斥，Web 登录快照不跨环境复用。
+
 ## 测试账号生效应用
 
 `POST /project/{project_id}/accounts` 要求非空 `app_ids: string[]`；`PATCH /project/{project_id}/accounts/{account_id}` 可省略该字段以保留原范围，但显式空数组会被拒绝。范围是应用多选，服务端校验应用属于当前项目，最多 100 项，去重保存。占用期间不可变更范围。账号列表、详情与分配结果返回保存的 `app_ids`，但绝不返回密码或验证码值。`GET /project/{project_id}/accounts` 要求 `app_id`，Workbench 账号管理固定读取当前应用范围，不存在省略后读取全部应用的降级路径。

@@ -13,6 +13,7 @@ class PoolAccount(Base):
     id = Column(String, primary_key=True)
     project_id = Column(String, nullable=False, index=True)
     env = Column(String, default="test", index=True)
+    envs = Column(JSON, nullable=True)
     display_name = Column(String, default="")
     phone = Column(String, default="")
     email = Column(String, default="")

@@ -3,6 +3,7 @@ from copy import deepcopy
 import uuid
 import time
 from sqlalchemy import text
+from mino_nexus.resources.accounts.env_scope import account_matches_env
 from mino_nexus.core.database import session_scope
 from mino_nexus.platform.identity import require_user_id
 from mino_nexus.models.account_fact_candidate import AccountFactCandidate
@@ -54,7 +55,9 @@ def capture(ctx, proposed, *, source, expected_before):
         app = db.get(App, session.app_id)
         if app is None or app.project_id != pid or (getattr(ctx, 'app_id', '') and ctx.app_id != session.app_id):
             raise ValueError('fact_application_scope_mismatch')
-        if getattr(ctx, 'env_profile', '') and ctx.env_profile != account.env:
+        if getattr(ctx, 'env_profile', '') and not account_matches_env(account, ctx.env_profile):
+            raise ValueError('fact_environment_scope_mismatch')
+        if getattr(ctx, 'env_profile', '') and str(held.get('env') or account.env) != ctx.env_profile:
             raise ValueError('fact_environment_scope_mismatch')
         existing = db.query(AccountFactCandidate).filter_by(owner_user_id=actor, session_id=sid, account_id=aid).one_or_none()
         if existing:
@@ -65,7 +68,7 @@ def capture(ctx, proposed, *, source, expected_before):
             effective = _facets_for_account(db, pid, aid)
         from mino_nexus.resources.resource_pool import account_facet_values_for_match
         from mino_nexus.resources.pool_account_store import _account_to_dict
-        if account_facet_values_for_match(_account_to_dict(account, effective)) != expected_before:
+        if account_facet_values_for_match({**_account_to_dict(account, effective), 'env': str(getattr(ctx, 'env_profile', '') or account.env)}) != expected_before:
             raise ValueError('account_facts_changed')
         # A newer observation can correct an earlier confirmed overlay, including
         # returning to the manual value. Approval CAS still uses the manual baseline.
@@ -75,7 +78,7 @@ def capture(ctx, proposed, *, source, expected_before):
         from mino_nexus.core.ids import prefixed
         row = AccountFactCandidate(candidate_id=prefixed('fact'), owner_user_id=actor,
             project_id=pid, account_id=aid, session_id=sid, run_id=ctx.run_id, case_id=ctx.case_id,
-            env=account.env, source=source, evidence_context={'app_id': session.app_id,
+            env=str(getattr(ctx, 'env_profile', '') or held.get('env') or account.env), source=source, evidence_context={'app_id': session.app_id,
                 'platform': str(getattr(ctx, 'platform', '') or ''),
                 'build': str(getattr(ctx, 'app_version', '') or ''), 'sn': str(getattr(ctx, 'sn', '') or ''),
                 'session_finalization_id': session.finalization_id or '', 'lease_id': held.get('lease_id', ''), 'lease_digest': digest(held)}, before=before, proposed=changes, status='candidate', created_at=now(), decision={})
@@ -114,7 +117,7 @@ def listing(project_id, *, limit=50, offset=0, status="", latest=False):
             current = _facets_for_account(db, project_id, row.account_id, apply_observations=False)
             items.append({**view(row), 'expired': row.status == 'confirmed' and (row.decision or {}).get('expires_at', 0) <= time.time(),
                           'scope_complete': all((row.evidence_context or {}).get(k) for k in ('app_id', 'platform', 'build')),
-                          'stale': account is None or account.env != row.env or current != row.before,
+                          'stale': account is None or not account_matches_env(account, row.env) or current != row.before,
                           'busy': bool(account and account.lease), 'account_name': account.display_name if account else '', 'expected_digest': digest(current)})
         return {'owner_user_id': actor, 'project_id': project_id, 'items': items, 'total': total, 'limit': limit, 'offset': offset}
 
@@ -135,7 +138,7 @@ def decide(project_id, candidate_id, body):
             raise ValueError('fact_decision_conflict')
         if body.approve:
             account = db.get(PoolAccount, row.account_id)
-            if account is None or account.project_id != project_id or account.env != row.env:
+            if account is None or account.project_id != project_id or not account_matches_env(account, row.env):
                 raise ValueError('account_scope_changed')
             if account.lease:
                 raise ValueError('account_busy')

@@ -581,9 +581,11 @@ def pick_accounts_by_requirements(
     for row in rows or []:
         if str(row.get("id") or "").strip() in excluded:
             continue
-        row_env = str(row.get("env") or "")
-        if env_key and row_env and row_env != env_key:
+        from mino_nexus.resources.accounts.env_scope import account_matches_env
+        if env_key and not account_matches_env(row, env_key):
             continue
+        if env_key:
+            row = {**row, "env": env_key}
         facets = account_facet_values_for_match(row)
         aid = str(row.get("id") or "")
         observed = obs_map.get(aid)

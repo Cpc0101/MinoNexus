@@ -5,6 +5,8 @@ configuration/admission, not a fresh OTP, a login result or successful model I/O
 """
 from __future__ import annotations
 
+from mino_nexus.resources.accounts.env_scope import account_matches_env
+
 import hashlib
 import json
 
@@ -50,7 +52,7 @@ def account_fact(account, spec, *, profile, run_id, sn):
     from mino_nexus.records.write_state import protected
     if not account:
         return fact('needs_input', 'account_missing')
-    if account.get('env') and account['env'] != profile:
+    if not account_matches_env(account, profile):
         return fact('needs_input', 'account_environment_mismatch')
     if account.get('locked'):
         return fact('blocked', 'account_locked')
@@ -71,10 +73,10 @@ def account_metadata(project_id, spec):
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.pool_account import PoolAccount
     with session_scope() as db:
-        row = db.query(PoolAccount.env, PoolAccount.locked, PoolAccount.lease,
+        row = db.query(PoolAccount.env, PoolAccount.envs, PoolAccount.locked, PoolAccount.lease,
             (func.length(getattr(PoolAccount, spec['field'])) > 0).label('present')).filter(
                 PoolAccount.project_id == project_id, PoolAccount.id == spec['account_id']).one_or_none()
-        return ({'env': row.env, 'locked': row.locked, 'lease': row.lease,
+        return ({'env': row.env, 'envs': row.envs, 'locked': row.locked, 'lease': row.lease,
                  spec['field']: bool(row.present)} if row is not None else None)
 
 

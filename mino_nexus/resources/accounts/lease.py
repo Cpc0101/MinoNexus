@@ -1,6 +1,8 @@
 """测试账号租用：Requirement DSL 选号、run 级租约、TTL、幂等释放。"""
 from __future__ import annotations
 
+from mino_nexus.resources.accounts.env_scope import account_envs, account_matches_env
+
 import copy
 import os
 from datetime import datetime
@@ -480,6 +482,8 @@ def _mark_leased(
     )
     if session_id:
         rec["session_id"] = session_id
+    if env:
+        rec["env"] = env
     from mino_nexus.resources.accounts.pool_templates import merged_pool_field_defs
     defs = {str(d["key"]): d for d in merged_pool_field_defs(doc) if d.get("key")}
     ok = try_claim_account_lease(project_id, account_id, rec,
@@ -694,6 +698,12 @@ def apply_lease_to_ctx(
         except Exception:
             pass
 
+    active_env = str(lease.get("env") or getattr(ctx, "env_profile", "") or row.get("env") or "")
+    if not account_matches_env(row, active_env):
+        return False
+    if same_primary_app and getattr(ctx, "env_profile", "") and active_env != ctx.env_profile:
+        return False
+    row = {**row, "env": active_env}
     ident = account_ident(row)
     facets = account_facets(row)
     credentials = read_leased_account_credentials(
@@ -703,6 +713,7 @@ def apply_lease_to_ctx(
         case_id=str(getattr(ctx, "case_id", "") or ""),
         sn=str(getattr(ctx, "sn", "") or ""),
         app_id=resolved_app,
+        env=active_env,
     )
     if credentials is None:
         SLog.w(TAG, f"lease credential read denied account={account_id[:12]}")
@@ -743,6 +754,7 @@ def apply_lease_to_ctx(
         "facets": facets,
         "profile_id": lease_meta["profile_id"],
         "env": lease_meta["env"],
+        "envs": account_envs(row),
         "label": account_label(row),
         # App scope is a lease invariant and is consumed again by callbacks.
         # Dropping it made a successfully leased row look out of scope later.
@@ -803,7 +815,7 @@ def current_lease_is_active(ctx: Any, account_id: str = "") -> bool:
         return str(row.get(key) or fallback or "").strip()
 
     def same_scope(left: dict[str, Any], right: dict[str, Any]) -> bool:
-        for key in ("app_id", "platform", "target_package", "env_surface"):
+        for key in ("app_id", "env", "platform", "target_package", "env_surface"):
             left_value = scoped(left, key)
             right_value = scoped(right, key)
             if left_value and right_value and left_value != right_value:
@@ -811,6 +823,9 @@ def current_lease_is_active(ctx: Any, account_id: str = "") -> bool:
         return True
 
     current_slot = normalize_account_slot(current.get("slot"))
+    if (scoped(current, "app_id") == str(getattr(ctx, "app_id", "") or "")
+            and getattr(ctx, "env_profile", "") and scoped(current, "env") != ctx.env_profile):
+        return False
     if any(normalize_account_slot(row.get("slot")) != current_slot for row in account_rows):
         return False
     account_slot = normalize_account_slot(account.get("slot"))
@@ -828,6 +843,7 @@ def current_lease_is_active(ctx: Any, account_id: str = "") -> bool:
         if str(row.get("id") or "") != account_id:
             continue
         lease = row.get("lease") if isinstance(row.get("lease"), dict) else {}
+        lease = {**lease, "env": str(lease.get("env") or row.get("env") or "")}
         if lease_expired(lease):
             return False
         for key in ("run_id", "case_id", "sn"):
@@ -839,7 +855,7 @@ def current_lease_is_active(ctx: Any, account_id: str = "") -> bool:
         if not same_scope(current, lease) or not same_scope(account, lease):
             return False
         env = str(current.get("env") or getattr(ctx, "env_profile", "") or "")
-        return not env or str(row.get("env") or "") == env
+        return account_matches_env(row, env)
     return False
 
 
@@ -893,7 +909,7 @@ def _restore_leases_for_run(
         if wanted_slot and slot != wanted_slot:
             continue
         requested_env = str(getattr(ctx, "env_profile", "") or "").strip()
-        if requested_env and str(row.get("env") or "") != requested_env:
+        if requested_env and (not account_matches_env(row, requested_env) or str(lease.get("env") or row.get("env") or "") != requested_env):
             return [], "account_slot_scope_mismatch"
         requested_session = str(getattr(ctx, "session_id", "") or "").strip()
         if lease.get("session_id") and requested_session and lease["session_id"] != requested_session:
@@ -976,7 +992,7 @@ def _restore_leases_for_run(
         )
         if not ok:
             return [], "租约凭证读取失败，未恢复账号"
-        restored.append(dict(row))
+        restored.append({**row, "env": str(_lease.get("env") or row.get("env") or "")})
     if not renew_run_lease(temp):
         return [], "账号租约续租失败，未恢复凭证"
     for name in (
@@ -1036,6 +1052,11 @@ def row_satisfies_requirements(
         for d in merged_pool_field_defs(env_doc)
         if str(d.get("key") or "")
     }
+    env = str(requirements.get("env") or "")
+    if env:
+        if not account_matches_env(row, env):
+            return False
+        row = {**row, "env": env}
     facets = account_facet_values_for_match(row)
     ok, score, _ = match_requirements(
         facets,

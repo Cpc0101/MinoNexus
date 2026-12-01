@@ -7,6 +7,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
+from mino_nexus.resources.accounts.env_scope import account_matches_env
 from mino_nexus.core.database import session_scope
 from mino_nexus.models.pool_account import PoolAccount
 from mino_nexus.models.web_auth_snapshot import WebAuthSnapshot
@@ -47,13 +48,15 @@ def scope(ctx, account: dict) -> dict:
 
 def _account(db, s, expected_lease=None):
     row = db.query(PoolAccount).filter_by(project_id=s["project_id"], id=s["account_id"]).one_or_none()
-    if row is None or s["app_id"] not in (row.app_ids or []) or row.env != s["env"]:
+    if row is None or s["app_id"] not in (row.app_ids or []) or not account_matches_env(row, s["env"]):
         raise ValueError("web_auth_account_scope_mismatch")
     if expected_lease is not None:
         from mino_nexus.resources.resource_pool import lease_expired
         held = row.lease or {}
         if lease_expired(held) or any(str(held.get(k) or "") != str(v) for k, v in expected_lease.items()):
             raise ValueError("resource_account_missing")
+        if str(held.get("env") or row.env or "") != s["env"]:
+            raise ValueError("web_auth_account_scope_mismatch")
         if held.get("app_id") and held["app_id"] != s["app_id"]:
             raise ValueError("web_auth_account_scope_mismatch")
         if held.get("platform") and held["platform"] != "web":

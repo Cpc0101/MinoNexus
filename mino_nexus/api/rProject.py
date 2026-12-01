@@ -60,6 +60,7 @@ class TestAccountSaveBody(BaseModel):
 
 class TestAccountPatchBody(BaseModel):
     app_ids: Optional[list[str]] = None
+    envs: Optional[list[str]] = None
     env: Optional[str] = None
     display_name: Optional[str] = None
     phone: Optional[str] = None
@@ -570,7 +571,8 @@ def list_project_accounts(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         rows = [row for row in rows if account_matches_app(row, app_id)]
     if env:
-        rows = [x for x in rows if str(x.get("env") or "") == env]
+        from mino_nexus.resources.accounts.env_scope import account_matches_env
+        rows = [x for x in rows if account_matches_env(x, env)]
     from mino_nexus.resources.accounts.pool_templates import merged_pool_field_defs
 
     pool_defs = merged_pool_field_defs(doc)

@@ -21,6 +21,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from mino_nexus.core.redact import is_secret_key, mask_ident, redact, scrub_text, text
 from mino_nexus.resources import project_store as ps
 from mino_nexus.resources.accounts.lease import _clear_leased, _mark_leased, _lease_ttl_sec
+from mino_nexus.resources.accounts.env_scope import account_envs, account_matches_env
 from mino_nexus.resources.credential_safety import sanitize_credentials, scrub_credential_text
 from mino_nexus.resources.device_app_session_catalog import list_project_device_app_matrix
 from mino_nexus.resources.project_env import (
@@ -98,6 +99,7 @@ def _public_account(row: dict[str, Any], env_doc: dict[str, Any]) -> dict[str, A
         "run_id": text(lease.get("run_id"), 80),
         "case_id": text(lease.get("case_id"), 80),
         "sn": text(lease.get("sn"), 80),
+        "env": text(lease.get("env"), 32),
         "expires_at": _expires_at(lease),
         "status": lease_display(lease).get("status", "free"),
         "expired": bool(lease_expired(lease)) if lease.get("run_id") else False,
@@ -108,7 +110,8 @@ def _public_account(row: dict[str, Any], env_doc: dict[str, Any]) -> dict[str, A
     out = {
         "account_id": text(base.get("account_id") or base.get("id"), 80),
         "display_name": text(display, 80),
-        "env": text(base.get("env"), 32),
+        "env": text(lease.get("env") or base.get("env"), 32),
+        "envs": account_envs(base),
         "kind": text(base.get("kind"), 24),
         "ident": text(ident, 160),
         "username": text(base.get("username"), 160),
@@ -148,7 +151,7 @@ def _filter_accounts(
     needle = str(q or "").strip().lower()
     out = []
     for item in items:
-        if env_q and str(item.get("env") or "").lower() != env_q:
+        if env_q and not account_matches_env(item, env_q):
             continue
         if state_q and str(item.get("state") or "") != state_q:
             continue
@@ -268,6 +271,8 @@ def account_otp(
         return None
 
     env_key = str(env_profile or row.get("env") or "test").strip() or "test"
+    if not account_matches_env(row, env_key):
+        raise ValueError("account_environment_mismatch")
     surface = str(env_surface or "").strip()
     requested_sn = str(sn or "").strip()
     physical_sn = ""
@@ -656,13 +661,14 @@ def overview(project_id: str, *, env: str = "") -> dict[str, Any]:
     accounts_pub = [_public_account(row, doc) for row in rows]
     env_q = str(env or "").strip().lower()
     if env_q:
-        accounts_pub = [item for item in accounts_pub if str(item.get("env") or "").lower() == env_q]
+        accounts_pub = [item for item in accounts_pub if account_matches_env(item, env_q)]
     by_state: dict[str, int] = {}
     by_env: dict[str, int] = {}
     by_lifecycle: dict[str, int] = {}
     for item in accounts_pub:
         by_state[item["state"]] = by_state.get(item["state"], 0) + 1
-        by_env[item["env"]] = by_env.get(item["env"], 0) + 1
+        for key in account_envs(item):
+            by_env[key] = by_env.get(key, 0) + 1
         by_lifecycle[item["lifecycle"]] = by_lifecycle.get(item["lifecycle"], 0) + 1
 
     device_rows = []
@@ -759,7 +765,7 @@ def reserve_account(
             target_row = row
         if not _account_matches_app(row, app_id):
             continue
-        if env_q and str(row.get("env") or "").lower() != env_q:
+        if env_q and not account_matches_env(row, env_q):
             continue
         facets = account_facets(row)
         if lifecycle_q and str(facets.get("lifecycle") or "").lower() != lifecycle_q:
@@ -787,7 +793,7 @@ def reserve_account(
         rid,
         app_id=app_id,
         case_id="mcp-reserve",
-        env=str(row.get("env") or env_q or ""),
+        env=str(env_q or row.get("env") or ""),
         ttl_sec=max(60, int(ttl_sec)) if ttl_sec else _lease_ttl_sec(),
     )
     if not ok:

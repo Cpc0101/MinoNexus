@@ -4,6 +4,7 @@ from datetime import datetime
 import time
 import uuid
 from sqlalchemy import text
+from mino_nexus.resources.accounts.env_scope import account_matches_env
 from mino_nexus.core.database import session_scope
 from mino_nexus.models.account_fact_candidate import AccountFactCandidate, AccountFactRule
 from mino_nexus.models.pool_account import PoolAccount
@@ -106,13 +107,15 @@ def verify_in_transaction(db, row, *, held=False):
     context = row.evidence_context or {}
     account = db.get(PoolAccount, row.account_id)
     session = db.get(SessionMeta, row.session_id)
-    if account is None or session is None or account.env != row.env or session.owner_user_id != row.owner_user_id:
+    if account is None or session is None or not account_matches_env(account, row.env) or session.owner_user_id != row.owner_user_id:
         raise ValueError('fact_evidence_scope_changed')
     if session.app_id != context.get('app_id') or session.run_id != row.run_id or session.case_id != row.case_id:
         raise ValueError('fact_evidence_identity_changed')
     if session.finalization_id != context.get('session_finalization_id') or not all(context.get(k) for k in ('app_id', 'platform', 'sn')):
         raise ValueError('fact_scope_incomplete')
     lease = account.lease or {}
+    if str(lease.get('env') or account.env) != row.env:
+        raise ValueError('fact_evidence_scope_changed')
     if not held or str(lease.get('run_id') or '') not in {row.run_id, row.session_id} or lease.get('sn') != context['sn']:
         raise ValueError('fact_active_original_lease_required')
     if context.get('lease_digest') and digest(lease) != context['lease_digest']:
@@ -193,7 +196,7 @@ def capture_strict_session(session_id):
             if db.query(AccountFactCandidate).filter_by(owner_user_id=actor, session_id=session_id, account_id=account_id).first():
                 continue
             account = db.get(PoolAccount, account_id)
-            if (account is None or account.project_id != project_id or account.env != context.get('env_profile')
+            if (account is None or account.project_id != project_id or not account_matches_env(account, context.get('env_profile'))
                     or digest(account.lease or {}) != binding.get('lease_digest')
                     or (account.lease or {}).get('run_id') != session_id
                     or _facets_for_account(db, project_id, account_id, apply_observations=False) != binding.get('before')):
@@ -201,7 +204,7 @@ def capture_strict_session(session_id):
             proposed = {r.definition['facet_key']: r.definition['facet_value'] for r in rules_for_session}
             row = AccountFactCandidate(candidate_id=prefixed('fact'), owner_user_id=actor,
                 project_id=project_id, account_id=account_id, session_id=session_id, run_id=session.run_id,
-                case_id=session.case_id, env=account.env, source='deterministic_checkpoint',
+                case_id=session.case_id, env=context['env_profile'], source='deterministic_checkpoint',
                 before=deepcopy(binding['before']), proposed=proposed,
                 evidence_context={'app_id': session.app_id, 'platform': 'web', 'build': '',
                     'sn': context.get('sn'), 'session_finalization_id': session.finalization_id,

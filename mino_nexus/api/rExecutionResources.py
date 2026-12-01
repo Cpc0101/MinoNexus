@@ -1,3 +1,4 @@
+from mino_nexus.resources.accounts.env_scope import account_envs, account_matches_env
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
@@ -32,7 +33,7 @@ def listing(project_id: str):
         return ok({"domains": [{key: getattr(row, key) for key in ("domain_id", "name", "env", "app_id", "account_ids", "enabled")} for row in domains],
             "leases": [{key: getattr(row, key) for key in ("resource_key", "run_id", "execution_unit_id", "attempt_id", "sn", "epoch", "expires_at", "state")} for row in leases],
             "apps": [{"id": row.id, "name": row.name} for row in apps],
-            "accounts": [{"id": row.id, "name": row.display_name or row.id, "env": row.env} for row in accounts]})
+            "accounts": [{"id": row.id, "name": row.display_name or row.id, "env": row.env, "envs": account_envs(row)} for row in accounts]})
 
 
 @router.put("/domains/{domain_id}", dependencies=[Depends(project_maintainer)])
@@ -50,8 +51,10 @@ def save_domain(project_id: str, domain_id: str, body: DomainBody):
             app = db.get(App, body.app_id)
             if app is None or app.project_id != project_id:
                 raise HTTPException(400, "domain_application_scope_mismatch")
-        if body.account_ids and db.query(PoolAccount).filter(PoolAccount.project_id == project_id, PoolAccount.id.in_(body.account_ids), PoolAccount.env == body.env).count() != len(set(body.account_ids)):
-            raise HTTPException(400, "domain_account_scope_mismatch")
+        if body.account_ids:
+            accounts = db.query(PoolAccount).filter(PoolAccount.project_id == project_id, PoolAccount.id.in_(body.account_ids)).all()
+            if len(accounts) != len(set(body.account_ids)) or any(not account_matches_env(account, body.env) for account in accounts):
+                raise HTTPException(400, "domain_account_scope_mismatch")
         if db.query(ExecutionResource).filter_by(resource_key="domain:" + domain_id).filter(ExecutionResource.state != "released").first():
             raise HTTPException(409, "resource_domain_busy")
         if row is None:
