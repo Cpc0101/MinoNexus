@@ -1,3 +1,9 @@
+## 0.1.163 · 2026-12-01
+
+- workflow summary 新增 `continuation` 续接信封：`required`、`workflow_id`、`original_goal`、`plan_hash`、`current_phase`、`next_action`、`next_units`、`must_continue_without_user_confirmation`、`terminal`、`paused`、`blocked`、`reason`、`delivery_status`、`state_token`、`server_can_autostart=false`。用户在长任务中途补充或追问时，客户端据此把该消息当作引导而不是取消，继续原任务。
+- 只有终态（delivered / delivered_with_findings / delivered_with_gaps / cancelled）、暂停或存在未回答 help 时 `required=false`；`state_token` 随执行进度、判定数、下一步和计划哈希变化，用来区分真实推进与重复读取。
+- 分页压缩保留 `continuation`；`recovery` 增加 `server_autonomous_resume=false`、`client_continuation_required=true`、`continuation_available=true`，明确 Nexus 不自动启动 Agent，续接由客户端 PostToolUse / UserPromptSubmit / Stop hook 完成，命中上限或连续两步无推进时客户端放行停止。
+
 ## 0.1.158 · 2026-11-30
 
 - 唯一用例源：`case_source.save` 必须绑定 `requirement_id`，同一需求只能有一个来源，冲突返回 `source_requirement_conflict`，改绑需要 `confirm_rebind`；schema v18 为 `case_sources` 增加 `requirement_id`。
