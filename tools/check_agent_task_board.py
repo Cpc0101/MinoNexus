@@ -410,14 +410,44 @@ def main():
             assert ended['questions'][0]['status'] == 'answered' and not ended['questions'][0]['acknowledged_at']
             assert not ended['questions'][0]['actionable'] and ended['questions'][0]['history_reason'] == 'task_ended'
             assert '历史' in ended['presentation']['next_action']
-            with session_scope() as db:
-                row = db.get(AgentTask, ('fixture-owner', 'business'))
-                legacy = {'question_id': 'legacy-session', 'summary': '请补充本次的所需信息。', 'missing': 'session_id', 'evidence': [], 'status': 'open', 'answer': '', 'answered_at': '', 'acknowledged_at': ''}
-                row.state = {**row.state, 'status': 'waiting_user', 'questions': [legacy]}
-            legacy_view = tasks.get('fixture-owner', 'business')
-            assert legacy_view['status'] == 'waiting_agent' and not legacy_view['questions'][0]['actionable']
-            assert legacy_view['questions'][0]['status'] == 'open'  # projection never fabricates acknowledgement
-            assert next(item for item in tasks.listing('fixture-owner')['items'] if item['task_id'] == 'business')['pending_questions'] == 0
+            from mino_nexus.contract.agent_question_policy import internal_question
+            from mino_nexus.assistant.assistant_tools import _run_tool_owned
+            for field in ('task_id', 'run_id', 'session_id', 'task_id、endpoint'):
+                assert internal_question(field)
+                try:
+                    tasks.mutate('fixture-owner', 'business', 'question', {
+                        'event_id': 'internal-' + field, 'question_id': field,
+                        'question': '请补充本次的任务。', 'missing': field})
+                except ValueError as exc:
+                    assert 'agent_internal_parameter_requires_repair' in str(exc)
+                else:
+                    raise AssertionError('Internal parameter question accepted')
+                for answered in (False, True):
+                    legacy = {'question_id': 'legacy-internal', 'summary': '请补充本次的任务。',
+                              'missing': field, 'evidence': [],
+                              'status': 'answered' if answered else 'open',
+                              'answer': '继续测试' if answered else '',
+                              'answered_at': tasks.now() if answered else '', 'acknowledged_at': ''}
+                    with session_scope() as db:
+                        row = db.get(AgentTask, ('fixture-owner', 'business'))
+                        row.state = {**row.state, 'status': 'waiting_user', 'questions': [legacy]}
+                    legacy_view = tasks.get('fixture-owner', 'business')
+                    assert legacy_view['status'] == 'waiting_agent'
+                    question = legacy_view['questions'][0]
+                    assert not question['actionable'] and question['history_reason'] == 'internal_precondition'
+                    assert question['status'] == legacy['status'] and question['answer'] == legacy['answer']
+                    assert not question['acknowledged_at']
+                    assert '无需用户补充' in legacy_view['presentation']['next_action']
+                    assert next(item for item in tasks.listing('fixture-owner')['items'] if item['task_id'] == 'business')['pending_questions'] == 0
+            assert not internal_question('project_id') and not internal_question('endpoint')
+            for field in ('task_id', 'run_id'):
+                spec = {'id': 'fixture.lookup', 'risk': 'read', 'route': 'GET /fixture/{' + field + '}',
+                        'params_schema': {'properties': {field: {}}, 'required': [field]}}
+                with patch('mino_nexus.assistant.store.ensure_assistant_token', side_effect=AssertionError('No request allowed')):
+                    result = _run_tool_owned(spec, {}, user_id='fixture-owner', surface='mcp')
+                assert not result.ok and not result.ask and result.status == 422
+                assert result.data['reason_code'] == 'agent_tool_arguments_required'
+                assert result.data['missing'] == [field]
         print('PASS: task binding and announcement gates precede side effects; source drafting gate; sealed-workflow rerun routing; derived empty-plan activity fallback; sequential activity dependencies; heartbeat grace and pulse recovery; owned business projection; question state; persistent link receipts; diagnostic filtering; latest/incremental event pagination')
         print('No device/UI execution or client-display claim.')
 

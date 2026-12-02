@@ -644,7 +644,7 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
         return ToolOutcome(ok=False, summary=msg, status=422, tool_id=str(spec.get("id") or ""), args=args,
             data={"reason_code": "agent_tool_arguments_required", "missing": missing, "required_action": "inspect_schema_and_repair"})
     if missing:
-        labels = {"app_id": "应用", "project_id": "项目", "sn": "设备", "task_id": "任务", "env_surface": "应用渠道"}
+        labels = {"app_id": "应用", "project_id": "项目", "sn": "设备", "env_surface": "应用渠道"}
         msg = "请补充本次的" + "、".join(labels.get(key, key) for key in missing) + "。"
         return ToolOutcome(ok=False, ask=msg, summary=msg, tool_id=str(spec.get("id") or ""), args=args, field=missing[0])
     url = path
