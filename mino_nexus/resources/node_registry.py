@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
 from mino_nexus.core import protocol as P
+from mino_nexus.core.callback_scope import callback_boundary
 from mino_nexus.resources.device_store import remember as remember_device, get_device
 from mino_nexus.core.log import SLog
 from mino_nexus.resources.node_store import get_node as stored_node, sanitize_id, upsert as persist_node
@@ -417,10 +418,17 @@ class NodeRegistry:
                     or node.scout_process_generation != process_generation):
                 raise PermissionError("callback_connection_retired")
         # Registration and a callback transaction use the same lock before any DB lock.
-        with self._callback_lock(node_id):
+        lock = self._callback_lock(node_id)
+        while True:
+            require_current()
+            if lock.acquire(timeout=min(0.05, max(0.0, deadline - time.monotonic()))):
+                break
+        try:
             require_current()
             yield
             require_current()
+        finally:
+            lock.release()
 
     # ---------------- 注册 ----------------
 
@@ -601,7 +609,7 @@ class NodeRegistry:
 
 
     def heartbeat(self, hb: P.Heartbeat, *, send=None) -> None:
-        with self._callback_lock(hb.node_id), self._lock:
+        with callback_boundary(), self._callback_lock(hb.node_id), self._lock:
             from mino_nexus.core.callback_scope import require_callback_current
             require_callback_current()
             node = self._nodes.get(hb.node_id)
@@ -753,7 +761,7 @@ class NodeRegistry:
             platform=str(req.platform or ""),
         )
         handler = _NODE_EVENT_HANDLERS.get(event)
-        with self._callback_lock(nid), self._lock:
+        with callback_boundary(), self._callback_lock(nid), self._lock:
             from mino_nexus.core.callback_scope import require_callback_current
             require_callback_current()
             node = self._nodes.get(nid)

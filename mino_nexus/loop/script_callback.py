@@ -403,15 +403,18 @@ def _fail(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _note(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
-    from mino_nexus.loop.script_runtime import _note_fields
+    from mino_nexus.core.note_payload import note_payload
 
-    body = str(params.get("text") or "")[:500]
-    fields = {key: value for key, value in params.items() if key not in {"run_id", "session_id", "text"}}
+    # Scout sends fields in an envelope; older direct case.note calls are flat.
+    fields = params.get("fields") if "fields" in params else {
+        key: value for key, value in params.items() if key not in {"run_id", "session_id", "text", "op"}}
+    note = note_payload(params.get("text", ""), fields)
+    body = note["text"]
     payload = {
         "name": "note",
         "summary": body[:300],
         "status": "pass",
-        **_note_fields(fields),
+        **note["fields"],
         "text": body,
     }
     if admission.writer is not None:

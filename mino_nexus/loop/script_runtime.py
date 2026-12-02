@@ -42,29 +42,9 @@ def _public_data(raw: Any) -> dict[str, Any]:
     return {str(key): value for key, value in raw.items() if str(key) not in _HIDDEN_RESULT_KEYS}
 
 
-def _plain_mark(item: Any) -> dict[str, Any] | None:
-    if not isinstance(item, dict):
-        return None
-    mark: dict[str, Any] = {}
-    for key, value in item.items():
-        if isinstance(value, (str, int, float, bool)) or value is None:
-            mark[str(key)] = value if str(key) == "thumb" else (value[:200] if isinstance(value, str) else value)
-    return mark or None
-
-
 def _note_fields(fields: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in fields.items():
-        name = str(key or "").strip()
-        if not name or name in {"name", "text", "summary", "phase", "status", "call_index"}:
-            continue
-        if isinstance(value, (str, int, float, bool)) or value is None:
-            out[name] = value[:500] if isinstance(value, str) else value
-        elif isinstance(value, list) and all(isinstance(item, (str, int, float, bool)) or item is None for item in value[:40]):
-            out[name] = value[:40]
-        elif isinstance(value, list) and len(value) <= 40 and all(_plain_mark(item) for item in value):
-            out[name] = [_plain_mark(item) for item in value]
-    return out
+    from mino_nexus.core.note_payload import note_payload
+    return note_payload("", fields)["fields"]
 
 
 def _prep_lines(case: dict[str, Any]) -> dict[int, str]:
@@ -299,15 +279,17 @@ class CaseRuntime:
     def note(self, text: str = "", **fields: Any) -> None:
         """把自定义证据写进会话。不查能力目录，也不派到设备。"""
         self._guard()
+        from mino_nexus.core.note_payload import note_payload
+        note = note_payload(text, fields)
         self._log_seq += 1
-        body = str(text or "")[:500]
+        body = note["text"]
         payload = {
             "name": "note",
             "summary": body[:300],
             "phase": self.phase,
             "status": "pass",
             "call_index": self._log_seq,
-            **_note_fields(fields),
+            **note["fields"],
             **self._step_fields(),
             "text": body,
         }

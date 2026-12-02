@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -61,6 +62,36 @@ async def exercise(root):
 
     async def event(signal):
         assert await asyncio.wait_for(asyncio.to_thread(signal.wait, 2), 3), "Worker did not reach barrier"
+
+    # A callback waiting behind a held fence must expire without acquiring it.
+    for reason in ("deadline", "revoked", "retired"):
+        socket, conn, registry, live, admission, env = fixture()
+        binding = conn._binding(live)
+        waiting, revoked = threading.Event(), threading.Event()
+        lock = registry._callback_lock(conn.node_id)
+        def blocked_scope():
+            waiting.set()
+            try:
+                with registry.callback_scope(**binding, revoked=revoked.is_set,
+                        deadline=time.monotonic() + (.12 if reason == "deadline" else 2)):
+                    raise AssertionError("Blocked callback entered its transaction")
+            except PermissionError as exc:
+                return str(exc)
+        lock.acquire()
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            pending = pool.submit(blocked_scope)
+            assert waiting.wait(1)
+            if reason == "revoked":
+                revoked.set()
+            elif reason == "retired":
+                live.node_connection_generation = "replacement"
+            expected = "callback_connection_retired" if reason == "retired" else "callback_scope_expired"
+            assert pending.result(timeout=.75) == expected
+        finally:
+            lock.release()
+            pool.shutdown(wait=True)
+    print("PASS: held callback fence rejects expired, revoked and retired waiters before lock release")
 
     with patch.object(database, "SessionLocal", factory), patch.object(database, "ensure_db"):
         # Hold a real write transaction and ask this same socket for a RESULT.
