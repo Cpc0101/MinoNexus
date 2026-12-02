@@ -37,9 +37,10 @@ jobs:
         if: inputs.task == 'report'
         run: |
           set -euo pipefail
-          python3 -m pip install --no-deps --target "$RUNNER_TEMP/profiler" 'py-spy==0.4.1'
-          scp -i ~/.ssh/maintenance -o BatchMode=yes "$RUNNER_TEMP/profiler/bin/py-spy" \
-            "$TENCENT_USER@$TENCENT_HOST:/tmp/mino-mcp-profiler-${GITHUB_RUN_ID}"
+          timeout 60 python3 -m pip install --timeout 15 --retries 0 --no-deps --target "$RUNNER_TEMP/profiler" 'py-spy==0.4.1'
+          timeout 30 ssh -i ~/.ssh/maintenance -o BatchMode=yes -o ConnectTimeout=15 \
+            "$TENCENT_USER@$TENCENT_HOST" "cat > /tmp/mino-mcp-profiler-${GITHUB_RUN_ID}" \
+            < "$RUNNER_TEMP/profiler/bin/py-spy"
       - name: Inspect live Nexus without reading business data or credentials
         if: inputs.task == 'report'
         run: |
