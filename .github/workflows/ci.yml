@@ -50,6 +50,8 @@ jobs:
         run: |
           python -B tools/check_mcp_boundaries.py
           python -B tools/check_progressive_mcp.py
+          python -B tools/check_mcp_worker_isolation.py
+          python -B tools/check_nexus_callback_lifecycle.py
       - name: Check Agent task board contracts
         run: python -B tools/check_agent_task_board.py
       - name: Check requirement progress contracts

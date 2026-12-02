@@ -247,6 +247,8 @@ class NodeConnection:
                 await asyncio.wait_for(asyncio.shield(worker), INBOUND_CALLBACK_TIMEOUT_SEC)
             except asyncio.TimeoutError:
                 SLog.w(TAG, f"[{binding['node_id']}] heartbeat persistence pending; receive pump remains active")
+                from mino_nexus.core.bounded_workers import log_default_worker_stacks
+                log_default_worker_stacks()
                 # Keep at most one unfinished heartbeat worker per connection.
                 revoked.set()
                 try:
@@ -318,6 +320,8 @@ class NodeConnection:
                     summary="Callback outcome is unknown; reconcile the same attempt before retrying",
                     error="callback_outcome_unknown", executor_used="nexus")
                 SLog.w(TAG, f"[{binding['node_id']}] callback timeout request={env.msg_id}; worker stop unconfirmed")
+                from mino_nexus.core.bounded_workers import log_default_worker_stacks
+                log_default_worker_stacks()
             if self._scope_matches(binding):
                 await self._reply_result(env, result)
         except asyncio.CancelledError:
