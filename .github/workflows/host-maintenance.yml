@@ -1,106 +1,158 @@
-name: Deploy bounded MCP workers hotfix
+name: Host maintenance
+
 on:
   workflow_dispatch:
+    inputs:
+      task:
+        description: Read-only report, or reclaim space from old deploy backups and unused images
+        required: true
+        type: choice
+        options:
+          - report
+          - free-disk
+          - deep-disk
+
 permissions:
   contents: read
+
 concurrency:
-  group: deploy-tencent-nexus
+  group: host-maintenance
   cancel-in-progress: false
+
+env:
+  TENCENT_HOST: ${{ vars.TENCENT_HOST }}
+  TENCENT_USER: ${{ vars.TENCENT_USER }}
+  TENCENT_DEPLOY_DIR: ${{ vars.TENCENT_DEPLOY_DIR }}
+  HOST_FINGERPRINT: ${{ vars.TENCENT_HOST_KEY_FINGERPRINT }}
+  TASK: ${{ inputs.task }}
+
 jobs:
-  hotfix:
+  maintenance:
     runs-on: ubuntu-22.04
-    timeout-minutes: 12
-    env:
-      HOST: ${{ vars.TENCENT_HOST }}
-      USER: ${{ vars.TENCENT_USER }}
-      HOST_FINGERPRINT: ${{ vars.TENCENT_HOST_KEY_FINGERPRINT }}
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Verify isolated source before deployment
-        run: |
-          python -m pip install .
-          python tools/check_mcp_worker_isolation.py
-          python tools/check_nexus_callback_lifecycle.py
-          python tools/check_mcp_boundaries.py
-          python tools/check_progressive_mcp.py
-          python tools/check_agent_task_board.py
-          python tools/arch_report.py --check
-      - name: Configure authenticated deployment access
+      - name: Configure authenticated maintenance access
         env:
           DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          install -d -m 0700 ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/hotfix
-          chmod 0600 ~/.ssh/hotfix
-          ssh-keyscan -T 15 -t ed25519 "$HOST" > ~/.ssh/known_hosts
-          test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk 'NR == 1 {print $2}')" = "$HOST_FINGERPRINT"
-      - name: Build immutable overlay and deploy Nexus with rollback
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/maintenance
+          chmod 600 ~/.ssh/maintenance
+          ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > ~/.ssh/known_hosts
+          test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}')" = "$HOST_FINGERPRINT"
+
+      - name: Report host capacity and Nexus state
+        if: inputs.task == 'report'
         run: |
           set -euo pipefail
-          payload=$(tar -czf - mino_nexus/core/bounded_workers.py mino_nexus/api/rMcp.py mino_nexus/api/ws/node.py mino_nexus/resources/node_registry.py | base64 -w0)
-          timeout 420 ssh -i ~/.ssh/hotfix -o BatchMode=yes -o ConnectTimeout=20 "$USER@$HOST" \
-            "SOURCE_SHA='$GITHUB_SHA' PAYLOAD='$payload' bash -s" <<'REMOTE'
-          set -euo pipefail
-          test "${#SOURCE_SHA}" = 40
-          base=hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.175-94ff1b33f1f729d632242cc46eccd53ca0aa1a17
-          image=hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.175-$SOURCE_SHA
-          container=mino-production-nexus-1
-          test "$(docker inspect --format '{{.Config.Image}}' "$container")" = "$base"
-          data_before=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Source}}{{end}}{{end}}' "$container")
-          stage=$(mktemp -d /tmp/mino-mcp-hotfix.XXXXXXXX)
-          trap 'rm -rf "$stage"' EXIT
-          printf '%s' "$PAYLOAD" | base64 -d | tar -xz -C "$stage"
-          unset PAYLOAD
-          cat > "$stage/Dockerfile" <<DOCKER
-          FROM $base
-          USER root
-          COPY mino_nexus /tmp/mino-hotfix/mino_nexus
-          RUN python -c 'import importlib.util,pathlib,shutil; root=pathlib.Path(importlib.util.find_spec("mino_nexus").origin).parent; shutil.copytree("/tmp/mino-hotfix/mino_nexus",root,dirs_exist_ok=True); shutil.rmtree("/tmp/mino-hotfix")'
-          LABEL org.opencontainers.image.revision="$SOURCE_SHA" mino.hotfix.base="94ff1b33f1f729d632242cc46eccd53ca0aa1a17"
-          USER 10001:10001
-          DOCKER
-          docker build --network none -t "$image" "$stage"
-          docker run --rm --network none --entrypoint python "$image" -c 'import ast,importlib.util,pathlib; root=pathlib.Path(importlib.util.find_spec("mino_nexus").origin).parent; [ast.parse((root/p).read_text()) for p in ("api/rMcp.py","api/ws/node.py","resources/node_registry.py","core/bounded_workers.py")]; print("Patched image Python syntax verified")'
-          cd /home/ubuntu/mino-production
-          test -f .env
-          backup=".env.mcp-$SOURCE_SHA.before"
-          cp -p .env "$backup"
-          rollback() {
-            cp -p "$backup" .env
-            MINO_NEXUS_IMAGE_TAG="${base##*:}" docker compose up -d --no-build --no-deps --pull never nexus
-          }
-          trap 'result=$?; if [ "$result" -ne 0 ]; then rollback; fi; rm -rf "$stage"; exit "$result"' EXIT
-          if grep -q '^MINO_NEXUS_IMAGE_TAG=' .env; then
-            sed -i "s/^MINO_NEXUS_IMAGE_TAG=.*/MINO_NEXUS_IMAGE_TAG=${image##*:}/" .env
-          else
-            printf '\nMINO_NEXUS_IMAGE_TAG=%s\n' "${image##*:}" >> .env
-          fi
-          MINO_NEXUS_IMAGE_TAG="${image##*:}" docker compose up -d --no-build --no-deps --pull never nexus
-          healthy=false
-          for attempt in $(seq 1 36); do
-            if curl --fail --silent --show-error --max-time 5 https://nexus.minocc.top/health > "$stage/health.json"; then
-              if python3 -c 'import json,sys; assert json.load(open(sys.argv[1])).get("ok") is True' "$stage/health.json"; then
-                healthy=true
-                break
-              fi
-            fi
-            sleep 5
-          done
-          test "$healthy" = true
-          test "$(docker inspect --format '{{.Config.Image}}' "$container")" = "$image"
-          test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Source}}{{end}}{{end}}' "$container")" = "$data_before"
-          docker exec -i "$container" python - <<'PY'
-          import hashlib,importlib.util,pathlib
-          root=pathlib.Path(importlib.util.find_spec('mino_nexus').origin).parent
-          for name in ('api/rMcp.py','api/ws/node.py','resources/node_registry.py','core/bounded_workers.py'):
-              print('runtime-source',name,hashlib.sha256((root/name).read_bytes()).hexdigest())
-          PY
-          echo "DEPLOYED image=$image time=$(date -u +%FT%TZ) data_mount_unchanged=true"
-          cat "$stage/health.json"
+          ssh -i ~/.ssh/maintenance -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "TENCENT_DEPLOY_DIR='$TENCENT_DEPLOY_DIR' bash -s" <<'REMOTE'
+          set -uo pipefail
+          echo '== df =='
+          df -h
+          echo '== inodes =='
+          df -i
+          echo '== image pull processes =='
+          ps -eo pid,etime,args | grep -E '[d]ocker pull|[t]imeout [0-9]+m' || true
+          echo '== registry transport (unauthenticated) =='
+          curl --silent --show-error --max-time 15 -o /dev/null \
+            -w 'registry_http=%{http_code} total_sec=%{time_total} download_bytes=%{size_download}\n' \
+            https://hkccr.ccs.tencentyun.com/v2/ || true
+          echo '== Docker download temporary bytes =='
+          du -sb /var/lib/docker/tmp 2>/dev/null || true
+          sleep 15
+          du -sb /var/lib/docker/tmp 2>/dev/null || true
+          echo '== Docker error categories (no raw URLs or credentials) =='
+          journalctl -u docker --since '30 minutes ago' --no-pager 2>/dev/null | \
+            python3 -c 'import json,sys; s=sys.stdin.read().lower(); print(json.dumps({k:s.count(k) for k in ("timeout", "deadline exceeded", "unexpected eof", "no space left", "unauthorized", "connection reset")}))'
+          echo '== docker system df =='
+          docker system df
+          echo '== containers =='
+          docker ps -a --format '{{.Names}}\t{{.Status}}\t{{.Image}}'
+          echo '== volume =='
+          docker volume ls
+          echo '== deploy dir =='
+          du -sh "$TENCENT_DEPLOY_DIR" 2>/dev/null || true
+          du -sh "$TENCENT_DEPLOY_DIR"/* 2>/dev/null | sort -h | tail -n 20 || true
+          echo '== backups =='
+          ls -lhS "$TENCENT_DEPLOY_DIR/backups" 2>/dev/null | head -n 20 || true
+          echo '== data volume contents =='
+          docker exec mino-production-nexus-1 \
+            sh -c 'df -h /data; du -sh /data/* 2>/dev/null | sort -h | tail -n 20' 2>&1 | tail -n 30 || true
+          echo '== nexus logs =='
+          docker logs --tail 40 mino-production-nexus-1 2>&1 | tail -n 40 || true
+          echo '== node connection trace =='
+          docker logs --since 20m mino-production-nexus-1 2>&1 \
+            | grep -E 'NodeWS|NodeRegistry|PermissionError|Traceback|recover|Allure' | tail -n 80 || true
           REMOTE
-      - name: Verify public health without MCP tokens
-        run: curl --fail --silent --show-error --max-time 10 --write-out '\nhealth_seconds=%{time_total}\n' https://nexus.minocc.top/health
+
+      - name: Report release identity and quality catalog without starting another writer
+        if: inputs.task == 'report'
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/maintenance -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "cd '$TENCENT_DEPLOY_DIR' && docker compose exec -T nexus python -" <<'PY'
+          import json, sqlite3
+          from mino_nexus.core.build_info import BUILD
+          from mino_nexus.core.schema_migrations import SCHEMA_VERSION, QUALITY_TABLES
+          from mino_nexus.api.rMcp import _catalog_payload
+          tools = _catalog_payload()
+          quality = [row['name'] for row in tools if row['name'].startswith('quality_')]
+          with sqlite3.connect('file:/data/mino.db?mode=ro', uri=True) as db:
+              version = db.execute('PRAGMA user_version').fetchone()[0]
+              integrity = db.execute('PRAGMA quick_check').fetchall()
+              assert version == SCHEMA_VERSION and integrity == [('ok',)]
+              counts = {name: db.execute('SELECT COUNT(*) FROM "' + name + '"').fetchone()[0] for name in QUALITY_TABLES}
+              ownership = {
+                  'nodes': db.execute('SELECT node_id, owner_user_id FROM nodes').fetchall(),
+                  'credentials': db.execute('SELECT node_id, user_id, revoked_at FROM node_credentials').fetchall(),
+                  'users': db.execute('SELECT user_id, username, role FROM users').fetchall(),
+                  'devices': db.execute('SELECT sn, node_id, owner_user_id FROM m_device').fetchall(),
+              }
+          assert len(quality) == 26 and len(set(quality)) == 26
+          print(json.dumps({'build': BUILD, 'schema': version, 'integrity': 'ok', 'quality_tables': counts, 'quality_mcp_tools': quality, 'ownership': ownership}, sort_keys=True))
+          PY
+
+      - name: Reclaim unused container images older than two days
+        if: inputs.task == 'deep-disk'
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/maintenance -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "TENCENT_DEPLOY_DIR='$TENCENT_DEPLOY_DIR' bash -s" <<'REMOTE'
+          set -uo pipefail
+          echo '== before =='
+          df -h /
+          docker image prune -af --filter 'until=48h' || true
+          docker builder prune -af || true
+          echo '== after =='
+          df -h /
+          docker system df
+          docker ps --format '{{.Names}}\t{{.Status}}\t{{.Image}}'
+          REMOTE
+
+      - name: Reclaim space from stale deploy backups and unused images
+        if: inputs.task == 'free-disk'
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/maintenance -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "TENCENT_DEPLOY_DIR='$TENCENT_DEPLOY_DIR' bash -s" <<'REMOTE'
+          set -uo pipefail
+          cd "$TENCENT_DEPLOY_DIR"
+          echo '== before =='
+          df -h /
+          mkdir -p backups
+          for pattern in 'mino-data-*.tar.gz' 'env-*' 'docker-compose-*.yml'; do
+            ls -t backups/$pattern 2>/dev/null | tail -n +3 | while read -r stale; do
+              echo "removing stale backup $stale"
+              rm -f -- "$stale"
+            done
+          done
+          docker image prune -f --filter 'until=168h' || true
+          docker builder prune -f || true
+          docker container prune -f || true
+          echo '== after =='
+          df -h /
+          docker system df
+          REMOTE
