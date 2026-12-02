@@ -44,13 +44,28 @@ def invoke(function, *args, **kwargs):
 
 
 @router.get("")
-def list_sources(project_id: str, _session: dict = Depends(current_session)):
-    return invoke(case_sources.listing, project_id)
+def list_sources(project_id: str, summary: bool = False, limit: int = Query(20, ge=1, le=100),
+                 offset: int = Query(0, ge=0), source_id: str = '', requirement_id: str = '',
+                 spreadsheet_token: str = '', sheet_id: str = '',
+                 _session: dict = Depends(current_session)):
+    return invoke(case_sources.listing, project_id, summary=summary, limit=limit, offset=offset,
+                  source_id=source_id, requirement_id=requirement_id,
+                  spreadsheet_token=spreadsheet_token, sheet_id=sheet_id)
 
 
 @router.post("")
 def create_source(project_id: str, body: SourceBody, _session: dict = Depends(project_maintainer)):
     return invoke(case_sources.save, project_id, body)
+
+
+@router.get('/summary')
+def list_source_summaries(project_id: str, limit: int = Query(20, ge=1, le=100),
+                          offset: int = Query(0, ge=0), source_id: str = '', requirement_id: str = '',
+                          spreadsheet_token: str = '', sheet_id: str = '',
+                          _session: dict = Depends(current_session)):
+    return invoke(case_sources.listing, project_id, summary=True, limit=limit, offset=offset,
+                  source_id=source_id, requirement_id=requirement_id,
+                  spreadsheet_token=spreadsheet_token, sheet_id=sheet_id)
 
 
 @router.post("/discover")

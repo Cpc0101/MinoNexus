@@ -50,6 +50,8 @@ def normalize_test_report(raw):
                                   "title": str(failure.get("title") or "")[:300], "actual": str(failure.get("actual") or "")[:800],
                                   "event_seq": failure["event_seq"] if type(failure.get("event_seq")) is int and 0 <= failure["event_seq"] <= 9007199254740991 else 0}} if isinstance(failure, dict) else {}
     optional = {}
+    if "candidate_matches" in raw:
+        optional.update(counts(raw, ("candidate_matches",)))
     if "context" in raw:
         if not isinstance(raw["context"], dict):
             raise ValueError("record_report_invalid")

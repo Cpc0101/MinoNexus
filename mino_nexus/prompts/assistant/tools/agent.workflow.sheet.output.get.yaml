@@ -1,0 +1,16 @@
+id: agent.workflow.sheet.output.get
+title: 只读恢复原飞书输出绑定提交收据
+description: 返回原工作流已存绑定的 event_id/request_hash/proof_hash 和 revision；即使后续执行活跃或来源过期仍可确认原提交。不重算当前来源，不证明业务结果、不派发、不重放。未知提交先读本收据，对照原稳定 event_id，不改任务关联。
+route: GET /assistant/workflows/{workflow_id}/sheet-output
+risk: read
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id: {type: string, minLength: 1, maxLength: 128}
+  required: [workflow_id]
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

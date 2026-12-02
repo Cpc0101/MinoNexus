@@ -7,6 +7,18 @@ import re
 
 CORE_TOOLS = frozenset({'agent_guide', 'agent_workflow_get', 'task_snapshot', 'task_wait'})
 SEARCH_BYTES = 32768
+SEARCH_TERMS = {
+    'session_events': 'session events log logs read notes stdout assertions evidence',
+    'session_record': 'session record summary assertions evidence read',
+    'session_artifact': 'session artifact evidence json stdout nodes read',
+    'debug_case_status': 'debug case status command result read',
+    'agent_task_events': 'agent task events registration timeline read',
+}
+
+
+def _search_text(row):
+    return (row['name'] + ' ' + row.get('title', '') + ' ' + row.get('description', '')
+            + ' ' + SEARCH_TERMS.get(row['name'], '')).lower()
 
 
 def entry_tools():
@@ -55,7 +67,7 @@ def search(rows, args):
     group = args.get('group', '').replace('.', '_')
     selected = [row for row in rows if (not name or row['name'] == name)
                 and (not group or row['name'].startswith(group + '_'))
-                and all(token in (row['name'] + ' ' + row.get('title', '') + ' ' + row.get('description', '')).lower() for token in tokens)]
+                and all(token in _search_text(row) for token in tokens)]
     items = []
     for row in selected[offset:offset + limit]:
         item = dict(row) if name else {key: row.get(key) for key in ('name', 'title', 'description', 'annotations')}
@@ -69,10 +81,26 @@ def search(rows, args):
             break
         items.append(item)
     end = offset + len(items)
-    return {'catalog_version': version, 'total': len(selected), 'items': items,
+    response = {'catalog_version': version, 'total': len(selected), 'items': items,
             'next_offset': end, 'has_more': end < len(selected),
             'groups': sorted({row['name'].split('_', 1)[0] for row in rows}),
             'next_action': '按name精确读取inputSchema，然后tool_invoke；缓存同一schema_hash。'}
+    if not selected:
+        ranked = []
+        for row in rows:
+            if group and not row['name'].startswith(group + '_'):
+                continue
+            matched = [token for token in tokens if token in _search_text(row)]
+            if not matched:
+                continue
+            ranked.append((len(matched), row['name'], {
+                'name': row['name'], 'title': str(row.get('title', '') or '')[:160],
+                'matched_terms': matched, 'unmatched_terms': [token for token in tokens if token not in matched]}))
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        response.update(search_complete=True, match_policy='all_query_terms',
+                        suggestions=[item[2] for item in ranked[:3]],
+                        hint='无全词匹配不证明工具缺失；缩短 query 或使用返回的 group，再按精确 name 取 schema。建议不是已选工具，不自动调用。')
+    return response
 
 
 def invocation(rows, args):

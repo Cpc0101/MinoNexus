@@ -1,7 +1,7 @@
 {
   "id": "debug.case.wait",
   "title": "只读等待原调试请求的进度版本或完成",
-  "description": "只读等待原调试请求的进度版本或完成，最长30秒。超时不取消、不重新提交；继续传next_version，禁止shell sleep轮询。",
+  "description": "只读等待原调试请求的进度版本或完成，最长30秒。超时不取消、不重新提交；继续传next_version，禁止shell sleep轮询。 完整 stdout/notes/assertions 从 session_events 的 tool/result、script/note、debug/finished 读取，按原 client_request_id 与动作序号匹配；大 payload 用 session_artifact 字节续读。调试终态不是正式 PASS。",
   "route": "POST /case-runner/debug/{session_id}/wait",
   "risk": "read",
   "async": false,

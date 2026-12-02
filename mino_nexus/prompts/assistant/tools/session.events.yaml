@@ -1,6 +1,6 @@
 id: session.events
 title: 会话原始事件
-description: 分页读取本人会话的完整事件。record_source=scout 时从原执行节点读取，items 包含原文快照、步骤、工具回执和断言证据；from_seq 是排他游标，将 next_seq 作为下一次 from_seq。大事件通过 artifact_id 引用，用 session_artifact 分段读取完整节点或JSON，截图用 session_screenshot。旧会话返回 events，按 next_from_seq 继续。节点离线或详情过期会明确报错。
+description: 分页读取本人会话的完整事件。record_source=scout 时从原执行节点读取，items 包含原文快照、步骤、工具回执和断言证据；from_seq 是排他游标，将 next_seq 作为下一次 from_seq。大事件通过 artifact_id 引用，用 session_artifact 分段读取完整节点或JSON，截图用 session_screenshot。旧会话返回 events，按 next_from_seq 继续。节点离线或详情过期会明确报错。 调试输出在 tool/result.payload.data.stdout（若有），笔记在 script/note.payload，片段结果在 debug/finished.payload；按原 request_id 与动作序号关联，不用故意抛异常传数据。
 route: GET /case-runner/sessions/{session_id}/events
 risk: read
 async: false

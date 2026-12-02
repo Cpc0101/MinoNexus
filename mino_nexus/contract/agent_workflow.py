@@ -88,8 +88,8 @@ def time_budget(state: dict, now: str) -> dict:
                         "remaining_sec": round(max(0.0, stage_limit - used), 3)}
                        for (unit, stage), used in sorted(per_stage.items())],
             "overdue_attempts": overdue, "exhausted": spent >= total_limit,
-            "policy": "advisory", "decision_owner": "agent",
-            "guidance": "Review progress and new evidence before continuing; elapsed time alone does not deny execution. Active attempts, unknown writes, attempt limits and repeated blockers remain guarded.",
+            "policy": state.get("time_budget_policy", "advisory"), "decision_owner": "agent",
+            "guidance": ("Elapsed investigation time denies new starts; read, reconcile and finish existing attempts remain available." if state.get("time_budget_policy") == "hard" else "Review progress and new evidence before continuing; elapsed time alone does not deny execution. Active attempts, unknown writes, attempt limits and repeated blockers remain guarded."),
             "measured_at": now, "scope": "summed_investigation_elapsed_including_waits"}
 
 
@@ -645,6 +645,7 @@ def summary(state: dict, now: str | None = None) -> dict:
     current_receipts = receipt_index(state)
     repairs = _script_repair_attempts(state)
     _mask_script_receipts(state, current_receipts, {u: repairs[u] for u in progress['script_repairs_pending']})
+    from mino_nexus.contract.workflow_calibration import project as calibration_view, metrics as calibration_metrics
     result = {"workflow_id": state["workflow_id"], "scope": state["scope"],
             "scope_kind": locked_scope["kind"], "selection": deepcopy(state.get("selection")),
             "requirement_id": state.get("requirement_id", ""),
@@ -662,6 +663,8 @@ def summary(state: dict, now: str | None = None) -> dict:
             "findings": deepcopy(state.get("findings", [])),
             "closeout": state.get("closeout", ""),
             "review_note": state.get("review_note", ""),
+            "calibrations": calibration_view(state, now),
+            "calibration_metrics": calibration_metrics(state, now),
             "dependencies": deepcopy(state.get("dependencies", [])),
             "delivery_status": state.get("delivery_status", "in_progress"),
             "source_status": "locked" if state.get("source_read_id") else "drafting",
@@ -937,6 +940,10 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             if state and key in args and value != state.get(key, default):
                 raise ValueError("Existing workflow time budget differs")
             time_limits[key] = value
+        policy = args.get("time_budget_policy", state.get("time_budget_policy", "advisory") if state else "hard")
+        if policy not in {"hard", "advisory"} or state and policy != state.get("time_budget_policy", "advisory"):
+            raise ValueError("Existing workflow time budget policy differs")
+        time_limits["time_budget_policy"] = policy
         promoting_to_full = False
         if state:
             if state["scope"] != scope:
@@ -1133,6 +1140,16 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             raise ValueError('verification_plan_locked_after_admission')
         state['verification_plans'][unit] = plan
         return state, {'unit': unit, 'verification_plan': plan, 'plan_hash': execution_digest(plan)}
+    if operation in {'calibration-review', 'calibration-change'}:
+        from mino_nexus.contract.workflow_calibration import review, change
+        actor = args.get('_calibration_actor')
+        if not actor:
+            raise ValueError('calibration_actor_required')
+        result = (review if operation == 'calibration-review' else change)(state, args.get('review' if operation == 'calibration-review' else 'change'), now, actor)
+        return state, {'calibration' if operation == 'calibration-review' else 'change': result, 'coverage': coverage(state)}
+    if operation == 'calibration':
+        from mino_nexus.contract.workflow_calibration import update
+        return state, {'calibration': update(state, args.get('calibration'), now), 'coverage': coverage(state)}
     if operation == 'dependency':
         from mino_nexus.contract.workflow_dependencies import update
         result = update(state, args, now)
@@ -1159,6 +1176,14 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
     if operation == "start":
         unit, stage = text(args.get("unit"), "unit", 128), args.get("stage")
         action, blocker = text(args.get("action"), "action", 500), text(args.get("blocker", ""), "blocker", required=False)
+        investigation_scope = args.get("investigation_scope")
+        scope_hash = ""
+        if investigation_scope is not None:
+            from mino_nexus.contract.workflow_calibration import scope, key
+            investigation_scope = scope(investigation_scope)
+            scope_hash = key(investigation_scope)
+            if not any(unit in t["case_ids"] and all(investigation_scope[k] == t[k] for k in ("app_id", "platform", "environment", "surface", "build")) for t in state.get("target_matrix", [])):
+                raise ValueError("investigation_scope_target_mismatch")
         writes = args.get("writes", False)
         repair_script = args.get('repair_script', False)
         expected = state["expected_units"] if "expected_units" in state else state["units"]
@@ -1169,6 +1194,8 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         if attempt:
             if (attempt["unit"], attempt["stage"], attempt["action"], attempt["writes"], attempt.get('repair_script', False)) != (unit, stage, action, writes, repair_script):
                 raise ValueError("Attempt ID already belongs to a different investigation")
+            if attempt.get("investigation_scope_hash", "") != scope_hash:
+                raise ValueError("Attempt scope differs")
             return state, {"allowed": False, "reason": "attempt_exists", "attempt": attempt, "next": "read_existing_attempt"}
         active = next((a for a in state["attempts"] if a["unit"] == unit and not a["outcome"]), None)
         if active:
@@ -1207,6 +1234,13 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         timing = time_budget(state, now)
         stage_spent = next((row["used_sec"] for row in timing["stages"] if row["unit"] == unit and row["stage"] == stage), 0)
         over_reference = timing["exhausted"] or stage_spent >= timing["stage_limit_sec"]
+        if over_reference and state.get("time_budget_policy", "advisory") == "hard":
+            return state, {"allowed": False, "reason": "investigation_time_budget_exhausted", "time_budget": timing, "next": "report_gap_continue_independent_units"}
+        if investigation_scope is not None:
+            from mino_nexus.contract.workflow_calibration import probe_gate
+            denied = probe_gate(state, investigation_scope, stage, evidence, now)
+            if denied:
+                return state, denied
         used = len(state["attempts"])
         stage_used = sum(a["unit"] == unit and a["stage"] == stage for a in state["attempts"])
         if used >= state["total_budget"] or stage_used >= state["stage_budget"]:
@@ -1225,6 +1259,7 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         state["units"] = sorted(set(state["units"]) | {unit})
         state["attempts"].append({"attempt_id": attempt_id, "unit": unit, "stage": stage, "action": action, "writes": writes,
                                   **({'repair_script': True} if repair_script else {}),
+                                  **({"investigation_scope": investigation_scope, "investigation_scope_hash": scope_hash} if investigation_scope else {}),
                                   "blocker": blocker, "evidence": evidence, "task_id": "", "outcome": "", "write_outcome": "known",
                                   "disposition": "", "note": "", "started_at": now, "finished_at": ""})
         return state, {"allowed": True, "attempt_id": attempt_id, "stage_remaining": state["stage_budget"] - stage_used - 1,

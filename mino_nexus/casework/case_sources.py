@@ -101,11 +101,40 @@ def save(project_id, body, source_id=""):
         return view(row)
 
 
-def listing(project_id):
+def listing(project_id, *, summary=False, limit=20, offset=0, source_id='', requirement_id='',
+            spreadsheet_token='', sheet_id=''):
     with session_scope() as db:
         actor = owned(db, project_id, write=False)
-        rows = db.query(CaseSource).filter_by(project_id=project_id, owner_user_id=actor).all()
-        return {"items": [view(row) for row in rows]}
+        query = db.query(CaseSource).filter_by(project_id=project_id, owner_user_id=actor)
+        if source_id:
+            query = query.filter_by(source_id=source_id)
+        if requirement_id:
+            query = query.filter_by(requirement_id=requirement_id)
+        rows = query.order_by(CaseSource.source_id).all()
+        rows = [r for r in rows if (not spreadsheet_token or
+                (r.configuration or {}).get('spreadsheet_token') == spreadsheet_token) and
+                (not sheet_id or (r.configuration or {}).get('sheet_id') == sheet_id)]
+        if not summary:
+            return {'items': [view(row) for row in rows]}
+        total = len(rows)
+        items = []
+        for row in rows[offset:offset + limit]:
+            item = view(row)
+            receipt = item['last_receipt'] or {}
+            units = receipt.get('units') or []
+            item['last_receipt'] = {k: receipt[k] for k in ('read_id', 'generation', 'complete',
+                'rows', 'content_hash', 'snapshot_id', 'reason_code') if k in receipt}
+            item['last_receipt'].update(units_count=len(units), units_preview=units[:3],
+                units_complete=len(units) <= 3)
+            item['identity'] = _canonical_source(row)
+            items.append(item)
+        next_offset = offset + len(items)
+        return {'items': items, 'total': total, 'offset': offset, 'limit': limit,
+                'next_offset': next_offset, 'has_more': next_offset < total,
+                'response_complete': next_offset >= total,
+                'scope_manifest': False,
+                'instruction': 'Match source identity, not list order or unit count. '
+                               'Follow next_offset; only a successful source read locks the full scope.'}
 
 
 def discover(project_id, config, operation):

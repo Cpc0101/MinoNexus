@@ -48,6 +48,7 @@ jobs:
         run: python -B tools/check_environment_boundaries.py
       - name: Check MCP public origins and response contracts
         run: |
+          python -B tools/check_mcp_discovery_readiness.py
           python -B tools/check_mcp_boundaries.py
           python -B tools/check_progressive_mcp.py
           python -B tools/check_mcp_worker_isolation.py

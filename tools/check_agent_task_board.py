@@ -211,7 +211,13 @@ def main():
             from mino_nexus.contract.workflow_results import TARGET_KEYS
             from mino_nexus.models.agent_task import AgentTask
             assert GRACE_SECONDS == {'running': 600, 'waiting_tool': 90}, GRACE_SECONDS
-            implemented = deepcopy(locked)
+            implemented, gate = transition(locked, 'start', 'wf', {
+                'attempt_id': 'fixture-author', 'unit': 'A', 'stage': 'authoring',
+                'action': 'Implement frozen fixture case'}, tasks.now())
+            assert gate['allowed'] is True
+            implemented, _ = transition(implemented, 'finish', 'wf', {
+                'attempt_id': 'fixture-author', 'outcome': 'complete',
+                'evidence': ['fixture-script']}, tasks.now())
             implemented['execution_receipts'] = {'A': [{
                 'unit': 'A', 'implemented': True, 'inputs_hash': '',
                 'target': {key: implemented['target_matrix'][0][key] for key in TARGET_KEYS}}]}

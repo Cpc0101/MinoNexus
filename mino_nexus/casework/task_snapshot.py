@@ -64,7 +64,19 @@ def snapshot(doc, *, status='', phase='', phase_status='', offset=0, limit=20, v
                           debug_sessions_next_offset=offset + len(sessions),
                           debug_sessions_has_more=offset + len(sessions) < len(activity['debug_sessions']))
     if view == 'summary':
-        result['next_action'] = 'task_snapshot(view=page,status=<needed status>,offset=0); then original session evidence as needed'
+        if result['resource_isolated']:
+            result['resource_recovery'] = {
+                'automatic_replay_allowed': False, 'terminal_status_releases_resources': False,
+                'required_action': 'read_original_sealed_scout_evidence_before_recovery',
+                'original_event': 'session_record.first_unknown_write locates the original event/request when present; '
+                                  'missing legacy metadata is not proof of no unknown write',
+                'result_audit': 'task_resource_reconcile requires complete known write outcomes and bound stop proof',
+                'unknown_outcome': 'Keep isolation; task_write_safety_baseline requires explicit recovery authorization '
+                                   'and original Scout stop/evidence checks. Resource recovery is not a business verdict.'}
+            result['next_action'] = 'task_snapshot(view=page); then original session_record/session_events; '
+            result['next_action'] += 'do not replay, reset, or release isolated resources from terminal status'
+        else:
+            result['next_action'] = 'task_snapshot(view=page,status=<needed status>,offset=0); then original session evidence as needed'
         return result
     for case, phases, current in selected[offset:offset + limit]:
         item = {key: deepcopy(case.get(key)) for key in CASE_FIELDS} | {'phases': deepcopy(phases), 'status': current}

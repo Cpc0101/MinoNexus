@@ -58,6 +58,12 @@ class WorkflowBody(BaseModel):
     help_request: dict[str, Any] | None = None
     disposition: str | None = None
     finding: dict[str, Any] | None = None
+    calibration: dict[str, Any] | None = None
+    review: dict[str, Any] | None = None
+    change: dict[str, Any] | None = None
+    reuse: dict[str, Any] | None = None
+    investigation_scope: dict[str, str] | None = None
+    time_budget_policy: str | None = None
     dependency: dict[str, Any] | None = None
     verification_plan: dict[str, Any] | None = None
     wake: dict[str, Any] | None = None
@@ -145,10 +151,94 @@ def reconcile_sheet_writeback(workflow_id: str, case_id: str, writeback_id: str 
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+class SheetOutputPreviewBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    task_id: str = Field(min_length=1, max_length=128)
+    output_read_id: str = Field(min_length=1, max_length=128)
+
+
+class SheetOutputBindBody(SheetOutputPreviewBody):
+    event_id: str = Field(min_length=1, max_length=128)
+    expected_revision: int = Field(ge=1)
+    proof_hash: str = Field(pattern=r'^[0-9a-f]{64}$')
+    confirm_equivalent_output: bool
+
+
+def _sheet_output(owner, workflow_id, body, *, commit):
+    from mino_nexus.assistant.workflow_sheet_binding import operate
+    from mino_nexus.platform.identity import execution_user
+    try:
+        with execution_user(owner):
+            return ok(operate(owner, workflow_id, body.model_dump(), commit=commit))
+    except ValueError as exc:
+        code = str(exc)
+        status = 404 if code == 'Unknown workflow' else 409 if code in {
+            'sheet_output_revision_conflict', 'sheet_output_proof_conflict',
+            'sheet_output_event_conflict', 'sheet_output_binding_immutable'} else 422
+        raise HTTPException(status_code=status, detail=code) from exc
+
+
+@router.get("/workflows/{workflow_id}/sheet-output")
+def get_sheet_output(workflow_id: str, sess: dict = Depends(current_session)):
+    from mino_nexus.assistant.workflow_sheet_binding import get_binding
+    from mino_nexus.platform.identity import execution_user
+    owner = _uid(sess)
+    try:
+        with execution_user(owner):
+            return ok(get_binding(owner, workflow_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if str(exc) == 'Unknown workflow' else 422, detail=str(exc)) from exc
+
+
+@router.post("/workflows/{workflow_id}/sheet-output/preview")
+def preview_sheet_output(workflow_id: str, body: SheetOutputPreviewBody,
+                         sess: dict = Depends(current_session)):
+    return _sheet_output(_uid(sess), workflow_id, body, commit=False)
+
+
+@router.post("/workflows/{workflow_id}/sheet-output/bind")
+def bind_sheet_output(workflow_id: str, body: SheetOutputBindBody,
+                      sess: dict = Depends(current_session)):
+    return _sheet_output(_uid(sess), workflow_id, body, commit=True)
+
+
+class CalibrationCandidatesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    unit: str = Field(min_length=1, max_length=128)
+    investigation_scope: dict[str, str]
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+@router.post("/workflows/{workflow_id}/calibration-candidates")
+def calibration_candidates(workflow_id: str, body: CalibrationCandidatesBody,
+                           sess: dict = Depends(current_session)):
+    from mino_nexus.assistant.workflow_calibration_reuse import candidates
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.agent_workflow import AgentWorkflow
+    from mino_nexus.platform.identity import execution_user
+    from mino_nexus.platform.quality_access import project_actor
+    owner = _uid(sess)
+    try:
+        with execution_user(owner), session_scope() as db:
+            row = db.get(AgentWorkflow, (owner, workflow_id))
+            if not row:
+                raise HTTPException(status_code=404, detail='Unknown workflow')
+            project_actor(db, row.state['project_id'])
+            return ok(candidates(db, row.state, owner, unit=body.unit, target=body.investigation_scope,
+                                 context=body.investigation_scope, offset=body.offset, limit=body.limit))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/workflows/{workflow_id}/{operation}")
-def update_workflow(workflow_id: str, operation: str, body: WorkflowBody, sess: dict = Depends(current_session)):
-    if operation not in {"bootstrap", "draft", "init", "start", "finish", "resolve", "answer", "context", "report", "finding", "dependency", "plan", "schedule", "execution"}:
+def update_workflow(workflow_id: str, operation: str, body: WorkflowBody, request: Request, sess: dict = Depends(current_session)):
+    if operation not in {"bootstrap", "draft", "init", "start", "finish", "resolve", "answer", "context", "report", "finding", "calibration", "calibration-review", "calibration-change", "calibration-reuse", "dependency", "plan", "schedule", "execution"}:
         raise HTTPException(status_code=404, detail="Unknown operation")
+    if operation == 'calibration-review':
+        from mino_nexus.core.http_util import bearer
+        if store.is_api_token(bearer(request.headers.get('authorization', ''))):
+            raise HTTPException(status_code=403, detail='calibration_review_requires_interactive_session')
     uid = _uid(sess)
     args = body.model_dump(exclude_unset=True)
     return _workflow(uid, workflow_id, operation, args)

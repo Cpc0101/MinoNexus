@@ -136,13 +136,31 @@ def _append(db, row, event_id, payload, timestamp):
     return True
 
 
-def create(owner, task_id, title, project_id="", source="external_agent", scope="", environment="", activity_plan=None, activity_dependencies=None, intent=None):
+def create(owner, task_id, title, project_id="", source="external_agent", scope="", environment="", activity_plan=None, activity_dependencies=None, intent=None, resume_task_id=None):
     owner, task_id, title = text(owner, "owner", 128), text(task_id, "task_id", 128), text(title, "title", 500)
     if "/" in task_id or "\\" in task_id:
         raise ValueError("Agent task ID cannot contain path separators")
     project_id = text(project_id, "project_id", 128, required=False)
     if source not in {"external_agent", "nexus_agent", "tool_call"}:
         raise ValueError("Invalid agent source")
+    if resume_task_id is not None:
+        resume_task_id = text(resume_task_id, 'resume_task_id', 128)
+        if resume_task_id != task_id:
+            raise ValueError('agent_task_resume_identity_mismatch: use the original task_id')
+        with session_scope() as db:
+            row = _row(db, owner, task_id)
+            if row.state['status'] in TERMINAL or row.state['source'] != source:
+                raise ValueError('agent_task_resume_state_invalid')
+            values = {'title': title, 'scope': scope, 'environment': environment, 'intent': intent}
+            if (project_id and project_id != row.project_id
+                    or any(value not in (None, '') and value != row.state.get(key) for key, value in values.items())
+                    or activity_plan is not None and activity_plan != row.state.get('activity_plan')
+                    or activity_dependencies is not None and activity_dependencies != row.state.get('activity_dependencies')):
+                raise ValueError('agent_task_resume_scope_mismatch: preserve scope/plan; use audited reconfigure for changes')
+            return {**view(row, db), 'registration': {'mode': 'resumed_existing',
+                'created_at': row.state['started_at'], 'task_record_exists': True,
+                'project_bound': bool(row.project_id), 'new_task_created': False,
+                'execution_or_verdict_proven': False}}
     if project_id:
         from mino_nexus.resources.project_store import require_project
         from mino_nexus.platform.identity import execution_user
@@ -161,6 +179,7 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
     with session_scope() as db:
         db.execute(sql("BEGIN IMMEDIATE"))
         row = db.get(AgentTask, (owner, task_id))
+        created = row is None
         if row:
             if row.state["title"] != title or row.project_id != project_id or row.state["source"] != source:
                 raise ValueError("Agent task identity differs")
@@ -201,7 +220,11 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
                             updated_at=timestamp, revision=0, next_seq=1)
             db.add(row)
             _append(db, row, "start", {"kind": "task_started", "summary": title}, timestamp)
-        return view(row, db)
+        return {**view(row, db), 'registration': {
+            'mode': 'created' if created else 'existing',
+            'created_at': row.state['started_at'], 'task_record_exists': True,
+            'project_bound': bool(row.project_id), 'new_task_created': created,
+            'execution_or_verdict_proven': False}}
 
 
 def get(owner, task_id):

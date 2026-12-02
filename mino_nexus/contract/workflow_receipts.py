@@ -5,6 +5,9 @@ from mino_nexus.contract.quality import digest
 from mino_nexus.contract.case_receipts import project
 from mino_nexus.contract.execution_report import has_formal_evidence, purpose, result
 
+# Task statuses whose receipts are still allowed to arrive.
+LIVE_TASK = frozenset({'running', 'queued'})
+
 
 def require_task_scope(state, task, *, owner=None):
     binding = task.get('workflow_binding') or {}
@@ -86,6 +89,16 @@ def reduce_receipts(state, tasks, *, owner):
                         row['execution_started'] = case.get('execution_started', '')
                         if row['status'] == 'passed' and not has_formal_evidence(case, task):
                             row.update(status='unverified', disposition='unconfirmed', judged=False)
+                else:
+                    matched = [case for case in task.get('cases') or [] if case.get('case_id') == unit
+                               and case.get('sn') == execution['sn']
+                               and case.get('execution_target_id', target_id) == target_id]
+                    if matched and not any(case.get('execution_contract') for case in matched) and task.get('status') not in LIVE_TASK:
+                        row.update(status=result(matched[0], task), disposition='unconfirmed',
+                                   reason_code='execution_contract_missing', executed=False)
+        if task and task.get('status') not in LIVE_TASK and row['status'] == 'pending':
+            row.update(status='unverified', disposition='unconfirmed', executed=False,
+                       reason_code=row.get('reason_code') or 'case_not_registered')
         by_unit.setdefault(unit, []).append(row)
     for target in state.get('target_matrix', []):
         for unit in target['case_ids']:

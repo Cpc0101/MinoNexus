@@ -1,0 +1,59 @@
+name: MCP discovery readiness
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: mcp-discovery-monitor
+  cancel-in-progress: false
+jobs:
+  readiness:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check readiness with bounded retries
+        id: readiness
+        continue-on-error: true
+        run: python3 tools/check_mcp_health.py > readiness.json
+      - name: Report readiness and retain one incident
+        uses: actions/github-script@v8
+        env:
+          MINO_MCP_ONCALL: ${{ vars.MINO_MCP_ONCALL }}
+          READINESS_FAILED: ${{ steps.readiness.outcome == 'failure' }}
+        with:
+          script: |
+            const owner = process.env.MINO_MCP_ONCALL;
+            if (owner && !/^[A-Za-z0-9-]+(?:\/[A-Za-z0-9-]+)?$/.test(owner)) {
+              core.setFailed('MINO_MCP_ONCALL has an invalid GitHub user/team value.');
+              return;
+            }
+            const mention = owner ? `@${owner}\n` : '';
+            const failed = process.env.READINESS_FAILED === 'true';
+            await core.summary.addHeading('Mino MCP readiness')
+              .addRaw(failed
+                ? 'Discovery readiness is unavailable after bounded retries. Authenticated tools have not been checked.\n'
+                : 'Discovery readiness is available. Authenticated tools have not been checked.\n')
+              .addRaw(owner ? `Notification target: @${owner}.\n` : 'No direct notification target is configured; this result is recorded in Actions and the incident only.\n')
+              .write();
+            const title = '[Mino MCP] discovery readiness unavailable';
+            const issues = await github.paginate(github.rest.issues.listForRepo, {...context.repo, state:'open', per_page:100});
+            const incident = issues.find(i => !i.pull_request && i.title === title && i.user?.type === 'Bot');
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            if (failed) {
+              if (!incident) {
+                await github.rest.issues.create({...context.repo, title, body:`${mention}Discovery readiness failed after three bounded attempts. Inspect ${run}. This check does not verify authenticated tool calls. Do not replay unknown writes.`});
+              }
+              core.setFailed('MCP discovery readiness unavailable; incident retained.');
+            } else if (incident) {
+              await github.rest.issues.createComment({...context.repo, issue_number:incident.number, body:`Readiness recovered: ${run}. Authenticated MCP/client recovery remains a separate verification.`});
+              await github.rest.issues.update({...context.repo, issue_number:incident.number, state:'closed'});
+            }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mcp-readiness
+          path: readiness.json

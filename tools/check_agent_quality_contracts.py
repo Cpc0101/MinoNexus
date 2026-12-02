@@ -34,7 +34,7 @@ def workflow():
     return transition(None, "init", "quality", {'target_matrix': [{'case_ids': ["A", "B"], 'app_id':'fixture-app', 'platform':'android', 'environment':'test', 'surface':'', 'build':''}],
         "scope": "fixture only", "source_read_id": "fixture-read",
         "source": {"kind": "fixture", "reference": "offline"}, "expected_units": ["A", "B"],
-        "stage_time_budget_sec": 10, "total_time_budget_sec": 30}, at(0))[0]
+        "stage_time_budget_sec": 10, "total_time_budget_sec": 30, "time_budget_policy": "advisory"}, at(0))[0]
 
 
 AT = '2026-11-29T00:00:00+00:00'

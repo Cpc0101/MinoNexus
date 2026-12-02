@@ -135,7 +135,7 @@ def _candidate_row(owner, workflow_id, case_id, body):
         raise ValueError(view['next_action'].get('reason_code') if not view.get('source')
                          else 'sheet_writeback_formal_verdict_required')
     with session_scope() as db:
-        project_id, cfg = _current_source(db, owner, view['source_read_id'])
+        project_id, cfg = _current_source(db, owner, view.get('output_source_read_id', view['source_read_id']))
     match = re.fullmatch(r'([A-Z]{1,3})([1-9][0-9]*):([A-Z]{1,3})([1-9][0-9]*)', cfg.get('range', ''))
     if not match or not cfg.get('header_rows', 1):
         raise ValueError('sheet_writeback_header_unbound')
@@ -157,7 +157,8 @@ def _candidate_row(owner, workflow_id, case_id, body):
     label = '通过' if candidate['verdict'] == 'passed' else '失败'
     note = body.note.strip()
     return {
-        'project_id': project_id, 'case_id': case_id, 'source_read_id': view['source_read_id'], 'receipt_set_hash': receipt_hash,
+        'project_id': project_id, 'case_id': case_id, 'source_read_id': view.get('output_source_read_id', view['source_read_id']),
+        'input_source_read_id': view['source_read_id'], 'receipt_set_hash': receipt_hash,
         'task_ids': candidate['task_ids'], 'verdict': candidate['verdict'], 'row': row,
         'node_id': cfg['node_id'], 'spreadsheet_token': candidate['spreadsheet_token'], 'sheet_id': candidate['sheet_id'],
         'id_cell': f'{_letters(id_col)}{row}', 'result_cell': f'{body.result_column}{row}',

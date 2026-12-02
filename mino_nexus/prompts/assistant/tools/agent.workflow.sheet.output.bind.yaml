@@ -1,0 +1,22 @@
+id: agent.workflow.sheet.output.bind
+title: 审计绑定已证明等价的飞书输出
+description: 仅追加不可变输出绑定，保留原输入锁、233 等完整范围、脚本版本与历史证据。必须复用原 agent_task_id/task_id、当前预览 proof_hash/revision、稳定 event_id 并明确确认。提交事务重算证明；不派发测试、不写飞书、不释放资源。不同输出或事件冲突拒绝，未知提交先读取原绑定再确认，不猜新 ID 重试。
+route: POST /assistant/workflows/{workflow_id}/sheet-output/bind
+risk: write
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id: {type: string, minLength: 1, maxLength: 128}
+    task_id: {type: string, minLength: 1, maxLength: 128}
+    output_read_id: {type: string, minLength: 1, maxLength: 128}
+    event_id: {type: string, minLength: 1, maxLength: 128}
+    expected_revision: {type: integer, minimum: 1}
+    proof_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
+    confirm_equivalent_output: {type: boolean, enum: [true]}
+  required: [workflow_id, task_id, output_read_id, event_id, expected_revision, proof_hash, confirm_equivalent_output]
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

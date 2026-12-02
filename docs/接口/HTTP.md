@@ -24,6 +24,16 @@ Figma目录后续页固定首个返回版本。快照要求所选根范围，标
 - MCP 通用转发工具说明不再推荐 `plugin.im.*`，明确该功能已移除。飞书文档/表格读取与 Meego 工作项能力不在本次移除范围。
 
 
+## 等价飞书输出绑定
+
+原 `source_read_id/source/expected_units` 是不可变执行输入；文件输入不能当作飞书行定位。
+
+- `POST /assistant/workflows/{workflow_id}/sheet-output/preview`：`task_id/output_read_id`，只读。要求同项目当前成功完整来源、真实 scope 任务；比较完整 ID、规范原文及物理顺序，返回 `expected_revision/proof_hash`、完整快照与映射摘要哈希。
+- `POST /assistant/workflows/{workflow_id}/sheet-output/bind`：上述字段及 `event_id/expected_revision/proof_hash/confirm_equivalent_output=true`。单个 `BEGIN IMMEDIATE` 事务重算并只追加 `sheet_output_binding`，revision +1，不写表/派发/改锁。原任务绑定、结果列/表头须明确；活跃尝试/任务/未闭合调试、未知写与隔离拒绝。相同事件/请求幂等；不同事件/内容或替换输出拒绝；revision/proof/event 冲突返回409，条件缺口422。
+- `GET /assistant/workflows/{workflow_id}/sheet-output`：只读原提交收据；可在后续活跃执行或来源过期时读取，`stored_binding_only` 不证明当前源或业务结果。未知提交先对照原 event_id/request_hash，不猜新请求重试。
+
+绑定保存全部原输入、选集、目标、脚本、尝试、任务上下文和证据。execution 保持输入 `source_read_id/source/source_position`；新增 `output_source_read_id/output_source`，候选行/结果列与 durable identity 使用输出快照。后续原源或输出证明变化返回 `workflow_sheet_output_unverified`，不退回 CSV。原本直接 sheets 输入兼容。仅正式封存判定可生成回写候选；已有 durable 回写/只读 reconcile 规则不变。
+
 ## 测试账号可用环境
 
 账号新建、PATCH 与整表保存支持 `envs: string[]`（例如 `["pre", "prod"]`）；必须非空、最多 100 项、去重且属于当前项目环境。省略时保留已有范围，旧 `env` 单环境写入兼容为单元素列表。新增账号省略环境时使用项目默认环境。占用期间禁止变更环境范围，普通字段更新不清空已有环境或凭据。
@@ -891,3 +901,21 @@ coverage新增testing_plan分项统计、cumulative_all_verified和requirement_a
 - `POST /assistant/agent-tasks/{task_id}/reconfigure`：`event_id, expected_revision, intent, activity_plan, summary`，可选 `activity_dependencies, project_id`。省略依赖图保留原图并为新增 authoring 增加验证前置；可审计纠正已确认错误的项目关联，但必须与剩余 scope 和 target 一致、通过当前账号项目权限检查。仅当前账号未结束的外部 Agent 任务；版本冲突 409，事件同参数重放返回当前状态，不重复应用。模式纠正保留任务身份、来源、范围、工作流、问题、历史回执及在途调用；活动配置前后变化写入事件。人工用例完成但脚本需实现/修复时可纠正为 `full` 并增加 `authoring`，不是需求变更，不能靠重复 `start` 或新建替代任务解锁。
 - `POST /assistant/agent-tasks/{task_id}/link`：`kind, reference`，可选 `relation=scope|reference|dependency, event_id, expected_revision`；关联治理携带读取时版本进行 CAS。只有 scope 工作流进入本次覆盖、阶段推导、待回答与收口校验；历史无 role 关联兼容为 scope。省略 relation 保留已有关联角色；相同 kind/id 只有一个关联。只读查询不建立关联，历史误关联须按确切 ID 审阅并纠正，不按标题自动猜测或删除。
 - `POST /assistant/agent-tasks/{task_id}/unlink`：`kind, reference, event_id, expected_revision`，按版本校验后只移除看板关联，不删除工作流、执行、证据，不取消任务或释放资源。同事件重放不再次移除之后新建的关联。以上能力均通过同名 MCP 工具提供，mode correction 和关联变更不代表业务测试通过。
+
+
+## 来源与运行校准
+POST /assistant/workflows/{workflow_id}/calibration 使用既有owner/project鉴权和workflow事务；请求calibration内含calibration_id/request_id/expected_revision、unit/source_ref、kind/status、scope、expected/actual和evidence。
+首次revision=0；冲突拒绝，不覆盖原报告。verified需服务器核验正式回执和控件/条件readback，不能由agent自报。GET原workflow section=calibrations按revision稳定分页。
+scope条件不全不共享；候选/批准/失效不计业务PASS，affected_units只作影响提示，不缩小执行集合。
+
+### 校准复用、变更与人工评审
+
+- `GET /assistant/workflows/{workflow_id}?section=calibrations&limit=20&cursor=...`：完整校准分页。游标哈希只包含该 section 的内容，不被活动调查的秒级耗时更新打断；记录修订、到期或证据变化仍使游标失效。Workbench 提供加载后续页和从第一页重新读取。
+- `POST /assistant/workflows/{workflow_id}/calibration-candidates`：`unit,investigation_scope,offset=0,limit=20`。只查本人同项目历史工作流的有效映射，精确匹配当前原文和目标。`offset/next_offset` 按扫描工作流推进，空候选页可能仍有后续页；返回受字节限制，`items_truncated` 时读来源工作流的校准分页。全部历史条目均是提示，`applicable=false`，不转移业务结论。
+- `POST /assistant/workflows/{workflow_id}/calibration-reuse`：`reuse={source_workflow_id,source_calibration_id,source_revision,calibration_id,request_id,unit,source_ref,scope}`。验证来源当前修订、条件、有效正式回执后在当前工作流创建 candidate，保存 `reuse_origin`；`receipt_id` 留空，不继承 PASS。重复请求返回原候选；来源撤销或过期时新复用拒绝。当前验证必须绑定当前工作流自己的正式证据。
+- 校准可附 `dependencies=[{kind:design|product|code|locator,reference,content_hash:SHA256}]`。`POST .../calibration-change` 提交 `change={request_id,dependency,expected_hash,evidence}`：旧哈希 CAS、幂等审计，失效传播到本人同项目相同依赖的记录；源映射驳回／撤销也传播到其复用记录。变更不会修改源文、范围、已封存报告或正式回执。内容回退不复活旧映射，重新核验需创建新记录。
+- 读取时自动比较已登记来源：design/product 的 `reference=document:<document_id>` 与项目 DocumentRevision；code 的 `reference=workflow_script:<environment>` 与已声明的固定 `reuse_plan.envs[environment].script_revision`（content_hash 为 commit 字符串 UTF-8 的 SHA256）。中间有不同文档修订、后来恢复原字节，仍需重验。外部文档未重新登记不代表已确认无变化；任意文件引用走上面的实际读取证据变更接口。Scout 原有 dependency_hashes/checkpoint 负责本地脚本及定位文件内容变化，Nexus 不拉仓或读设备。
+- `POST .../calibration-review` 仅普通交互登录会话，助手／MCP API token 返回403，不作为 Agent 自批准工具开放。`review={calibration_id,request_id,expected_revision,decision,reason,reference,evidence,expires_at?,classification?}`。decision 为 approve_exception/reject/revoke/assess_sample；批准只允许 approved_exception，必须未来有效期，服务端记录实际 actor 和时间。classification 只用于比较样本：false_block/correct_block/missed_defect/detected_defect。相同样本 reference 不重复计数，不允许覆盖历史评审。
+- 评审和变更不修改当前原文或业务 PASS。有效批准只提供另建基线上下文。误阻塞／漏报率分别使用已评审阻塞／缺陷比较样本作分母，未提供样本返回 null。Workbench 写操作不自动重试；受理结果未知时保留原 request_id，先读评审历史核对；明确422拒绝后允许修改。
+
+内部评审同时保存被评审修订和内容hash；批准／驳回／撤销后的对象不允许原地换实际观察或映射，必须建立新校准记录。自动依赖审计达到容量上限时不阻断读取或新事实失效投影，`calibration_metrics.dependency_audit_truncated=true` 明确表示审计详情不完整，旧审计不被覆盖。

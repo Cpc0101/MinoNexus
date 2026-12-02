@@ -15,7 +15,10 @@ router = APIRouter(tags=["OAuth"])
 
 
 def _origin(request: Request) -> str:
-    return mcp_oauth.public_origin(str(request.base_url))
+    origin = mcp_oauth.public_origin(str(request.base_url))
+    if not origin:
+        raise ValueError("invalid_nexus_public_url")
+    return origin
 
 
 def _remote(request: Request) -> str:
@@ -49,16 +52,48 @@ def _form(payload: Any) -> dict[str, str]:
     return {str(key): "" if value is None else str(value) for key, value in payload.items()}
 
 
+def _metadata_response(request: Request, producer) -> JSONResponse:
+    headers = {"Cache-Control": "no-store"}
+    try:
+        data = producer(_origin(request))
+    except (ValueError, TypeError, KeyError):
+        return JSONResponse({"error": "mcp_metadata_unavailable"}, status_code=503,
+                            headers={**headers, "Retry-After": "2"})
+    return JSONResponse(data, headers=headers)
+
+
 @router.get("/.well-known/oauth-protected-resource")
 @router.get("/.well-known/oauth-protected-resource/mcp")
-def protected_resource(request: Request) -> dict[str, Any]:
-    return mcp_oauth.resource_metadata(_origin(request))
+async def protected_resource(request: Request) -> JSONResponse:
+    return _metadata_response(request, mcp_oauth.resource_metadata)
 
 
 @router.get("/.well-known/oauth-authorization-server")
 @router.get("/.well-known/openid-configuration")
-def authorization_server(request: Request) -> dict[str, Any]:
-    return mcp_oauth.metadata(_origin(request))
+async def authorization_server(request: Request) -> JSONResponse:
+    return _metadata_response(request, mcp_oauth.metadata)
+
+
+@router.get("/health/mcp")
+async def mcp_readiness(request: Request) -> JSONResponse:
+    routes = {(getattr(route, "path", ""), method) for route in request.app.routes
+              for method in (getattr(route, "methods", None) or ())}
+    required = {(path, "GET") for path in (
+        "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration")}
+    required.add(("/mcp", "POST"))
+    missing = sorted(required - routes)
+    try:
+        resource = mcp_oauth.resource_metadata(_origin(request))
+        server = mcp_oauth.metadata(_origin(request))
+        valid = resource["authorization_servers"] == [server["issuer"]] and resource["resource"] == server["issuer"] + "/mcp"
+    except (ValueError, KeyError, TypeError):
+        valid = False
+    healthy = not missing and valid
+    return JSONResponse({"ok": healthy, "component": "mcp_discovery",
+                         "missing_routes": [path + " " + method for path, method in missing],
+                         "metadata_valid": valid, "authentication_checked": False},
+                        status_code=200 if healthy else 503, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/oauth/register", status_code=201)

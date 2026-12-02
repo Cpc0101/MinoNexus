@@ -14,7 +14,7 @@ def _size(value):
 
 def sections(view):
     values = {k: view.get(k, []) for k in ('units', 'attempts', 'contexts', 'help_requests', 'reports',
-        'dependencies', 'target_matrix', 'findings', 'decisions', 'expected_units', 'draft_actions', 'unresolved_writes', 'wakes', 'testing_diagnoses', 'testing_impacts', 'testing_plan_history')}
+        'dependencies', 'calibrations', 'target_matrix', 'findings', 'decisions', 'expected_units', 'draft_actions', 'unresolved_writes', 'wakes', 'testing_diagnoses', 'testing_impacts', 'testing_plan_history')}
     values.update(atoms=(view.get('coverage', {}).get('obligations') or {}).get('items', []),
         remaining=view.get('coverage', {}).get('next_actions', []),
         receipts=[{'unit': unit, **r} for unit, rows in view.get('execution_receipts', {}).items() for r in rows],
@@ -56,6 +56,8 @@ def compact(view, *, preview_limit=20, maximum=PAGE_BYTES):
         coverage = view.get('coverage', {})
         result = {k: deepcopy(view[k]) for k in ('workflow_id', 'scope', 'revision', 'updated_at', 'delivery_status', 'source_status', 'continuation') if k in view}
         result.update({k: [] for k in ('units', 'attempts', 'help_requests', 'contexts', 'reports', 'expected_units', 'dependencies', 'draft_actions', 'findings', 'unresolved_writes', 'decisions')})
+        if 'calibration_metrics' in view:
+            result['calibration_metrics'] = deepcopy(view['calibration_metrics'])
         result.update(closeout='', task_contexts={}, execution_receipts={}, coverage={**{k: v for k, v in coverage.items() if isinstance(v, (bool, int))}, 'missing': [], 'verification_missing': [], 'blocked_units': []},
                       pages={k: {'total': len(v), 'preview_limit': 0, 'complete': False} for k, v in values.items()},
                       response_complete=False, detail_required=True)

@@ -38,7 +38,7 @@ def build(state, view, *, source, db, args, workflow_summary=None):
     if not unit:
         return {**output, 'gaps': [step['reason_code']] if step.get('reason_code') else []}
     project_id = state['project_id']
-    project_actor(db, project_id)
+    actor = project_actor(db, project_id)
     from mino_nexus.models.project_script_repo import ProjectScriptRepo
     repository = db.get(ProjectScriptRepo, project_id)
     target = step['target']
@@ -155,7 +155,13 @@ def build(state, view, *, source, db, args, workflow_summary=None):
     if verification and _bytes(plan) > 10000:
         verification.pop('plan')
         gaps.append('verification_plan_too_large_for_work_package')
-    return {**output, 'project_id': project_id, 'case_id': unit, 'target': target, 'source_case': authored,
+    calibrations = [c for c in workflow_summary.get('calibrations', []) if unit in c.get('affected_units', [])
+                    and all(c.get('scope', {}).get(k) == target.get(k) for k in ('app_id', 'platform', 'environment', 'surface', 'build'))]
+    from mino_nexus.assistant.workflow_calibration_reuse import candidates
+    historical = candidates(db, state, actor, unit=unit, target=target)
+    return {**output, 'historical_calibrations': historical, 'calibrations': calibrations[:8], 'calibrations_complete': len(calibrations) <= 8,
+            'calibration_reuse': 'diagnostic_only_verify_current_conditions_no_auto_skip',
+            'project_id': project_id, 'case_id': unit, 'target': target, 'source_case': authored,
             'verification': verification, 'quality_context_id': requested,
             'facts': facts, 'evidence': evidence, 'navigation_entries': navigation, 'gaps': gaps,
             'resources': {'script_path': script, 'script_revision': revision,

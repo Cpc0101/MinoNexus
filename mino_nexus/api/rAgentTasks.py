@@ -14,6 +14,7 @@ class AgentTaskBody(BaseModel):
     app_id: str | None = None
     platform: str | None = None
     title: str | None = None
+    resume_task_id: str | None = None
     scope: str | None = None
     intent: str | None = None
     environment: str | None = None
@@ -84,7 +85,7 @@ def update_agent_task(task_id: str, operation: str, body: AgentTaskBody, sess: d
         from mino_nexus.assistant.requirement_board import bind
         return _call(bind, uid, task_id, args.get("requirement_id"), args.get("app_id"), args.get("platform"), args.get("environment"))
     if operation == "start":
-        return _call(agent_tasks.create, uid, task_id, args.get("title"), args.get("project_id", ""), "external_agent", args.get("scope", ""), args.get("environment", ""), args.get("activity_plan"), args.get("activity_dependencies"), args.get("intent"))
+        return _call(agent_tasks.create, uid, task_id, args.get("title"), args.get("project_id", ""), "external_agent", args.get("scope", ""), args.get("environment", ""), args.get("activity_plan"), args.get("activity_dependencies"), args.get("intent"), args.get("resume_task_id"))
     if operation == "link":
         return _call(agent_tasks.link, uid, task_id, args.get("kind"), args.get("reference"), args.get("relation"), args.get("event_id"), args.get("expected_revision"))
     if operation == "unlink":

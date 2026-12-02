@@ -1,12 +1,145 @@
 id: agent.workflow.start
 title: 记录 Agent 调查开始
-description: 原子消耗调查轮数，防止活动调查重入、重复阻塞和未知写入。累计时间仅是参考值，超出返回 budget_warning，由 Agent 根据进展和新证据决定继续或收敛；不得为重置预算创建重复工作流。单次 Scout 执行仍保留硬超时，未核验不算通过。allowed=false 的安全门禁必须遵守。 已实现脚本需修复时，在原任务已获 full+authoring 许可后用 stage=authoring、repair_script=true 和非空 evidence 开始；不伪造 requirement impact，原 source/expected_units 保持锁定。修复完成后仍需新正式回执；冻结计划脚本版本变更使用 execution action=revise_script。
+description: 原子记录调查和预算。新工作流 hard 时间预算只停止新调查，读取、核对未知写与收尾不受影响；旧工作流保留 advisory。investigation_scope
+  固定公共路径、待确认事实及完整环境条件，同条件跨用例复用诊断，不自动跳过或计 PASS。缺条件不能声明共享。repair_script 仍需 authoring
+  与非空 evidence，不更改源文。
 route: POST /assistant/workflows/{workflow_id}/start
 risk: write
 async: false
 version: 1
-params_schema: {"type": "object", "additionalProperties": false, "properties": {"workflow_id": {"type": "string", "minLength": 1, "maxLength": 128}, "attempt_id": {"type": "string", "minLength": 1, "maxLength": 128}, "unit": {"type": "string", "minLength": 1, "maxLength": 128}, "stage": {"type": "string", "enum": ["analysis", "authoring", "preparation", "verification"]}, "action": {"type": "string", "minLength": 1, "maxLength": 500}, "writes": {"type": "boolean", "default": false}, "blocker": {"type": "string", "maxLength": 2000}, "evidence": {"type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 2000}}, "repair_script": {"type": "boolean", "default": false, "description": "仅 authoring：以非空 evidence 声明同源已实现用例的脚本修复，不更改人工用例或需求范围；保留在途、未知写和预算门禁。修复后旧正式回执不能作为新脚本通过，须重新正式执行。"}}, "required": ["workflow_id", "attempt_id", "unit", "stage", "action"], "allOf": [{"if": {"properties": {"repair_script": {"const": true}}, "required": ["repair_script"]}, "then": {"properties": {"stage": {"const": "authoring"}, "evidence": {"minItems": 1}}, "required": ["evidence"]}}]}
-result_pick: [data]
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    attempt_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    unit:
+      type: string
+      minLength: 1
+      maxLength: 128
+    stage:
+      type: string
+      enum:
+      - analysis
+      - authoring
+      - preparation
+      - verification
+    action:
+      type: string
+      minLength: 1
+      maxLength: 500
+    writes:
+      type: boolean
+      default: false
+    blocker:
+      type: string
+      maxLength: 2000
+    evidence:
+      type: array
+      maxItems: 64
+      items:
+        type: string
+        minLength: 1
+        maxLength: 2000
+    repair_script:
+      type: boolean
+      default: false
+      description: 仅 authoring：以非空 evidence 声明同源已实现用例的脚本修复，不更改人工用例或需求范围；保留在途、未知写和预算门禁。修复后旧正式回执不能作为新脚本通过，须重新正式执行。
+    investigation_scope:
+      type: object
+      additionalProperties: false
+      properties:
+        path_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        uncertainty:
+          type: string
+          minLength: 1
+          maxLength: 256
+        app_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        platform:
+          type: string
+          minLength: 1
+          maxLength: 256
+        environment:
+          type: string
+          minLength: 1
+          maxLength: 256
+        surface:
+          type: string
+          minLength: 0
+          maxLength: 256
+        build:
+          type: string
+          minLength: 1
+          maxLength: 256
+        role:
+          type: string
+          minLength: 1
+          maxLength: 256
+        tenant:
+          type: string
+          minLength: 1
+          maxLength: 256
+        locale:
+          type: string
+          minLength: 1
+          maxLength: 256
+        feature_flags_hash:
+          type: string
+          minLength: 1
+          maxLength: 256
+        inputs_hash:
+          type: string
+          minLength: 1
+          maxLength: 256
+      required:
+      - path_id
+      - uncertainty
+      - app_id
+      - platform
+      - environment
+      - surface
+      - build
+      - role
+      - tenant
+      - locale
+      - feature_flags_hash
+      - inputs_hash
+  required:
+  - workflow_id
+  - attempt_id
+  - unit
+  - stage
+  - action
+  allOf:
+  - if:
+      properties:
+        repair_script:
+          const: true
+      required:
+      - repair_script
+    then:
+      properties:
+        stage:
+          const: authoring
+        evidence:
+          minItems: 1
+      required:
+      - evidence
+result_pick:
+- data
 card: answer
-surfaces: [mcp]
+surfaces:
+- mcp
 enabled: true

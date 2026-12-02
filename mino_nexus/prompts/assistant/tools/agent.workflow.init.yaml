@@ -172,11 +172,11 @@ params_schema:
                 maxItems: 10000
                 minItems: 1
               max_full_runs:
-              type: integer
-              minimum: 1
-              maximum: 20
-              default: 3
-              description: 同一计划代次最多正式全量派单次数；部分诊断不计全量通过
+                type: integer
+                minimum: 1
+                maximum: 20
+                default: 3
+                description: 同一计划代次最多正式全量派单次数；部分诊断不计全量通过
             preparation_requirements:
               type: array
               maxItems: 100
@@ -192,11 +192,13 @@ params_schema:
                     type: string
                     minLength: 1
                     maxLength: 128
-                required: [recipe_id, recipe_revision]
+                required:
+                - recipe_id
+                - recipe_revision
             case_wall_budget_sec:
-                type: integer
-                minimum: 0
-                maximum: 86400
+              type: integer
+              minimum: 0
+              maximum: 86400
             required:
             - part_id
             - title
@@ -237,7 +239,9 @@ params_schema:
       properties:
         kind:
           type: string
-          enum: [full, smoke]
+          enum:
+          - full
+          - smoke
           description: full 跑完整 expected_units；smoke 只跑明确列出的子集，且永远不能关闭全量
         case_ids:
           type: array
@@ -252,7 +256,8 @@ params_schema:
           type: string
           maxLength: 500
           description: smoke 必填，说明为什么只跑该子集
-      required: [kind]
+      required:
+      - kind
     units:
       type: array
       maxItems: 1000
@@ -260,7 +265,8 @@ params_schema:
         type: string
         minLength: 1
         maxLength: 128
-      description: 首批 delivery hint，必须是服务端 expected_units 的子集；省略时登记全部，后续 start 可继续在 expected_units 内追加条目
+      description: 首批 delivery hint，必须是服务端 expected_units 的子集；省略时登记全部，后续 start 可继续在
+        expected_units 内追加条目
     stage_budget:
       type: integer
       minimum: 1
@@ -314,7 +320,8 @@ params_schema:
             minItems: 0
             maxItems: 1000
             uniqueItems: true
-            description: 有testing_plan时等于该目标适用清单；否则每个 environment/app 目标分组都必须是完整 selection.case_ids；31 条不能冒充 80 条原文全集
+            description: 有testing_plan时等于该目标适用清单；否则每个 environment/app 目标分组都必须是完整 selection.case_ids；31
+              条不能冒充 80 条原文全集
             items:
               type: string
               minLength: 1
@@ -331,23 +338,25 @@ params_schema:
         - surface
         - build
     reuse_plan:
-      description: 逐环境复用计划，必须来自 mino-scout reuse-plan --env <env> --requirement <REQ> --json；每个 target_matrix.environment 恰好一个计划，source.content_sha256 必须等于本次 source_read_id 的内容哈希，cases 必须覆盖 selection。正式派单前缺计划会被硬门禁拒绝。
+      description: 逐环境复用计划，必须来自 mino-scout reuse-plan --env <env> --requirement <REQ>
+        --json；每个 target_matrix.environment 恰好一个计划，source.content_sha256 必须等于本次 source_read_id
+        的内容哈希，cases 必须覆盖 selection。正式派单前缺计划会被硬门禁拒绝。
       oneOf:
       - type: object
         additionalProperties: false
         required:
-          - ok
-          - env
-          - requirement
-          - scope
-          - case_count
-          - cases
-          - source
-          - identity
-          - fixtures
-          - blockers
-          - questions
-          - next_action
+        - ok
+        - env
+        - requirement
+        - scope
+        - case_count
+        - cases
+        - source
+        - identity
+        - fixtures
+        - blockers
+        - questions
+        - next_action
         properties:
           ok:
             type: boolean
@@ -361,7 +370,10 @@ params_schema:
             maxLength: 128
           scope:
             type: string
-            enum: [full, smoke, environment]
+            enum:
+            - full
+            - smoke
+            - environment
           selected:
             type: array
             maxItems: 1000
@@ -413,7 +425,8 @@ params_schema:
               content_sha256_source:
                 type: string
                 maxLength: 32
-            required: [content_sha256]
+            required:
+            - content_sha256
           fixtures:
             type: array
             maxItems: 500
@@ -431,7 +444,11 @@ params_schema:
                     type: string
                 resolved:
                   type: boolean
-              required: [app, fixture, layers, resolved]
+              required:
+              - app
+              - fixture
+              - layers
+              - resolved
           identity:
             type: array
             maxItems: 64
@@ -457,7 +474,10 @@ params_schema:
                     type: string
                 env_block:
                   type: boolean
-              required: [app, platform, layers]
+              required:
+              - app
+              - platform
+              - layers
           questions:
             type: array
             maxItems: 500
@@ -474,10 +494,16 @@ params_schema:
                 question:
                   type: string
                   minLength: 1
-              required: [question]
+              required:
+              - question
           next_action:
             type: string
-            enum: [run, ask_user, fix_config, fix_script, provide_source]
+            enum:
+            - run
+            - ask_user
+            - fix_config
+            - fix_script
+            - provide_source
           blockers:
             type: array
             maxItems: 500
@@ -494,18 +520,18 @@ params_schema:
           type: object
           additionalProperties: false
           required:
-            - ok
-            - env
-            - requirement
-            - scope
-            - case_count
-            - cases
-            - source
-            - identity
-            - fixtures
-            - blockers
-            - questions
-            - next_action
+          - ok
+          - env
+          - requirement
+          - scope
+          - case_count
+          - cases
+          - source
+          - identity
+          - fixtures
+          - blockers
+          - questions
+          - next_action
           properties:
             ok:
               type: boolean
@@ -519,7 +545,10 @@ params_schema:
               maxLength: 128
             scope:
               type: string
-              enum: [full, smoke, environment]
+              enum:
+              - full
+              - smoke
+              - environment
             selected:
               type: array
               maxItems: 1000
@@ -571,7 +600,8 @@ params_schema:
                 content_sha256_source:
                   type: string
                   maxLength: 32
-              required: [content_sha256]
+              required:
+              - content_sha256
             fixtures:
               type: array
               maxItems: 500
@@ -589,7 +619,11 @@ params_schema:
                       type: string
                   resolved:
                     type: boolean
-                required: [app, fixture, layers, resolved]
+                required:
+                - app
+                - fixture
+                - layers
+                - resolved
             identity:
               type: array
               maxItems: 64
@@ -615,7 +649,10 @@ params_schema:
                       type: string
                   env_block:
                     type: boolean
-                required: [app, platform, layers]
+                required:
+                - app
+                - platform
+                - layers
             questions:
               type: array
               maxItems: 500
@@ -632,10 +669,16 @@ params_schema:
                   question:
                     type: string
                     minLength: 1
-                required: [question]
+                required:
+                - question
             next_action:
               type: string
-              enum: [run, ask_user, fix_config, fix_script, provide_source]
+              enum:
+              - run
+              - ask_user
+              - fix_config
+              - fix_script
+              - provide_source
             blockers:
               type: array
               maxItems: 500
@@ -645,6 +688,12 @@ params_schema:
                   maxLength: 2000
                 - type: object
                   additionalProperties: true
+    time_budget_policy:
+      type: string
+      enum:
+      - hard
+      - advisory
+      description: 新工作流默认 hard；原工作流策略不可修改，超时只拒绝新调查。
   required:
   - workflow_id
   - scope

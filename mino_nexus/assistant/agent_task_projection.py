@@ -1,5 +1,6 @@
 """Human-readable facts from owned, explicitly linked ledgers."""
 from copy import deepcopy
+from datetime import datetime, timezone
 from mino_nexus.contract.agent_question_policy import internal_question
 from mino_nexus.contract.agent_workflow import summary, pending_impact_units
 from mino_nexus.contract.case_receipts import project as receipts
@@ -82,16 +83,22 @@ def project(db, row):
                 from mino_nexus.contract.workflow_paging import compact
                 from mino_nexus.contract.testing_plan import brief_progress
                 workflow_state = deepcopy(workflow.state)
+                from mino_nexus.contract.workflow_receipts import reduce_receipts
+                run_rows = {tid: db.get(AppRegressionRun, tid) for tid in workflow_state.get('task_contexts', {})}
+                tasks = {tid: r.payload for tid, r in run_rows.items() if r and r.owner_user_id == row.owner_user_id}
+                dispositions, execution_receipts = reduce_receipts(workflow_state, tasks, owner=row.owner_user_id)
+                workflow_state.update(observed_dispositions=dispositions, execution_receipts=execution_receipts)
                 if workflow_state.get('testing_plan'):
                     from mino_nexus.contract.testing_plan import sync_receipts
-                    run_rows = {tid: db.get(AppRegressionRun, tid) for tid in workflow_state.get('task_contexts', {})}
-                    sync_receipts(workflow_state, {tid: r.payload for tid, r in run_rows.items() if r and r.owner_user_id == row.owner_user_id}, row.owner_user_id)
-                full = summary(workflow_state)
+                    sync_receipts(workflow_state, tasks, row.owner_user_id)
+                from mino_nexus.assistant.workflow_calibration_reuse import refresh_dependencies
+                refresh_dependencies(db, workflow_state, row.owner_user_id, datetime.now(timezone.utc).isoformat())
+                full = summary(workflow_state, datetime.now(timezone.utc).isoformat())
                 facts = compact(full, preview_limit=3, maximum=15000)
                 workflows.append({'workflow_id': ref['id'],
                     'testing_plan_progress': brief_progress(full['coverage'].get('testing_plan')),
-                    'recovery': facts.get('recovery'), **{k: facts[k] for k in
-                    ('scope', 'source_status', 'coverage', 'units', 'help_requests', 'delivery_status', 'draft_actions', 'findings', 'closeout', 'dependencies')},
+                    'recovery': facts.get('recovery'), **{k: facts.get(k) for k in
+                    ('scope', 'source_status', 'coverage', 'units', 'help_requests', 'delivery_status', 'draft_actions', 'findings', 'calibrations', 'calibration_metrics', 'closeout', 'dependencies')},
                     'pages': facts['pages'], 'response_complete': facts['response_complete'],
                     'pending_questions': sum(not q.get('answer') for q in full['help_requests']),
                     'active_attempts': [a for a in full['attempts'] if not a['outcome']][-10:]})

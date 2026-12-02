@@ -1,0 +1,100 @@
+id: agent.workflow.calibration.candidates
+title: 查找历史校准候选
+description: 只查本人同项目SQL工作流中的有效历史映射，按完整目标与原文筛选。所有返回均需当前条件读回和正式验证，不转移PASS。offset按扫描工作流推进，空页仍可有next_offset；items_truncated时按source_workflow_id读取原calibrations分页。
+route: POST /assistant/workflows/{workflow_id}/calibration-candidates
+risk: read
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    unit:
+      type: string
+      minLength: 1
+      maxLength: 128
+    investigation_scope:
+      type: object
+      additionalProperties: false
+      properties:
+        path_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        uncertainty:
+          type: string
+          minLength: 1
+          maxLength: 256
+        app_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        platform:
+          type: string
+          minLength: 1
+          maxLength: 256
+        environment:
+          type: string
+          minLength: 1
+          maxLength: 256
+        surface:
+          type: string
+          minLength: 0
+          maxLength: 256
+        build:
+          type: string
+          minLength: 1
+          maxLength: 256
+        role:
+          type: string
+          minLength: 1
+          maxLength: 256
+        tenant:
+          type: string
+          minLength: 1
+          maxLength: 256
+        locale:
+          type: string
+          minLength: 1
+          maxLength: 256
+        feature_flags_hash:
+          type: string
+          minLength: 1
+          maxLength: 256
+        inputs_hash:
+          type: string
+          minLength: 1
+          maxLength: 256
+      required:
+      - path_id
+      - uncertainty
+      - app_id
+      - platform
+      - environment
+      - surface
+      - build
+      - role
+      - tenant
+      - locale
+      - feature_flags_hash
+      - inputs_hash
+    offset:
+      type: integer
+      minimum: 0
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 50
+  required:
+  - workflow_id
+  - unit
+  - investigation_scope
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

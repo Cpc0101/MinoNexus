@@ -64,13 +64,13 @@ def _active_case(case: dict, task: dict, identity: dict, index: int, total: int,
             "next_action": "emit_visible_heartbeat"}
 
 
-_SCRIPT = {"locator_missing", "control_unknown", "locator_not_found", "locator_ambiguous", "method_unknown",
+_SCRIPT = {"investigation_no_progress", "inconclusive", "locator_exploration_denied", "authoring_requires_debug", "assertion_downgrade_denied", "workspace_version_conflict", "locator_missing", "control_unknown", "locator_not_found", "locator_ambiguous", "method_unknown",
            "script_failed", "action_mapping_missing", "action_mapping_invalid", "action_coverage_missing", "step_empty", "obligation_required", "obligation_invalid", "obligation_coverage_missing",
            "observation_required", "observation_stale", "observation_value_mismatch", "knowledge_mapping_missing",
            "knowledge_mapping_invalid", "knowledge_coverage_missing", "execution_contract_required", "execution_contract_invalid",
            "execution_contract_mismatch", "script_admission_failed", "check_empty", "check_page_only", "assertion_missing", "model_policy_denied", "model_policy_invalid",
            "model_budget_exceeded", "ocr_low_confidence", "ocr_config_invalid"}
-_PRECONDITION = {"data_missing", "fact_unavailable", "prerequisite_unavailable", "resource_account_missing", "resource_busy",
+_PRECONDITION = {"environment_precondition_failed", "shared_precondition_blocked", "shared_precondition_wait_timeout", "phase_timeout", "data_missing", "fact_unavailable", "prerequisite_unavailable", "resource_account_missing", "resource_busy",
                  "otp_requires_human", "otp_environment_unavailable", "nexus_rejected", "nexus_unreachable"}
 _PRODUCT = {"assertion_failed", "vlm_failed", "page_mismatch"}
 _DISPOSITION = {
@@ -91,7 +91,7 @@ def _disposition(case: dict, status: str) -> str:
     if status == "PASS":
         differences = case.get("accepted_differences") if isinstance(case.get("accepted_differences"), list) else []
         return "accepted_difference" if differences else "verified"
-    if case.get('accepted_differences'):
+    if case.get('accepted_differences') and status not in {'FAIL', 'BLOCKED'}:
         return 'accepted_difference'
     if status == "SKIPPED":
         return "excluded"
@@ -99,6 +99,8 @@ def _disposition(case: dict, status: str) -> str:
     reason = str(case.get("reason_code") or report.get("reason_code") or "")
     if reason in {"tested_build_mismatch", "tested_build_unverified", "app_build_mismatch", "app_build_unverified"}:
         return "build_mismatch"
+    if reason == "accepted_difference" and case.get("accepted_differences"):
+        return "accepted_difference"
     attr = str(report.get("attribution") or "")
     if attr == "automation" or reason in _SCRIPT:
         return "script_repair"

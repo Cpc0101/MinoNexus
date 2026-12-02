@@ -133,8 +133,18 @@ def _recovery(state, step, args):
                     'execute_only_scope': 'Unrelated old execute_only locks do not prohibit new-request source reading or '
                                           'authoring. If this new task was mistakenly registered execute_only, audit '
                                           'agent_task_reconfigure to full on that task before authoring.'},
+                'same_task_equivalent_sheet_output': {
+                    'when': 'Original input remains current and the requested sheets output has identical complete '
+                            'case IDs, canonical text and physical order; original execution is settled.',
+                    'action': 'preview_then_bind_equivalent_sheet_output',
+                    'tools': ['agent_workflow_sheet_output_preview', 'agent_workflow_sheet_output_bind'],
+                    'required_arguments': ['workflow_id', 'task_id', 'output_read_id'],
+                    'commit_arguments': ['event_id', 'expected_revision', 'proof_hash', 'confirm_equivalent_output'],
+                    'instruction': 'Discover schemas; use the current preview proof and revision with a stable event ID. '
+                                   'This metadata-only supplementary binding never replaces the original source lock, '
+                                   'dispatches a test, writes a result, or clears an unknown write.'},
                 'same_task_source_change': {
-                    'when': 'Original task/workflow identity is verified and the user confirms an actual source change.',
+                    'when': 'Original task/workflow identity is verified but the new source differs in case text or scope.',
                     'action': 'report_locked_source_change_gap',
                     'source_rebind_repairs_workflow_lock': False,
                     'instruction': 'Keep the old source lock and receipts. Source PUT/confirm_rebind changes registry '
@@ -399,12 +409,26 @@ def project(state, summary, *, owner, db, args):
     source_info = source['source']
     if source_info != state.get('source'):
         return blocked('workflow_source_identity_mismatch')
+    from mino_nexus.assistant.workflow_sheet_binding import resolve_output
+    try:
+        output = resolve_output(db, owner, state, source)
+    except ValueError as exc:
+        return blocked('workflow_sheet_output_unverified', source_error=str(exc))
+    output_info = output['source']
+    base.update(output_source_read_id=output['read_id'], output_source=deepcopy(output_info))
     sheet_id = args.get('expected_sheet_id', '')
     spreadsheet_token = args.get('expected_spreadsheet_token', '')
-    if ((sheet_id or spreadsheet_token) and source_info.get('kind') != 'sheets'
-            or sheet_id and source_info.get('sheet_id') != sheet_id
-            or spreadsheet_token and source_info.get('spreadsheet_token') != spreadsheet_token):
-        return blocked('workflow_writeback_source_mismatch')
+    if ((sheet_id or spreadsheet_token) and output_info.get('kind') != 'sheets'
+            or sheet_id and output_info.get('sheet_id') != sheet_id
+            or spreadsheet_token and output_info.get('spreadsheet_token') != spreadsheet_token):
+        return blocked('workflow_writeback_source_mismatch',
+                       locked_source=deepcopy(source_info),
+                       requested_output={'sheet_id': sheet_id, 'spreadsheet_token': spreadsheet_token},
+                       writeback_supported=False,
+                       instruction='case_sheet_writeback requires a locked sheets input or an audited equivalent sheet output; '
+                                   'a CSV/file lock is not an output binding. A formal run cannot fix this. '
+                                   'Do not try a write to discover compatibility, recreate this workflow, '
+                                   'or mutate the source registry to replace its immutable lock.')
     positions = source['source_positions']
     candidates = {}
     filters = {k: args.get(k, '') for k in ('environment', 'app_id', 'surface')}
@@ -471,7 +495,7 @@ def project(state, summary, *, owner, db, args):
                 'target': {k: target[k] for k in TARGET_KEYS}}
         rows = receipts.get(unit, [])
         verdict_rows = planned_rows.get(unit, []) if state.get('testing_plan') else rows
-        writeback = _writeback(verdict_rows, position, source_info) if unit in closed else None
+        writeback = _writeback(verdict_rows, output['source_positions'].get(unit, {}), output_info) if unit in closed else None
         if unit in closed and not rerun_units:
             if writeback and len(writebacks) < limit and (not writeback_case_id or unit == writeback_case_id):
                 writebacks.append({'case_id': unit, **writeback})
@@ -493,7 +517,7 @@ def project(state, summary, *, owner, db, args):
                     item.pop('reason_code', None)
                     if writeback:
                         writebacks.append({'case_id': unit, **writeback})
-                    elif source_info.get('kind') == 'sheets' and not writeback:
+                    elif output_info.get('kind') == 'sheets' and not writeback:
                         item.update(action='blocked', reason_code='rerun_writeback_verdict_unavailable')
                 else:
                     item.update(action='blocked', reason_code='rerun_review_requires_current_workflow_review')
@@ -540,12 +564,12 @@ def project(state, summary, *, owner, db, args):
         from mino_nexus.assistant.workflow_sheet_writeback import receipt_identity
         from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
         from mino_nexus.models.workflow_sheet_writeback import WorkflowSheetWriteback
-        snapshot = db.get(CaseSourceSnapshot, base['source_read_id'])
+        snapshot = db.get(CaseSourceSnapshot, base['output_source_read_id'])
         cfg = snapshot.configuration if snapshot else {}
         if cfg.get('result_column') and cfg.get('result_header'):
             for candidate in writebacks:
                 candidate['result_binding'] = {k: cfg[k] for k in ('result_column', 'result_header')}
-        identities = {receipt_identity(owner, base['workflow_id'], c['case_id'], base['source_read_id'], c['receipt_set_hash']): c
+        identities = {receipt_identity(owner, base['workflow_id'], c['case_id'], base['output_source_read_id'], c['receipt_set_hash']): c
                       for c in writebacks}
         for stored in db.query(WorkflowSheetWriteback).filter(WorkflowSheetWriteback.id.in_(identities)).all():
             identities[stored.id]['writeback'] = {'writeback_id': stored.id, 'status': stored.status,

@@ -144,12 +144,68 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
                 old['_preparation_receipts'].append({'task_id': tid, 'receipt_id': receipt.get('receipt_id'),
                     'evidence_bound': True, 'target': deepcopy(contract['target']), 'inputs_hash': contract['inputs_hash'],
                     'script_commit': contract['script_commit'], 'recipes': deepcopy(case.get('execution_evidence', {}).get('recipes', []))})
+        if old:
+            from mino_nexus.assistant.workflow_calibration_reuse import refresh_dependencies
+            refresh_dependencies(db, old, owner, datetime.now(timezone.utc).isoformat())
+        if old and operation == 'calibration' and (args.get('calibration') or {}).get('status') == 'verified':
+            from mino_nexus.contract.workflow_calibration import key
+            calibration = args['calibration']
+            receipt = next((r for r in old.get('execution_receipts', {}).get(calibration.get('unit'), [])
+                            if r.get('receipt_id') == calibration.get('receipt_id')), None)
+            if not receipt:
+                raise ValueError('workflow_calibration_requires_formal_receipt')
+            task = tasks.get(receipt['task_id']) or {}
+            case = next((c for c in task.get('cases', [])
+                         if c.get('attempt_id') == receipt.get('attempt_id')
+                         and c.get('session_id') == receipt.get('session_id')), {})
+            control = (calibration.get('mapping') or {}).get('control')
+            evidence = case.get('execution_evidence') or {}
+            # Formal trigger proof must include this control, and readback must
+            # carry the declared conditions. A receipt alone does not prove alias equivalence.
+            results = evidence.get('obligation_results') or []
+            proof = next((p for p in results if p.get('source_ref') == calibration.get('source_ref')
+                          and p.get('status') == 'pass' and p.get('observation_id')
+                          and any(f.get('control') == control for f in (p.get('verification_binding') or {}).get('triggers', []))
+                          and (p.get('verification_binding') or {}).get('calibration_scope') == calibration.get('scope')), None)
+            if not proof:
+                raise ValueError('workflow_calibration_requires_context_readback')
+            old['_calibration_proof'] = {'receipt_id': receipt['receipt_id'],
+                'control': control, 'source_ref': proof['source_ref'],
+                'scope_hash': key(calibration['scope'])}
+        if operation in {'calibration-review', 'calibration-change', 'calibration-reuse'}:
+            if not old:
+                raise ValueError('Unknown workflow')
+            from mino_nexus.platform.quality_access import project_actor
+            project_actor(db, old['project_id'])
+        if operation in {'calibration-review', 'calibration-change'}:
+            args = {**args, '_calibration_actor': owner}
         now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        state, result = transition(old, operation, workflow_id, args, now)
+        if operation == 'calibration-reuse':
+            if not old:
+                raise ValueError('Unknown workflow')
+            from mino_nexus.assistant.workflow_calibration_reuse import reuse
+            result = {'calibration': reuse(db, old, owner, args.get('reuse'), now)}
+            state = old
+        else:
+            state, result = transition(old, operation, workflow_id, args, now)
+        if operation == 'calibration-review':
+            from mino_nexus.assistant.workflow_calibration_reuse import propagate_review
+            propagate_review(db, state, owner, result['calibration'], now)
+        if operation == 'calibration-change':
+            from mino_nexus.assistant.workflow_calibration_reuse import propagate_change
+            propagate_change(db, state, owner, result['change'])
         if live_projection:
             from mino_nexus.assistant.workflow_execution_view import project
             result['revision'] = row.revision
             return project(state, result, owner=owner, db=db, args=args)
+        if operation == 'calibration':
+            from mino_nexus.assistant.workflow_calibration_reuse import refresh_dependencies
+            refresh_dependencies(db, state, owner, now)
+        if operation in {'calibration', 'calibration-review', 'calibration-reuse'}:
+            from mino_nexus.contract.workflow_calibration import project as project_calibrations
+            ident = result['calibration']['calibration_id']
+            result['calibration'] = next(c for c in project_calibrations(state, now) if c['calibration_id'] == ident)
+        state.pop("_calibration_proof", None)
         archive(state)
         stored = row.state if row else None
         synced = stored is not None and state != stored
@@ -161,7 +217,7 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
             else:
                 row = AgentWorkflow(owner_user_id=owner, workflow_id=workflow_id, state=state, revision=1, updated_at=now)
                 db.add(row)
-        from mino_nexus.contract.workflow_paging import compact, page
+        from mino_nexus.contract.workflow_paging import compact, page, sections
         result = {**result, 'revision': row.revision, 'updated_at': row.updated_at}
         report_id = args.get('report_id', '')
         if report_id:
@@ -173,7 +229,7 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
             result['reports'] = deepcopy(state.get('reports', []))
         if operation == 'get' and args.get('section') and not report_id:
             from mino_nexus.contract.agent_workflow import summary
-            result = {**summary(state), 'revision': row.revision, 'updated_at': row.updated_at}
+            result = {**summary(state, now), 'revision': row.revision, 'updated_at': row.updated_at}
         if operation == 'get':
             result['verification_plans'] = deepcopy(state.get('verification_plans', {})) if not report_id else result.get('verification_plans', {})
             result['wakes'] = [] if report_id else [dict(wake_id=w.wake_id, dependency_id=w.dependency_id, status=w.status, due_at=w.due_at,
@@ -181,7 +237,7 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
         if operation == 'get' and args.get('section'):
             identity = {'workflow_id': workflow_id, 'report_id': report_id,
                         'revision': 0 if report_id else row.revision,
-                        'content_hash': result.get('content_hash') if report_id else __import__('hashlib').sha256(json.dumps(result, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
+                        'content_hash': result.get('content_hash') if report_id else __import__('hashlib').sha256(json.dumps(sections(result).get(args['section'], result), sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
                         'owner': owner}
             return page(result, section=args['section'], cursor=args.get('cursor', ''),
                         limit=args.get('limit', 20), identity=identity)

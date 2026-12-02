@@ -1,0 +1,128 @@
+id: agent.workflow.calibration.reuse
+title: 复用历史校准为当前候选
+description: 校验本人同项目原记录修订、当前正式回执及完整条件，复制到当前workflow为candidate，保留provenance，不复制正式结论或receipt绑定。原记录过期/撤销/脚本变化拒绝。重复request_id只返回原候选；再次正式验证必须使用当前工作流回执。
+route: POST /assistant/workflows/{workflow_id}/calibration-reuse
+risk: write
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    reuse:
+      type: object
+      additionalProperties: false
+      properties:
+        source_workflow_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        source_calibration_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        calibration_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        unit:
+          type: string
+          minLength: 1
+          maxLength: 128
+        source_ref:
+          type: string
+          minLength: 1
+          maxLength: 128
+        source_revision:
+          type: integer
+          minimum: 1
+        scope:
+          type: object
+          additionalProperties: false
+          properties:
+            path_id:
+              type: string
+              minLength: 1
+              maxLength: 256
+            uncertainty:
+              type: string
+              minLength: 1
+              maxLength: 256
+            app_id:
+              type: string
+              minLength: 1
+              maxLength: 256
+            platform:
+              type: string
+              minLength: 1
+              maxLength: 256
+            environment:
+              type: string
+              minLength: 1
+              maxLength: 256
+            surface:
+              type: string
+              minLength: 0
+              maxLength: 256
+            build:
+              type: string
+              minLength: 1
+              maxLength: 256
+            role:
+              type: string
+              minLength: 1
+              maxLength: 256
+            tenant:
+              type: string
+              minLength: 1
+              maxLength: 256
+            locale:
+              type: string
+              minLength: 1
+              maxLength: 256
+            feature_flags_hash:
+              type: string
+              minLength: 1
+              maxLength: 256
+            inputs_hash:
+              type: string
+              minLength: 1
+              maxLength: 256
+          required:
+          - path_id
+          - uncertainty
+          - app_id
+          - platform
+          - environment
+          - surface
+          - build
+          - role
+          - tenant
+          - locale
+          - feature_flags_hash
+          - inputs_hash
+      required:
+      - source_workflow_id
+      - source_calibration_id
+      - calibration_id
+      - request_id
+      - unit
+      - source_ref
+      - source_revision
+      - scope
+  required:
+  - workflow_id
+  - reuse
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

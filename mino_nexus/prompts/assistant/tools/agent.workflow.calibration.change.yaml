@@ -1,0 +1,69 @@
+id: agent.workflow.calibration.change
+title: 登记依赖变更并失效校准
+description: 读取设计/产品/代码/定位内容得到新SHA256后提交证据，按旧hash CAS、request_id幂等。在本人同项目工作流传播失效，不改冻结源文、覆盖率、报告、正式PASS或资源隔离。仅登记观察到的变更，不声称自动监听Figma或Git。
+route: POST /assistant/workflows/{workflow_id}/calibration-change
+risk: write
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    change:
+      type: object
+      additionalProperties: false
+      properties:
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        dependency:
+          type: object
+          additionalProperties: false
+          properties:
+            kind:
+              type: string
+              enum:
+              - design
+              - product
+              - code
+              - locator
+            reference:
+              type: string
+              minLength: 1
+              maxLength: 2000
+            content_hash:
+              type: string
+              pattern: ^[a-f0-9]{64}$
+          required:
+          - kind
+          - reference
+          - content_hash
+        expected_hash:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        evidence:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 2000
+      required:
+      - request_id
+      - dependency
+      - expected_hash
+      - evidence
+  required:
+  - workflow_id
+  - change
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

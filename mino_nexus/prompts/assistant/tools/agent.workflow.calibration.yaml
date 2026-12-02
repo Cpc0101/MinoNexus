@@ -1,0 +1,217 @@
+id: agent.workflow.calibration
+title: 记录来源与执行路径差异
+description: 原工作流内 CAS 差异记录，不生成业务结论或缩小范围。candidate 仅探索；verified 必须绑定同目标、输入和脚本的真实正式
+  PASS 回执。approved_exception 只记录批准来源供新基线使用，不能修改当前预期或 PASS。条件不全拒绝共享，失效用新记录重新验证。
+route: POST /assistant/workflows/{workflow_id}/calibration
+risk: write
+async: false
+version: 1
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    workflow_id: &id001
+      type: string
+      minLength: 1
+      maxLength: 128
+    calibration:
+      type: object
+      additionalProperties: false
+      properties:
+        calibration_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        unit:
+          type: string
+          minLength: 1
+          maxLength: 128
+        source_ref:
+          type: string
+          minLength: 1
+          maxLength: 128
+        expected_revision:
+          type: integer
+          minimum: 0
+        kind:
+          type: string
+          enum:
+          - path_mapping
+          - business_mismatch
+          - source_conflict
+          - environment
+          - automation
+          - approved_exception
+        status:
+          type: string
+          enum:
+          - open
+          - candidate
+          - verified
+          - blocked
+          - invalidated
+          - approved
+        scope:
+          type: object
+          additionalProperties: false
+          properties:
+            path_id:
+              type: string
+              minLength: 1
+              maxLength: 256
+            uncertainty:
+              type: string
+              minLength: 1
+              maxLength: 256
+            app_id:
+              type: string
+              minLength: 1
+              maxLength: 256
+            platform:
+              type: string
+              minLength: 1
+              maxLength: 256
+            environment:
+              type: string
+              minLength: 1
+              maxLength: 256
+            surface:
+              type: string
+              minLength: 0
+              maxLength: 256
+            build:
+              type: string
+              minLength: 1
+              maxLength: 256
+            role:
+              type: string
+              minLength: 1
+              maxLength: 256
+            tenant:
+              type: string
+              minLength: 1
+              maxLength: 256
+            locale:
+              type: string
+              minLength: 1
+              maxLength: 256
+            feature_flags_hash:
+              type: string
+              minLength: 1
+              maxLength: 256
+            inputs_hash:
+              type: string
+              minLength: 1
+              maxLength: 256
+          required:
+          - path_id
+          - uncertainty
+          - app_id
+          - platform
+          - environment
+          - surface
+          - build
+          - role
+          - tenant
+          - locale
+          - feature_flags_hash
+          - inputs_hash
+        expected:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        actual:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        evidence:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 2000
+        receipt_id:
+          type: string
+          maxLength: 256
+        approval_reference:
+          type: string
+          maxLength: 2000
+        expires_at:
+          type: string
+          maxLength: 80
+        affected_units:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          uniqueItems: true
+          items: *id001
+        mapping:
+          type: object
+          additionalProperties: false
+          properties:
+            control:
+              type: string
+              minLength: 1
+              maxLength: 2000
+            flow:
+              type: string
+              minLength: 1
+              maxLength: 2000
+            script_commit:
+              type: string
+              minLength: 1
+              maxLength: 2000
+            constraints:
+              type: string
+              minLength: 1
+              maxLength: 2000
+        dependencies:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              kind:
+                type: string
+                enum:
+                - design
+                - product
+                - code
+                - locator
+              reference:
+                type: string
+                minLength: 1
+                maxLength: 2000
+              content_hash:
+                type: string
+                pattern: ^[a-f0-9]{64}$
+            required:
+            - kind
+            - reference
+            - content_hash
+      required:
+      - calibration_id
+      - request_id
+      - expected_revision
+      - unit
+      - source_ref
+      - kind
+      - status
+      - scope
+      - expected
+      - actual
+  required:
+  - workflow_id
+  - calibration
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true
