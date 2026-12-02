@@ -10,12 +10,14 @@ import json
 import logging
 import hashlib
 import os
+import math
 from typing import Any
 
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
 
 from mino_nexus.core.http_util import bearer
+from mino_nexus.core.bounded_workers import BoundedWorkers, WorkerDeadline, WorkerOverloaded
 from mino_nexus.assistant import store as assistant_store
 from mino_nexus.assistant.assistant_tools import all_tools, run_tool, tool_by_function_name
 
@@ -26,6 +28,58 @@ def function_name(tool_id: str) -> str:
 router = APIRouter(tags=["MCP"])
 
 PROTOCOL = "2025-03-26"
+
+_AUTH_WORKERS = BoundedWorkers("mcp-auth", 4)
+_CONTROL_WORKERS = BoundedWorkers("mcp-control", 4)
+_TOOL_WORKERS = BoundedWorkers("mcp-tools", 8)
+_CONTROL_TOOLS = frozenset({"agent_guide", "tool_search", "agent_task_get", "agent_task_list"})
+
+
+def _dispatch_budget(msg):
+    method = msg.get("method")
+    params = msg.get("params")
+    params = params if isinstance(params, dict) else {}
+    name = params.get("name")
+    args = params.get("arguments")
+    args = args if isinstance(args, dict) else {}
+    if name == "tool_invoke":
+        name = args.get("name")
+        args = args.get("arguments")
+        args = args if isinstance(args, dict) else {}
+    control = method != "tools/call" or (isinstance(name, str) and name in _CONTROL_TOOLS)
+    if control:
+        return _CONTROL_WORKERS, 15.0
+    requested = args.get("timeout_sec")
+    try:
+        requested = float(requested)
+    except (TypeError, ValueError, OverflowError):
+        requested = 0.0
+    timeout = max(120.0, min(requested, 3600.0) + 15.0) if math.isfinite(requested) else 120.0
+    return _TOOL_WORKERS, timeout
+
+
+def _worker_error(rid, exc):
+    unknown = isinstance(exc, WorkerDeadline)
+    result = _rpc_error(rid, -32002 if unknown else -32001,
+                        "MCP worker deadline exceeded" if unknown else "MCP worker capacity exhausted")
+    result["error"]["data"] = {
+        "reason_code": "mcp_outcome_unknown" if unknown else "mcp_overloaded",
+        "pool": str(exc), "operation_started": unknown, "retryable": not unknown,
+        "required_action": "读取原任务回执；禁止自动重放写操作" if unknown else "稍后重试；本次未派发",
+    }
+    return result
+
+
+async def _dispatch_message(uid, msg, token_scope, *, probe=False):
+    pool, timeout = _dispatch_budget(msg)
+    # Labels are fixed categories, never caller-supplied arguments or tokens.
+    label = "control" if pool is _CONTROL_WORKERS else "tool"
+    try:
+        if probe:
+            return await pool.run(_handle, uid, msg, timeout=timeout, label=label)
+        return await pool.run(_handle_owned, uid, msg, token_scope, timeout=timeout, label=label)
+    except (WorkerDeadline, WorkerOverloaded) as exc:
+        return _worker_error(msg.get("id"), exc)
 
 # 有界工具响应减少上下文占用；超出部分改用引用分页读取。
 RESPONSE_BYTES = 65536
@@ -385,23 +439,35 @@ def _unauthorized(request: Request, invalid: bool) -> JSONResponse:
 
 
 async def _authenticate(request: Request, authorization: str) -> tuple[str, bool] | JSONResponse:
+    try:
+        return await _authenticate_token(request, authorization)
+    except (WorkerDeadline, WorkerOverloaded) as exc:
+        # Authentication failure never dispatches an operation.
+        return JSONResponse({"detail": "MCP authentication temporarily unavailable",
+                             "reason_code": "mcp_auth_unavailable", "retryable": True,
+                             "operation_started": False}, status_code=503,
+                            headers={"Retry-After": "2", "Cache-Control": "no-store"})
+
+
+async def _authenticate_token(request: Request, authorization: str) -> tuple[str, bool] | JSONResponse:
     from mino_nexus.platform import mcp_oauth
 
     raw = bearer(authorization)
     if not raw:
         return _unauthorized(request, False)
-    if await asyncio.to_thread(assistant_store.resolve_probe_token, raw):
+    if await _AUTH_WORKERS.run(assistant_store.resolve_probe_token, raw, timeout=10, label="probe-auth"):
         return "system:probe", True
     if raw.startswith("mino_oat_"):
         try:
-            uid = await asyncio.to_thread(
+            uid = await _AUTH_WORKERS.run(
                 mcp_oauth.resolve_access_token, raw, mcp_oauth.canonical_resource(str(request.base_url)),
+                timeout=10, label="oauth-auth",
             )
         except mcp_oauth.OAuthPage:
             return _unauthorized(request, True)
         return (uid, False) if uid else _unauthorized(request, True)
     if raw.startswith("mino_mcp_"):
-        uid = await asyncio.to_thread(assistant_store.resolve_mcp_token, raw)
+        uid = await _AUTH_WORKERS.run(assistant_store.resolve_mcp_token, raw, timeout=10, label="token-auth")
         return (uid, False) if uid else _unauthorized(request, True)
     return _unauthorized(request, True)
 
@@ -436,10 +502,10 @@ async def mcp_post(request: Request, authorization: str = Header(default="")):
             if msg.get("method") not in {"initialize", "ping", "tools/list"}:
                 out.append(_rpc_error(msg.get("id"), -32601, "probe token 仅允许 initialize/ping/tools/list"))
             else:
-                out.append(await asyncio.to_thread(_handle, uid, msg))
+                out.append(await _dispatch_message(uid, msg, "", probe=True))
             continue
         scope = hashlib.sha256(bearer(authorization).encode()).hexdigest()
-        res = await asyncio.to_thread(_handle_owned, uid, msg, scope)
+        res = await _dispatch_message(uid, msg, scope)
         if res is not None:
             out.append(res)
     if not out:
