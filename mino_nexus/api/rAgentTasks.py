@@ -34,6 +34,8 @@ class AgentTaskBody(BaseModel):
     answer: str | None = None
     kind: str | None = None
     reference: str | None = None
+    relation: str | None = None
+    expected_revision: int | None = None
 
 
 def _owner(session):
@@ -84,7 +86,13 @@ def update_agent_task(task_id: str, operation: str, body: AgentTaskBody, sess: d
     if operation == "start":
         return _call(agent_tasks.create, uid, task_id, args.get("title"), args.get("project_id", ""), "external_agent", args.get("scope", ""), args.get("environment", ""), args.get("activity_plan"), args.get("activity_dependencies"), args.get("intent"))
     if operation == "link":
-        return _call(agent_tasks.link, uid, task_id, args.get("kind"), args.get("reference"))
+        return _call(agent_tasks.link, uid, task_id, args.get("kind"), args.get("reference"), args.get("relation"), args.get("event_id"), args.get("expected_revision"))
+    if operation == "unlink":
+        if args.get("expected_revision") is None:
+            raise HTTPException(422, "expected_revision is required for association repair")
+        return _call(agent_tasks.unlink, uid, task_id, args.get("kind"), args.get("reference"), args.get("event_id"), args.get("expected_revision"))
+    if operation == "reconfigure":
+        return _call(agent_tasks.reconfigure, uid, task_id, args)
     if operation not in {"event", "heartbeat", "question", "answer", "acknowledge"}:
         raise HTTPException(404, "Unknown agent operation")
     state = _call(agent_tasks.get, uid, task_id)["data"]

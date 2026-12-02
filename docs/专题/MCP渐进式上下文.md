@@ -38,6 +38,33 @@
 
 ## 回执与用量
 
+### 锁定工作流的绑定恢复
+
+`agent_workflow_get(section=execution|work_package)` 保留旧 `next_action.action=blocked` 和原 `reason_code`；可恢复的绑定缺口另返回结构化 `recovery` / `required_action`（首项同时携带，execution 的其他缺口项带各自 required_action 及 recovery.guide_ref 指向共享 recovery_guides，避免20项重复恢复正文撑爆MCP预算）。`blocked` 仍禁止直接派单，不等于脚本不存在或任务已结束。work package 保留作者原文、源 read_id、工作流 revision 与已有仓库配置；`resources.script_existence=unknown_not_inspected` 明确 Nexus 没有检查本地脚本文件。
+
+- `script_binding_missing`：先 `inspect_existing_repo`，核对原仓库、用例映射和固定 SHA。存在则通过 `agent_workflow_init` 给**同一 workflow_id** 补充经过核验的 reuse_plan，保留原 source_read_id、scope、selection、目标矩阵及已锁定绑定；不是创建新工作流。不存在才编写同一锁定原文中的已有手工用例，不重新设计需求或缩小全集；无法检查仓库时报告实际缺口，不擅自编写。
+- 原 Agent task 为 `execute_only` 时，确认脚本缺失后先调用 `agent_task_reconfigure(task_id,event_id,expected_revision,intent='full',activity_plan,summary)` 审计改模式。task_id 来自原关联任务，revision 来自 `agent_task_get`，不是 workflow revision；保留原活动并在验证前加入 authoring。取得当前 schema、成功写入审计后才编写；接口不可用则保留明确缺口，不能重建任务、重新 start 或直接上报 authoring 绕过限制。封存脚本代次确需变更时另走现有 `agent_workflow_execution(action=revise_script)`，不原地覆盖旧 SHA/结论。
+  - 实际仓库检查证明文件缺失/需修复，但 coverage 已 implemented 或原 authoring 已 complete 时，核对原任务 `authoring_recovery` 的 scope workflow_id/source_read_id 许可；没有许可则对同一原任务审计 full+authoring reconfigure。随后使用 `agent_workflow_start(workflow_id,attempt_id,unit,stage='authoring',action,repair_script=true,evidence=非空实际检查引用)` 开始修复；不是伪造 requirement impact，不解锁 analysis，不改原手工用例、目录身份或扩大 case IDs。新修复仍保留原在途、未知写及预算守卫，完成后需要新的正式回执。
+- 源缺失/身份不一致先 `classify_source_mismatch`：将**用户原消息**的源身份与候选 workflow 的 kind/source_id/generation、文件/表格引用、哈希、read_id、完整用例集合核对。同项目、同标题、最近列表项不证明同任务；首次消息没有 workflow ID 也不等于恢复旧任务。用户明确 HawW12 时不能挑同项目的旧 CSV 工作流，更不能删除用户源筛选使旧 workflow 看似匹配。
+  - `mislinked_workflow`：把错误 scope 关联用 `agent_task_link(kind=workflow,reference=原ID,relation=reference,event_id,expected_revision)` 降为参考，或 `agent_task_unlink(task_id,event_id,kind=workflow,reference=原ID,expected_revision)` 审计解除；每次写前从 `agent_task_get` 取当前 task revision，事件身份稳定。只改关联，不删除旧 workflow/回执，不取消在途 run/解除未知写隔离。核实真正匹配用户源及锁定全集的 workflow 后，再以 `relation=scope` 关联；不能只凭项目/标题选取。源恢复不再默认 resume 错误的候选 ID。
+  - `new_qa_task_without_matching_lock`：明确新 QA 请求且没有已验证匹配锁，才通过 `case_source_list`、`case_source_read` 机器读取**新请求的明确源**，以成功 read_id 与完整 ID 清单 `agent_workflow_init` 锁范围。不继承无关旧 CSV workflow 的 execute_only/selection/revision 限制；本轮任务若误登记 execute_only，编写前审计 reconfigure 为 full。来源注册冲突原样报告，不迁移旧源来消除冲突。
+  - `same_task_source_change`：原任务身份已核实且用户确认真正改源，保留旧锁并报告当前不支持的迁移缺口。HTTP source PUT/confirm_rebind 改注册源/generation，**不改 workflow 的 source_read_id/expected_units**；impact 也只登记影响建议。不得反复 PUT/init 形成死循环，不编造迁移接口。
+  - `same_task_binding_gap`：仅在原任务/源身份确认未变且现有 `PUT /project/{project_id}/case-sources/{source_id}` 可保持旧锁及成功读取时，走 Workbench/已认证 API，传真实 kind/requirement_id/configuration/expected_generation，需要时 confirm_rebind。修复会变更 generation/content/read 或核对一次后仍不匹配就报告缺口。只有用户核实确为请求筛选笔误时才修筛选；CSV/file 与 Feishu/sheets 不因缺绑定互换。
+- `execution_state` 只提供有界在途 attempt / 未知写引用与总数，超过预览量时 `complete=false`，按原工作流分页继续核对。先处理原在途调用和 execution 回执，未知写不重放、隔离不释放；首项的未知写/活动 attempt 不被其他 ready 分项覆盖。恢复不清空原 attempts/task_contexts/receipts。
+- 连续两次无推进读取后停止空转并报告具体缺口，保留 pending 工作，不宣称 completed/cancelled；写结果未知先查询原请求，重复写复用同一身份，明确并发冲突后读取当前 revision 并重新核对同一范围。恢复后按原排序/目标/源筛选重新读取 execution 投影。
+
+### 明确授权复测历史结果
+
+`section=execution|work_package` 可同时传 `rerun_case_ids`（1–1000 个、按 case_order 排序的唯一 ID 列表，与 expected_units 锁定上限一致，不受输出 limit 限制）和本次稳定 `rerun_request_id`。这是人工明确复测的**只读查询**，不派单、不登记新 run、不改旧报告。默认查询继续过滤 closed；复测查询只投影指定锁内 ID。缺授权 ID、重复/越界 ID、批次乱序、报告/游标/非 live section 查询均拒绝。
+
+已 settled 的唯一分项可返回 `next_action.action=run_full_manifest` 及 `run`：固定 plan_part_id/revision/case_matrix、质量绑定、预算和新 client_request_id；复测不能因为旧 disposition=bug 被挡死。请求必须明确覆盖分项全部 case IDs，不隐式扩大到未授权用例；物理逐例排序不能绕过既有 case-serial 限制。尚未 settled、原 part 任一在途或未知写、准备/依赖缺口及 max_full_runs 用尽仍 wait/reconcile/blocked。
+
+client_request_id 由 workflow/source/plan/part/target/SHA 和 rerun_request_id 固定计算，**不含不断增长的 previous_tasks**；同次查询保持一致，另一次复测要新 ID。实际调用既有 `case_run` 后，同 ID 查询核对原 RunAdmission：在途等待，未知仍核对；完整 manifest 已结束但尚未逐行 judged/executed/evidence_bound/receipt_id 或 SHA/目标不匹配时仍 review_formal 与原 task_id。完整当前回执判定后不再重复 review_formal：表格源返回新回执的 writeback_candidates，next_action=writeback；writing/unknown 持久回执（包括同一源行的旧未知写）返回 reconcile_writeback 与原 writeback_id，调用 case_sheet_reconcile 只读核对。全部对应回写 confirmed 后确定转 report；非表格源完整判定直接 report。若旧复测 admission 已被更新完整 run 取代或其他锁定目标未闭合，required_action 明确返回移除 rerun_case_ids/rerun_request_id 的正常 execution 查询；不从旧回执猜结论、不重复派单。调用者保持本次配方及 case_run 的其他目标/资源参数，不能改变内容重用写 ID。旧回执和封存报告保留，最新完整 run 仍按既有规则决定当前结论。
+
+`pending` 是本次全部请求 ID 中尚需 run/wait/review/recovery 的 ID 与 unresolved/unconfirmed 回写 ID 的并集计数，预览截断前计算；不会因历史 closed 而在复测开始时误报 0，完整持久回写确认后才为 0。items/writeback_candidates 仍有界并优先未完成项；233 条完整 manifest 不被 max100 或 limit=1 缩小，前页已确认时继续给后续未确认行。
+
+无 testing_plan 的 legacy 投影返回 `legacy_rerun_requires_original_run_recipe`，只给已匹配目标的原 task_get 引用，要求读取实际配置/输入/固定 SHA 后明确 case_run 复用原配方并使用新 client_request_id；不猜空输入，不冒称存在封存 manifest 或同等有限全量复测准入。
+
 `testing_plan` 的逐例证据留 Workbench，对话只发批次摘要、重要变化和报告链接；legacy 的完整回执按 receipt_id 去重。两者不能混为“每次查询都重发全量回执”。
 
 MCP 回包/审计记录的 `context_usage` 只统计参数和原始载荷字节，`external_agent_tokens=null`。它不是模型 token/费用估算；外层客户端真实用量与 Scout `model/result.usage` 分开核算。

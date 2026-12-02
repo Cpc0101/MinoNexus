@@ -144,7 +144,8 @@ def main():
                 assert not result['isError'], result
                 return json.loads(result['content'][0]['text'])['data']
 
-            with execution_user(owner):
+            with execution_user(owner), patch('mino_nexus.assistant.assistant_reports.configuration',
+                    return_value={'effective_url': 'https://fixture.invalid', 'source': 'fixture'}):
                 app = {'id': 'api-app', 'name': 'API fixture', 'platforms': platform, 'project_id': 'api-project'}
                 env = application_channels(project_env.default_project_env(), [app])
                 channel = next(row for row in env['channels'] if row.get('app_id') == 'api-app')
@@ -264,6 +265,11 @@ def main():
                 assert blocked['case_id'] == 'C1' and blocked['next_action']['reason_code'] == 'script_binding_missing', blocked
                 assert blocked['source_case']['position']['row'] == 3 and blocked['source_case']['text'] == source
                 assert blocked['resources']['script_binding'] == 'missing'
+                assert blocked['required_action']['action'] == 'inspect_existing_repo'
+                assert blocked['resources']['script_existence'] == 'unknown_not_inspected'
+                assert blocked['resources']['repository']['url'] == actual['repo']
+                assert blocked['recovery']['branches']['exists']['workflow_id'] == 'fixture-workflow'
+                assert blocked['recovery']['branches']['missing']['mode_change']['tool'] == 'agent_task_reconfigure'
                 assert blocked['resources']['partial_reuse_available']
                 assert blocked['resources']['declared_datasets'][0]['dataset_ref'] == 'fixture'
                 packet_response = client.get(workflow_url, params={'section': 'work_package', 'quality_context_id': 'fixture-context',
@@ -271,6 +277,10 @@ def main():
                 assert packet_response.status_code == 200, packet_response.text
                 packet = packet_response.json()['data']
                 assert packet['resources']['account_pool']['classification'] == 'availability_only_role_and_login_not_verified'
+                assert packet['required_action'] == blocked['required_action']
+                assert packet['recovery']['locked_scope'] == blocked['recovery']['locked_scope']
+                assert 'rerun_case_ids' not in packet['recovery']['resume']['arguments']
+                assert 'rerun_request_id' not in packet['recovery']['resume']['arguments']
                 assert {x['revision_id']: x['classification'] for x in packet['facts']} == {
                     'fixture-approved': 'approved_scoped_memory', 'fixture-stale': 'stale_or_out_of_scope'}, packet
                 assert packet['resources']['reusable_memory_refs'] == ['fixture-approved'], packet
@@ -294,19 +304,25 @@ def main():
                 assert action['revision'] == actual['revision'] and action['client_request_id']
                 assert action['client_request_id'] == view()['next_action']['client_request_id']
 
-                def dispatch():
+                def dispatch(step=None):
+                    step = step or action
                     return run_cases(app, sn=sn, platform=platform,
                         script_targets=[{'requirement_id': 'API', 'case_ids': ['C1']}], case_matrix=matrix,
-                        revision=action['revision'], env_profile='test', env_surface=channel['id'],
-                        workflow_id='fixture-workflow', plan_part_id=action['part_id'],
+                        revision=step['revision'], env_profile='test', env_surface=channel['id'],
+                        workflow_id='fixture-workflow', plan_part_id=step['part_id'],
                         quality_baseline_id='fixture-quality', plugin_user_id=owner,
-                        client_request_id=action['client_request_id'], async_exec=True)
+                        client_request_id=step['client_request_id'], async_exec=True)
                 receipt = dispatch()
                 task_id = receipt.get('run_id') or receipt['task_id']
                 dispatch_ms = round((time.monotonic() - admission_started) * 1000)
                 waiting = call_mcp('agent_workflow_get', {**scoped_args, 'section': 'execution'}, request_id='fresh-wait')
                 assert waiting['next_action']['action'] == 'wait_formal' and waiting['next_action']['task_id'] == task_id
                 assert waiting['writeback_candidates'] == []
+                rerun_args = {**scoped_args, 'section': 'execution', 'rerun_case_ids': ['C1'],
+                              'rerun_request_id': 'operator-api-retest'}
+                rerun_wait = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-in-flight')
+                assert rerun_wait['next_action']['action'] == 'wait_formal'
+                assert rerun_wait['next_action']['task_id'] == task_id
                 retry = dispatch()
                 assert (retry.get('run_id') or retry['task_id']) == task_id
                 peer.allow_submit.set()
@@ -351,6 +367,44 @@ def main():
                 again = dispatch()
                 assert (again.get('run_id') or again['task_id']) == task_id
                 assert len([cap for cap, _ in peer.calls if cap == 'script.submit']) == before
+                with session_scope() as db:
+                    original_workflow = db.get(AgentWorkflow, (owner, 'fixture-workflow'))
+                    frozen_state, frozen_revision = deepcopy(original_workflow.state), original_workflow.revision
+                retest = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-after-settlement')['next_action']
+                assert retest['action'] == 'run_full_manifest' and retest['run']['case_matrix'] == matrix
+                assert retest['run']['quality_baseline_id'] == 'fixture-quality'
+                assert retest['run']['client_request_id'] == retest['client_request_id']
+                assert retest['client_request_id'] != action['client_request_id']
+                repeated = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-repeat')['next_action']
+                assert repeated == retest
+                assert len([cap for cap, _ in peer.calls if cap == 'script.submit']) == before
+                with session_scope() as db:
+                    after_query = db.get(AgentWorkflow, (owner, 'fixture-workflow'))
+                    assert after_query.state == frozen_state and after_query.revision == frozen_revision
+
+                rerun_receipt = dispatch(retest)
+                task_id = rerun_receipt.get('run_id') or rerun_receipt['task_id']
+                rerun_live = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-admitted')
+                assert rerun_live['next_action']['action'] in {'wait_formal', 'review_formal', 'writeback'}
+                assert rerun_live['pending'] == 1
+                deadline = time.monotonic() + 90
+                while time.monotonic() < deadline:
+                    rerun_doc = run_store.get(task_id)
+                    get_registry().get_node('apifixture').last_seen = time.time()
+                    if rerun_doc and not run_store.task_is_live(rerun_doc):
+                        break
+                    time.sleep(.1)
+                else:
+                    raise AssertionError('authorized rerun did not complete')
+                assert all(passed(case, rerun_doc) for case in rerun_doc['cases'])
+                rerun_reviewed = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-reviewed')
+                assert rerun_reviewed['next_action']['action'] == 'writeback' and rerun_reviewed['pending'] == 1
+                assert rerun_reviewed['writeback_candidates'][0]['task_ids'] == [task_id]
+                rerun_submit_count = len([cap for cap, _ in peer.calls if cap == 'script.submit'])
+                rerun_again = dispatch(retest)
+                assert (rerun_again.get('run_id') or rerun_again['task_id']) == task_id
+                assert len([cap for cap, _ in peer.calls if cap == 'script.submit']) == rerun_submit_count
+                assert call_mcp('agent_workflow_get', rerun_args, request_id='rerun-reviewed-repeat') == rerun_reviewed
 
                 class SheetFixture:
                     def __init__(self):
@@ -413,6 +467,9 @@ def main():
                     assert unknown['status'] == 'unknown', unknown
                     observed = view(writeback_case_id='C1')['writeback_candidates'][0]['writeback']
                     assert observed['writeback_id'] == unknown['writeback_id'] and observed['status'] == 'unknown'
+                    rerun_unknown = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-write-unknown')
+                    assert rerun_unknown['pending'] == 1 and rerun_unknown['next_action']['action'] == 'reconcile_writeback'
+                    assert rerun_unknown['required_action']['arguments']['writeback_id'] == unknown['writeback_id']
                     stored = call_mcp('case_sheet_reconcile', {'workflow_id': 'fixture-workflow', 'case_id': 'C1'},
                                       request_id='fresh-reconcile')['items']
                     assert len(stored) == 1 and stored[0]['writeback_id'] == unknown['writeback_id']
@@ -428,6 +485,11 @@ def main():
                     assert sheet.cells['A3']['cell_styles']['font_color'] == '#008000'
                     assert apply(owner, 'fixture-workflow', 'C1', body)['status'] == 'confirmed'
                     assert sheet.calls.count('+batch-update') == 1
+                    completed_rerun = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-durable-completion')
+                    assert completed_rerun['pending'] == 0 and completed_rerun['next_action']['action'] == 'report'
+                    assert completed_rerun['writeback_candidates'][0]['writeback']['status'] == 'confirmed'
+                    assert call_mcp('agent_workflow_get', rerun_args, request_id='rerun-completed-repeat') == completed_rerun
+                    assert len([cap for cap, _ in peer.calls if cap == 'script.submit']) == rerun_submit_count
                 write_ms = round((time.monotonic() - write_started) * 1000)
                 assert not list(root.rglob('.git')) and not list(root.rglob('source.zip'))
                 result = {'ok': True, 'platform': platform, 'target_requests': 2, 'matrix_instances': 2, 'fixture_metrics_ms': {
@@ -438,6 +500,8 @@ def main():
                     'request_id_no_reexecution', 'tail_first_via_locked_sheet', 'fresh_work_package_missing_script',
                     'partial_reuse_and_expired_memory', 'partial_matrix_not_writeable', 'assistant_http_and_mcp_routes',
                     'live_projection_does_not_reserve_sqlite_writer',
+                    'explicit_rerun_mcp_array_roundtrip_no_dispatch_stable_request',
+                    'rerun_review_writeback_reconcile_durable_non_looping_completion',
                     'simulated_sheet_timeout_recovered_no_resend', 'unjudged_no_write', 'moved_row_no_write',
                     'manual_cell_preserved', 'durable_receipt_visible_to_fresh_reader',
                     'nexus_no_script_checkout_or_report_bytes']}

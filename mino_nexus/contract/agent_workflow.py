@@ -194,10 +194,11 @@ def _unit_state(attempts: list[dict], unit: str) -> dict:
                          if attempt["stage"] == "verification"), None)
     verification_index = next((index for index, attempt in reversed(unit_attempts)
                                if attempt["stage"] == "verification"), -1)
+    repair_index = max((index for index, attempt in unit_attempts if attempt.get('repair_script')), default=-1)
     formal_verified = bool(
         implemented
         and verification
-        and verification_index > authoring_done
+        and verification_index > max(authoring_done, repair_index)
         and verification["outcome"] == "complete"
         and verification["task_id"]
     )
@@ -207,7 +208,7 @@ def _unit_state(attempts: list[dict], unit: str) -> dict:
         preparation_index,
         verification_index if verification and verification["outcome"] == "complete" else -1,
     )
-    path_validated = bool(implemented and validation_index > authoring_done)
+    path_validated = bool(implemented and validation_index > max(authoring_done, repair_index))
     terminal = latest["outcome"] in TERMINAL_STATUSES
     if terminal:
         status = latest["outcome"]
@@ -296,6 +297,81 @@ def pending_impact_units(state: dict) -> set[str]:
     return pending
 
 
+def _script_repair_attempts(state):
+    latest = {}
+    for attempt in state['attempts']:
+        if attempt['stage'] == 'authoring' and (attempt.get('repair_script') or attempt['unit'] in latest):
+            latest[attempt['unit']] = attempt
+    return latest
+
+
+def _fresh_script_receipt(state, attempt, row):
+    finished = attempt.get('finished_at')
+    context = (state.get('task_contexts') or {}).get(row.get('task_id')) or {}
+    admitted = context.get('admitted_at')
+    return bool(attempt.get('outcome') == 'complete' and finished and admitted
+                and context.get('sequence', 0) > attempt.get('repair_admission_sequence', 0)
+                and _time(admitted) >= _time(finished))
+
+
+def _mask_script_receipts(state, receipts, repairs):
+    for unit, attempt in repairs.items():
+        for row in receipts.get(unit, []):
+            if not _fresh_script_receipt(state, attempt, row):
+                row.update(judged=False, script_repair_stale=True)
+
+
+def _pending_script_repairs(state, receipts, planned):
+    """Every required admission must postdate the latest repair completion."""
+    pending = {}
+    for unit, attempt in _script_repair_attempts(state).items():
+        rows = list(receipts.get(unit) or [])
+        if planned:
+            parts = {p['part_id'] for p in state['testing_plan']['parts']
+                     if any(r['case_id'] == unit for r in p['rows'])}
+            for part in planned['parts']:
+                if part['part_id'] in parts:
+                    required = [r for r in part['receipts'] if r['unit'] == unit]
+                    rows.extend(required or [{}])
+        if not rows or not all(_fresh_script_receipt(state, attempt, row) for row in rows):
+            pending[unit] = attempt
+    return pending
+
+
+def _repair_plan_progress(state, planned, repairs):
+    """Keep historical receipt identities, but exclude stale script judgments."""
+    affected = {p['part_id']: {r['case_id'] for r in p['rows']} & repairs.keys()
+                for p in state['testing_plan']['parts']}
+    for part in planned['parts']:
+        units = affected[part['part_id']]
+        if not units:
+            continue
+        stale_units = set()
+        for row in part['receipts']:
+            if row['unit'] in units and not _fresh_script_receipt(state, repairs[row['unit']], row):
+                row.update(judged=False, script_repair_stale=True)
+                stale_units.add(row['unit'])
+        if not stale_units:
+            continue
+        part['script_repairs_pending'] = sorted(stale_units)
+        part.update(testing_closed=False, all_verified=False)
+        part['judged'] = sum(bool(r.get('judged') and r.get('evidence_bound')
+                                  and not r.get('resource_isolated') and not r.get('business_baseline_pending')
+                                  and r.get('execution_started') != 'unknown') for r in part['receipts'])
+        part['passed'] = sum(bool(r.get('judged') and r.get('evidence_bound')
+                                  and r.get('status') == 'passed' and r.get('disposition') == 'verified')
+                             for r in part['receipts'])
+        part['remaining'] = part['expected'] - part['judged']
+    if any(affected.values()):
+        planned.update(testing_closed=False, all_verified=False, requirement_all_verified=False,
+                       judged=sum(p['judged'] for p in planned['parts']),
+                       passed=sum(p['passed'] for p in planned['parts']))
+        # An unfinished repair cannot advertise a frozen-script dispatch.
+        active = {pid for pid, units in affected.items()
+                  if any(repairs[u].get('outcome') != 'complete' for u in units)}
+        planned['next_actions'] = [a for a in planned['next_actions'] if a['part_id'] not in active]
+
+
 def coverage(state: dict) -> dict:
     scope = _scope(state)
     expected = state["expected_units"] if "expected_units" in state else state["units"]
@@ -307,7 +383,20 @@ def coverage(state: dict) -> dict:
     kinds = {unit: _effective(attempts, unit, observed, state.get("execution_receipts")) for unit in expected}
     from mino_nexus.contract.workflow_results import obligation_progress, receipt_index
     receipts = receipt_index(state)
+    from mino_nexus.contract.testing_plan import progress as testing_progress
+    planned = testing_progress(state)
+    repairs = _pending_script_repairs(state, receipts, planned)
+    for unit, attempt in repairs.items():
+        kinds[unit] = 'script_rerun' if attempt.get('outcome') == 'complete' else 'script_repair'
+    _mask_script_receipts(state, receipts, repairs)
     obligations = obligation_progress(state)
+    if repairs:
+        for atom in obligations['items']:
+            if atom['unit'] in repairs and not _fresh_script_receipt(state, repairs[atom['unit']], atom):
+                atom.update(status='not_run', script_repair_stale=True)
+        obligations['pending'] = [deepcopy(a) for a in obligations['items'] if a['status'] not in {'pass', 'fail'}]
+        for status in ('pass', 'fail', 'unknown', 'not_run'):
+            obligations['counts'][status] = sum(a['status'] == status for a in obligations['items'])
     pending_dependencies = [d for d in state.get('dependencies', []) if d['status'] != 'resolved']
     pending_units = {d['unit'] for d in pending_dependencies}
     pending_by_unit, dependencies_by_unit = {}, {}
@@ -367,9 +456,8 @@ def coverage(state: dict) -> dict:
     testing_closed = (not smoke and bool(expected) and all(closed.values())
                       and not any(not a.get("outcome") for a in attempts) and not any(
         a.get("write_outcome") == "unknown" and a["attempt_id"] not in state.get("resolutions", {}) for a in attempts))
-    from mino_nexus.contract.testing_plan import progress as testing_progress
-    planned = testing_progress(state)
     if planned:
+        _repair_plan_progress(state, planned, repairs)
         from mino_nexus.contract.testing_plan import required_units
         applicable_units = required_units(state)
         missing = [u for u in missing if u in applicable_units]
@@ -403,6 +491,7 @@ def coverage(state: dict) -> dict:
         "accepted_differences": groups["accepted_difference"],
         "script_repair": groups["script_repair"],
         "script_rerun": groups["script_rerun"],
+        "script_repairs_pending": sorted(repairs),
         "source_repair": groups["source_repair"],
         "prepare_units": groups["precondition_creatable"],
         "historical_units": groups["precondition_historical"],
@@ -553,6 +642,9 @@ def summary(state: dict, now: str | None = None) -> dict:
         requests.append({"unit": "source-drafting", "attempt_id": draft[-1]["attempt_id"], **deepcopy(draft[-1]["help_request"])})
     progress = coverage(state)
     locked_scope = _scope(state)
+    current_receipts = receipt_index(state)
+    repairs = _script_repair_attempts(state)
+    _mask_script_receipts(state, current_receipts, {u: repairs[u] for u in progress['script_repairs_pending']})
     result = {"workflow_id": state["workflow_id"], "scope": state["scope"],
             "scope_kind": locked_scope["kind"], "selection": deepcopy(state.get("selection")),
             "requirement_id": state.get("requirement_id", ""),
@@ -566,7 +658,7 @@ def summary(state: dict, now: str | None = None) -> dict:
             "help_requests": [{**r, "answer": state.get("answers", {}).get(r["attempt_id"])} for r in requests],
             "task_contexts": deepcopy(state.get("task_contexts", {})),
             "contexts": deepcopy(state.get("contexts", [])), "reports": deepcopy(state.get("reports", [])),
-            "target_matrix": deepcopy(state.get("target_matrix", [])), "execution_receipts": receipt_index(state),
+            "target_matrix": deepcopy(state.get("target_matrix", [])), "execution_receipts": current_receipts,
             "findings": deepcopy(state.get("findings", [])),
             "closeout": state.get("closeout", ""),
             "review_note": state.get("review_note", ""),
@@ -1068,11 +1160,14 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         unit, stage = text(args.get("unit"), "unit", 128), args.get("stage")
         action, blocker = text(args.get("action"), "action", 500), text(args.get("blocker", ""), "blocker", required=False)
         writes = args.get("writes", False)
+        repair_script = args.get('repair_script', False)
         expected = state["expected_units"] if "expected_units" in state else state["units"]
         if unit not in expected or stage not in STAGES or type(writes) is not bool:
             raise ValueError("Invalid unit, stage or writes")
+        if type(repair_script) is not bool or repair_script and (stage != 'authoring' or not evidence):
+            raise ValueError('repair_script requires authoring and nonempty evidence')
         if attempt:
-            if (attempt["unit"], attempt["stage"], attempt["action"], attempt["writes"]) != (unit, stage, action, writes):
+            if (attempt["unit"], attempt["stage"], attempt["action"], attempt["writes"], attempt.get('repair_script', False)) != (unit, stage, action, writes, repair_script):
                 raise ValueError("Attempt ID already belongs to a different investigation")
             return state, {"allowed": False, "reason": "attempt_exists", "attempt": attempt, "next": "read_existing_attempt"}
         active = next((a for a in state["attempts"] if a["unit"] == unit and not a["outcome"]), None)
@@ -1080,10 +1175,26 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             return state, {"allowed": False, "reason": "attempt_in_progress", "attempt_id": active["attempt_id"], "time_budget": time_budget(state, now),
                            "requires_visible_receipt": bool(time_budget(state, now)["overdue_attempts"]),
                            "next": "read_existing_attempt"}
+        repairing = stage == 'authoring' and (repair_script or unit in _script_repair_attempts(state))
+        unknown = [a for a in summary(state)["unresolved_writes"] if a["unit"] == unit]
+        if (writes or repairing) and unknown:
+            return state, {"allowed": False, "reason": "write_outcome_unknown", "attempts": unknown, "next": "reconcile_existing_task"}
+        if repairing:
+            rows = list((state.get('execution_receipts') or {}).get(unit, []))
+            rows += [r for values in state.get('testing_run_receipts', {}).values() for r in values if r['unit'] == unit]
+            if any(r.get('resource_isolated') or r.get('business_baseline_pending')
+                   or r.get('execution_started') == 'unknown' for r in rows):
+                return state, {'allowed': False, 'reason': 'write_outcome_unknown',
+                               'next': 'reconcile_existing_task'}
+            pending = sorted({r['task_id'] for r in rows if r.get('task_id')
+                              and r.get('status') in {'pending', 'queued', 'running'}})
+            if pending:
+                return state, {'allowed': False, 'reason': 'formal_execution_in_progress',
+                               'task_ids': pending, 'next': 'read_existing_task'}
         # A sealed source plus fully implemented scripts means design work is a
         # rerun, not a redesign. Only a declared change re-opens analysis for the
         # units it names; verified units never re-enter analysis.
-        if stage in {"analysis", "authoring"}:
+        if stage in {"analysis", "authoring"} and not repair_script:
             progress = coverage(state)
             entries = [row for row in progress["next_actions"] if row["unit"] == unit]
             impacted = pending_impact_units(state)
@@ -1093,9 +1204,6 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                                "next": "case_run" if progress["verification_missing"] else "report",
                                "coverage": progress,
                                "message": "用例范围已锁定且该用例脚本已齐备：直接 case_run 复用现有工作流，不要再进入分析或编写。需求变化先 agent_workflow_execution(action=impact) 登记影响，再只修订受影响用例；脚本缺陷只修脚本。"}
-        unknown = [a for a in summary(state)["unresolved_writes"] if a["unit"] == unit]
-        if writes and unknown:
-            return state, {"allowed": False, "reason": "write_outcome_unknown", "attempts": unknown, "next": "reconcile_existing_task"}
         timing = time_budget(state, now)
         stage_spent = next((row["used_sec"] for row in timing["stages"] if row["unit"] == unit and row["stage"] == stage), 0)
         over_reference = timing["exhausted"] or stage_spent >= timing["stage_limit_sec"]
@@ -1116,6 +1224,7 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         state["delivery_status"] = "in_progress"
         state["units"] = sorted(set(state["units"]) | {unit})
         state["attempts"].append({"attempt_id": attempt_id, "unit": unit, "stage": stage, "action": action, "writes": writes,
+                                  **({'repair_script': True} if repair_script else {}),
                                   "blocker": blocker, "evidence": evidence, "task_id": "", "outcome": "", "write_outcome": "known",
                                   "disposition": "", "note": "", "started_at": now, "finished_at": ""})
         return state, {"allowed": True, "attempt_id": attempt_id, "stage_remaining": state["stage_budget"] - stage_used - 1,
@@ -1169,6 +1278,10 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                 raise ValueError("Finished attempt is immutable")
         else:
             attempt.update(values, finished_at=now)
+            if attempt['stage'] == 'authoring' and outcome == 'complete' and any(
+                    a['unit'] == attempt['unit'] and a.get('repair_script') for a in state['attempts']):
+                attempt['repair_admission_sequence'] = max((c.get('sequence', 0)
+                    for c in state.get('task_contexts', {}).values()), default=0)
         if isinstance(args.get("finding"), dict):
             _store_finding(state, args["finding"], now)
         from mino_nexus.contract.workflow_delivery import seal_report

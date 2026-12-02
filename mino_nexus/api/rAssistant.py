@@ -48,6 +48,7 @@ class WorkflowBody(BaseModel):
     stage: str | None = None
     action: str | None = None
     writes: bool | None = None
+    repair_script: bool | None = None
     evidence: list[str] | None = None
     blocker: str | None = None
     outcome: str | None = None
@@ -91,10 +92,19 @@ def get_workflow(workflow_id: str, section: str = '', cursor: str = '', report_i
                  limit: int = Query(20, ge=1, le=100), case_order: str = 'locked',
                  environment: str = '', app_id: str = '', surface: str = '', writeback_case_id: str = '',
                  expected_sheet_id: str = '', expected_spreadsheet_token: str = '', quality_context_id: str = '',
+                 rerun_case_ids: list[str] | None = Query(None, min_length=1, max_length=1000),
+                 rerun_request_id: str = Query('', max_length=128),
                  sess: dict = Depends(current_session)):
+    from mino_nexus.assistant.workflow_execution_view import validate_rerun_query
+    try:
+        validate_rerun_query({'section': section, 'cursor': cursor, 'report_id': report_id,
+                             'rerun_case_ids': rerun_case_ids, 'rerun_request_id': rerun_request_id})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _workflow(_uid(sess), workflow_id, 'get', {'quality_context_id': quality_context_id, 'section': section, 'cursor': cursor, 'limit': limit, 'report_id': report_id,
         'case_order': case_order, 'environment': environment, 'app_id': app_id, 'surface': surface, 'writeback_case_id': writeback_case_id,
-        'expected_sheet_id': expected_sheet_id, 'expected_spreadsheet_token': expected_spreadsheet_token})
+        'expected_sheet_id': expected_sheet_id, 'expected_spreadsheet_token': expected_spreadsheet_token,
+        'rerun_case_ids': rerun_case_ids, 'rerun_request_id': rerun_request_id})
 
 
 class SheetWritebackBody(BaseModel):

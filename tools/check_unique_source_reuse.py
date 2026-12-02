@@ -7,6 +7,7 @@ never close the requirement, reuse plans bound to source hash/scope/env, and
 smoke-to-full promotion. No device dispatch and no repository test files.
 """
 from copy import deepcopy
+from json import dumps
 import os
 import sys
 import tempfile
@@ -36,7 +37,7 @@ def main():
         assert Path(engine.url.database).resolve().parent == Path(root).resolve()
         from mino_nexus.api.rCaseSources import SourceBody
         from mino_nexus.assistant.agent_workflow import operate
-        from mino_nexus.assistant.workflow_execution_view import _writeback
+        from mino_nexus.assistant.workflow_execution_view import _next, _recovery, _writeback, project
         from mino_nexus.casework import case_sources
         from mino_nexus.casework.workflow_gate import RunScopeRejected, require_run_scope
         from mino_nexus.contract.agent_workflow import coverage, transition
@@ -45,6 +46,7 @@ def main():
         from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
         from mino_nexus.models.project import Project
         from mino_nexus.models.project_requirement import ProjectRequirement
+        from mino_nexus.models.project_script_repo import ProjectScriptRepo
         from mino_nexus.platform.identity import execution_user
 
         AT = '2026-11-30T00:00:00Z'
@@ -75,6 +77,7 @@ def main():
         # 3. Two sources bound to the same requirement conflict.
         with session_scope() as db:
             db.add(Project(id='p', name='offline', created_by='owner'))
+            db.add(ProjectScriptRepo(project_id='p', url='https://fixture.invalid/repo.git', branch='locked'))
             db.add(ProjectRequirement(uid='pr1', project_id='p', requirement_id='REQ', title='REQ',
                                       source_url='', cases_url='', app_ids=[], revision=1,
                                       created_by='owner', created_at=AT, updated_at=AT))
@@ -168,8 +171,112 @@ def main():
             assert [item['case_id'] for item in first['items']] == ['C00', 'C79'], first
             assert first['next_action']['source_position']['row'] == 81
             assert first['next_action']['reason_code'] == 'script_binding_missing'
+            assert first['next_action']['action'] == 'blocked'
+            assert first['required_action']['action'] == 'inspect_existing_repo'
+            recovery = first['recovery']
+            assert recovery == first['next_action']['recovery']
+            assert recovery['script_existence'] == 'unknown_not_inspected'
+            assert recovery['branches']['exists']['tool'] == 'agent_workflow_init'
+            assert recovery['branches']['exists']['workflow_id'] == 'w-exec'
+            missing = recovery['branches']['missing']
+            assert missing['action'] == 'author_existing_manual_cases'
+            mode = missing['mode_change']
+            assert mode['tool'] == 'agent_task_reconfigure' and mode['arguments']['intent'] == 'full'
+            assert set(mode['required_arguments']) == {
+                'task_id', 'event_id', 'expected_revision', 'intent', 'activity_plan', 'summary'}
+            assert 'agent_task_get' in mode['expected_revision_from']
+            repair = missing['repair_start']
+            assert repair['tool'] == 'agent_workflow_start'
+            assert repair['arguments'] == {'workflow_id': 'w-exec', 'stage': 'authoring', 'repair_script': True}
+            assert 'evidence' in repair['required_arguments'] and 'source_read_id' in repair['permission']
+            assert recovery['retry_policy']['max_no_progress_reads'] == 2
+            assert recovery['retry_policy']['max_conflict_retries'] == 2
+            assert recovery['branches']['unknown']['authoring_allowed'] is False
+            assert recovery['locked_scope']['expected_units_count'] == 80
+            assert recovery['locked_scope']['source_read_id'] == 'read'
+            assert recovery['resume']['arguments']['case_order'] == 'source_desc'
+            bounded = execution(limit=20, case_order='locked')
+            assert len(dumps(bounded, ensure_ascii=False).encode()) < 60000
+            assert bounded['items'][1]['recovery']['guide_ref'] == 'recovery_guides.script_binding_missing'
+            assert bounded['recovery_guides']['script_binding_missing']['branches']['exists']['tool'] == 'agent_workflow_init'
             assert first['selected'] == len(original['expected_units'])
-            assert execution(expected_sheet_id='tab')['next_action']['reason_code'] == 'workflow_writeback_source_mismatch'
+            wrong_source = execution(expected_sheet_id='tab')
+            assert wrong_source['next_action']['reason_code'] == 'workflow_writeback_source_mismatch'
+            assert wrong_source['required_action']['action'] == 'classify_source_mismatch'
+            assert wrong_source['recovery']['locked_scope']['source']['kind'] == 'file'
+            branches = wrong_source['recovery']['branches']
+            assert branches['same_task_binding_gap']['binding_api']['confirmation_argument'] == 'confirm_rebind'
+            assert branches['mislinked_workflow']['old_link'][0]['arguments']['relation'] == 'reference'
+            assert branches['mislinked_workflow']['old_link'][1]['tool'] == 'agent_task_unlink'
+            assert 'expected_revision' in branches['mislinked_workflow']['old_link'][1]['required_arguments']
+            assert branches['mislinked_workflow']['bind_verified_match']['arguments']['relation'] == 'scope'
+            assert branches['same_task_source_change']['source_rebind_repairs_workflow_lock'] is False
+            assert branches['new_qa_task_without_matching_lock']['tools'] == [
+                'case_source_list', 'case_source_read', 'agent_workflow_init']
+            assert 'resume' not in wrong_source['recovery'], 'never loop on the mismatched candidate'
+            haw = execution(expected_spreadsheet_token='HawW12', section='work_package')
+            assert haw['required_action']['requested_source_constraints']['expected_spreadsheet_token'] == 'HawW12'
+            assert haw['recovery']['scope_binding'] == 'unverified_candidate_not_current_task_scope'
+            with execution_user('owner'):
+                packet = execution(section='work_package')
+            assert packet['source_case']['text'] == canonical['case_sources']['C00']['text']
+            assert packet['required_action'] == first['required_action'] and packet['recovery'] == recovery
+            assert packet['resources']['script_binding'] == 'missing'
+            assert packet['resources']['script_existence'] == 'unknown_not_inspected'
+            assert packet['resources']['repository'] == {'url': 'https://fixture.invalid/repo.git',
+                'branch': 'locked', 'classification': 'configured_not_inspected'}
+            assert packet['revision'] == first['revision'] and packet['source_read_id'] == 'read'
+            with session_scope() as db:
+                stored = deepcopy(db.get(AgentWorkflow, ('owner', 'w-exec')).state)
+                snapshot = deepcopy(stored)
+                view_args = {'case_order': 'source_desc', 'environment': 'pre', 'limit': 1}
+                pending = project(stored, {'revision': 0, 'coverage': coverage(stored),
+                    'unresolved_writes': [{'unit': 'C00', 'attempt_id': 'unknown', 'task_id': 'original-run'}]},
+                    owner='owner', db=db, args=view_args)
+                assert pending['next_action']['reason_code'] == 'reconcile_original_attempt'
+                assert 'recovery' not in pending and pending['execution_state']['unresolved_write_count'] == 1
+                assert stored == snapshot, 'recovery projection must not mutate workflow state'
+                active = deepcopy(stored)
+                active['attempts'] = [{'unit': 'C00', 'attempt_id': 'active', 'stage': 'authoring', 'outcome': ''}]
+                active_view = project(active, {'revision': 0, 'coverage': coverage(stored)},
+                                      owner='owner', db=db, args=view_args)
+                assert active_view['next_action']['reason_code'] == 'workflow_attempt_in_progress'
+                assert 'recovery' not in active_view
+                row = {'case_id': 'C00', 'target': target}
+                assert _next(stored, row, {}, {}, [{'task_id': 'original-run', 'status': 'running'}],
+                             case_serial=True) == {'action': 'wait_formal', 'task_id': 'original-run'}
+                for flag in ('resource_isolated', 'business_baseline_pending', 'execution_started'):
+                    receipt = {flag: 'unknown' if flag == 'execution_started' else True}
+                    assert _next(stored, row, {}, {}, [receipt], case_serial=True)['reason_code'] == 'reconcile_original_attempt'
+                mismatched = deepcopy(stored)
+                mismatched['reuse_plan'] = {'envs': {'pre': plan(content='d' * 64, cases={})}}
+                assert _next(mismatched, row, {}, {}, [], case_serial=True)['reason_code'] == 'workflow_reuse_plan_source_mismatch'
+                sealed = deepcopy(stored)
+                sealed['reuse_plan'] = {'envs': {'pre': plan(scope='environment')}}
+                sealed['testing_plan'] = {'plan_hash': 'sealed', 'parts': [
+                    {'part_id': cid, 'target': target, 'script_commit': 'a' * 40,
+                     'rows': [{'case_id': cid, 'inputs_hash': ''}]} for cid in units[:2]]}
+                sealed_progress = coverage(stored)
+                sealed_progress['testing_plan'] = {'next_actions': [{'part_id': 'C01'}]}
+                safe = project(sealed, {'revision': 0, 'coverage': sealed_progress,
+                    'unresolved_writes': [{'unit': 'C00', 'attempt_id': 'unknown', 'task_id': 'original-run'}]},
+                    owner='owner', db=db, args={'case_order': 'locked', 'environment': 'pre', 'limit': 1})
+                assert safe['next_action']['reason_code'] == 'reconcile_original_attempt', safe
+                for kind in ('file', 'sheets'):
+                    source_state = {**stored, 'source': {**stored['source'], 'kind': kind}}
+                    for reason in ('workflow_source_unverified', 'workflow_scope_source_mismatch',
+                                   'workflow_source_identity_mismatch', 'workflow_reuse_plan_source_mismatch'):
+                        guide = _recovery(source_state, {'action': 'blocked', 'reason_code': reason}, {})
+                        assert guide['required_action']['action'] == 'classify_source_mismatch'
+                        assert guide['locked_scope']['source']['kind'] == kind
+                        assert guide['automatic'] is False
+            mutate_workflow(lambda state: state.update(source_read_id='missing-read'), 'w-exec')
+            early = execution(section='work_package')
+            assert early['next_action']['reason_code'] == 'workflow_source_unverified'
+            assert early['required_action']['action'] == 'classify_source_mismatch'
+            assert early['recovery']['locked_scope']['source_read_id'] == 'missing-read'
+            mutate_workflow(lambda state: state.update(source_read_id='read'), 'w-exec')
+            results.append('structured same-scope recovery, audited mode guidance, source identity, active/unknown safety, read-only work package')
             fixed = 'a' * 40
             make_workflow('w-exec', [dict(plan(), script_revision=fixed)])
             mutate_workflow(lambda state: state.update(source=canonical['source']), 'w-exec')
@@ -177,6 +284,10 @@ def main():
             next_action = pinned['next_action']
             assert next_action['case_id'] == 'C00' and next_action['action'] == 'run_formal', next_action
             assert next_action['revision'] == fixed and next_action['script_targets'][0]['case_ids'] == ['C00']
+            legacy_rerun = execution(section='execution', rerun_case_ids=['C00'], rerun_request_id='explicit-legacy')
+            assert legacy_rerun['next_action']['reason_code'] == 'legacy_rerun_requires_original_run_recipe'
+            assert legacy_rerun['required_action']['tool'] == 'task_get'
+            assert 'run' not in legacy_rerun['next_action']
             def pinned_scope(revision):
                 return require_run_scope('owner', 'w-exec', project_id='p', environment='pre',
                                          targets=[{'case_ids': ['C00']}], revision=revision)

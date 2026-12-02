@@ -48,6 +48,7 @@ def main():
         canonical = {'read_id':'fixture-read','content_hash':'b'*64,'requirement_id':'REQ','project_id':'fixture-project','expected_units':['A','B'],
             'source':{'kind':'fixture','reference':'offline','requirement_id':'REQ','content_hash':'b'*64},
             'case_sources':{cid:{'text':{**source_text,'case_id':cid},'text_hash':digest({**source_text,'case_id':cid})} for cid in ['A','B']}}
+        canonical['source_positions'] = {cid: {'row': index + 2, 'sheet_id': ''} for index, cid in enumerate(['A', 'B'])}
         decisions = [{'case_id':cid,'status':'applicable','reason':'','reference':''} for cid in ['A','B']]
         raw = {'version':1,'review_ref':'fixture-user-scope','ordering':'priority', 'scopes':[{'target':target,'cases':decisions}],
             'parts':[{'part_id':'suite','title':'用例全量','kind':'case_suite','priority':10,'depends_on':[], 'target':target,
@@ -185,6 +186,276 @@ def main():
             check('product failure cannot be all green',not failed_view['coverage']['all_verified'])
             with session_scope() as db:
                 snapshot=deepcopy(db.get(AgentWorkflow,('fixture-owner','fixture-workflow')).state)
+                revision = db.get(AgentWorkflow, ('fixture-owner', 'fixture-workflow')).revision
+                run_count = db.query(AppRegressionRun).count()
+            rerun_query = [('section', 'execution'), ('rerun_case_ids', 'A'), ('rerun_case_ids', 'B'),
+                           ('rerun_request_id', 'operator-retest-1')]
+            check('default closed view still filters historical failure',
+                  client.get(base, params={'section': 'execution'}).json()['data']['next_action']['action'] == 'report')
+            response = client.get(base, params=rerun_query)
+            check('explicit ordered rerun query accepted', response.status_code == 200)
+            retest = response.json()['data']['next_action']
+            check('settled failed part exposes full fixed manifest', retest['action'] == 'run_full_manifest'
+                  and retest['run']['script_targets'][0]['case_ids'] == ['A', 'B']
+                  and retest['run']['case_matrix'] == {'A': [{'id': 'A', 'inputs': {}}], 'B': [{'id': 'B', 'inputs': {}}]}
+                  and retest['run']['revision'] == full['revision'] and response.json()['data']['pending'] == 2)
+            check('rerun query idempotent without task history salt',
+                  client.get(base, params=rerun_query).json()['data']['next_action'] == retest)
+            alternate = client.get(base, params=[(k, 'operator-retest-2' if k == 'rerun_request_id' else v)
+                                                 for k, v in rerun_query]).json()['data']['next_action']
+            check('new explicit request yields new client ID', alternate['client_request_id'] != retest['client_request_id'])
+            for values in (
+                {'section': 'execution', 'rerun_case_ids': ['A']},
+                {'section': 'execution', 'rerun_request_id': 'without-cases'},
+                {'section': 'execution', 'rerun_case_ids': ['B', 'A'], 'rerun_request_id': 'unordered'},
+                {'section': 'execution', 'rerun_case_ids': ['outside'], 'rerun_request_id': 'wrong-scope'},
+                {'section': 'execution', 'rerun_case_ids': ['A', 'A'], 'rerun_request_id': 'duplicate'},
+                {'section': 'receipts', 'rerun_case_ids': ['A'], 'rerun_request_id': 'wrong-section'},
+                {'section': 'execution', 'rerun_case_ids': ['A'], 'rerun_request_id': 'report-query', 'report_id': report['report_id']},
+                {'section': 'execution', 'rerun_case_ids': ['A'], 'rerun_request_id': 'cursor-query', 'cursor': 'old'},
+            ):
+                check('invalid rerun query rejected ' + values.get('rerun_request_id', 'missing-ID'),
+                      client.get(base, params=values).status_code == 422)
+            subset = client.get(base, params={'section': 'execution', 'rerun_case_ids': ['A'],
+                                             'rerun_request_id': 'subset'}).json()['data']['next_action']
+            check('rerun never silently widens authorized batch',
+                  subset['reason_code'] == 'workflow_rerun_full_manifest_scope_required'
+                  and subset['required_action']['required_case_ids'] == ['A', 'B'])
+            ordered = client.get(base, params={'section': 'execution', 'rerun_case_ids': ['B', 'A'],
+                'rerun_request_id': 'physical-order', 'case_order': 'source_desc'}).json()['data']['next_action']
+            check('physical ordering cannot bypass full manifest case serialization',
+                  ordered['reason_code'] == 'sealed_plan_not_case_serial')
+            with session_scope() as db:
+                check('rerun GET dispatches and persists nothing', db.query(AppRegressionRun).count() == run_count
+                      and db.get(AgentWorkflow, ('fixture-owner', 'fixture-workflow')).revision == revision
+                      and db.get(AgentWorkflow, ('fixture-owner', 'fixture-workflow')).state == snapshot)
+                from mino_nexus.assistant.workflow_execution_view import project
+                view_args = {'section': 'execution', 'rerun_case_ids': ['A', 'B'], 'rerun_request_id': 'operator-retest-1'}
+                for flag in ('resource_isolated', 'business_baseline_pending', 'execution_started', 'status'):
+                    unsafe_rerun = deepcopy(snapshot)
+                    receipt = unsafe_rerun['testing_run_receipts']['partial-a'][0]
+                    receipt[flag] = 'unknown' if flag == 'execution_started' else 'running' if flag == 'status' else True
+                    projected = project(unsafe_rerun, {'revision': revision, 'coverage': coverage(snapshot)},
+                                        owner='fixture-owner', db=db, args=view_args)
+                    expected = 'wait_formal' if flag == 'status' else 'blocked'
+                    check('rerun reconciles every original part attempt ' + flag, projected['next_action']['action'] == expected)
+                active_rerun = deepcopy(snapshot)
+                active_rerun['attempts'] = [{'unit': 'B', 'attempt_id': 'active', 'stage': 'verification', 'outcome': ''}]
+                active_view = project(active_rerun, {'revision': revision, 'coverage': coverage(snapshot)},
+                                      owner='fixture-owner', db=db, args=view_args)
+                check('rerun does not bypass active peer in full manifest',
+                      active_view['next_action']['reason_code'] == 'workflow_attempt_in_progress')
+                dependency_rerun = deepcopy(snapshot)
+                dependency_rerun['dependencies'] = [{'unit': 'B', 'status': 'unknown'}]
+                dependency_view = project(dependency_rerun, {'revision': revision, 'coverage': coverage(snapshot)},
+                                          owner='fixture-owner', db=db, args=view_args)
+                check('rerun retains admission dependency guard',
+                      dependency_view['next_action']['reason_code'] == 'testing_plan_part_not_ready')
+                ambiguous_rerun = deepcopy(snapshot)
+                ambiguous_rerun['testing_plan']['parts'].append({**deepcopy(ambiguous_rerun['testing_plan']['parts'][0]),
+                                                                'part_id': 'other-part'})
+                ambiguous_view = project(ambiguous_rerun, {'revision': revision, 'coverage': coverage(snapshot)},
+                                         owner='fixture-owner', db=db, args=view_args)
+                check('rerun never guesses between multiple sealed manifests',
+                      ambiguous_view['next_action']['reason_code'] == 'workflow_rerun_part_ambiguous')
+                wrong_revision = deepcopy(snapshot)
+                wrong_revision['reuse_plan']['envs']['test']['script_revision'] = 'd' * 40
+                wrong_revision_view = project(wrong_revision, {'revision': revision, 'coverage': coverage(snapshot)},
+                                              owner='fixture-owner', db=db, args=view_args)
+                check('rerun checks actual pinned reuse revision against sealed part',
+                      wrong_revision_view['next_action']['reason_code'] == 'workflow_reuse_plan_script_revision_mismatch')
+            new_run = make_run('authorized-rerun', ['A', 'B'])
+            new_run['client_request_id'] = retest['client_request_id']
+            check('existing production admission supports settled full-part rerun', admission(snapshot, new_run)['full_manifest'])
+            register_task('fixture-owner', new_run)
+            from mino_nexus.models.run_admission import RunAdmission
+            with session_scope() as db:
+                db.add(AppRegressionRun(run_id='authorized-rerun', owner_user_id='fixture-owner', app_id='fixture-app', payload=new_run))
+                db.add(RunAdmission(id='fixture-rerun-admission', owner_user_id='fixture-owner',
+                    request_id=retest['client_request_id'], request_digest='fixture', run_id='authorized-rerun'))
+            already = client.get(base, params=rerun_query).json()['data']['next_action']
+            check('same rerun request resolves original admission after settlement',
+                  already['action'] == 'report' and already['rerun_completed'] and already['task_id'] == 'authorized-rerun'
+                  and already['client_request_id'] == retest['client_request_id'])
+            with session_scope() as db:
+                admitted_state = deepcopy(db.get(AgentWorkflow, ('fixture-owner', 'fixture-workflow')).state)
+                from mino_nexus.contract.workflow_receipts import reduce_receipts
+                admitted_runs = {**runs, 'full': full, 'full-failed': failed_run, 'authorized-rerun': new_run}
+                admitted_state['observed_dispositions'], admitted_state['execution_receipts'] = reduce_receipts(
+                    admitted_state, admitted_runs, owner='fixture-owner')
+                sync_receipts(admitted_state, admitted_runs, 'fixture-owner')
+                check('reviewed rerun repeated query reaches deterministic report',
+                      client.get(base, params=rerun_query).json()['data']['next_action'] == already)
+                for flag, value in (('judged', False), ('evidence_bound', False), ('executed', False),
+                                    ('receipt_id', ''), ('script_repair_stale', True), ('script_commit', 'd' * 40),
+                                    ('target', {**target, 'environment': 'other'})):
+                    unreviewed = deepcopy(admitted_state)
+                    unreviewed['testing_run_receipts']['authorized-rerun'][0][flag] = value
+                    guarded = project(unreviewed, {'revision': revision, 'coverage': coverage(unreviewed)},
+                                      owner='fixture-owner', db=db, args=view_args)
+                    check('settled rerun still requires receipt evidence ' + flag + ': ' + str(guarded['next_action']),
+                          guarded['next_action']['action'] == 'review_formal' and guarded['pending'] == 2
+                          and not guarded['writeback_candidates'])
+                supplied_summary = {**summary(admitted_state), 'revision': revision}
+                with patch('mino_nexus.assistant.workflow_work_package.build', return_value={'fixture': 'canonical'}) as builder:
+                    project(admitted_state, supplied_summary, owner='fixture-owner', db=db,
+                            args={**view_args, 'section': 'work_package'})
+                    check('work package reuses caller canonical summary without recalculation',
+                          builder.call_args.kwargs['workflow_summary'] is supplied_summary)
+                superseded = deepcopy(admitted_state)
+                superseded['task_contexts']['newer-full'] = {**superseded['task_contexts']['authorized-rerun'], 'sequence': 999}
+                superseded['testing_run_receipts']['newer-full'] = deepcopy(superseded['testing_run_receipts']['authorized-rerun'])
+                for r in superseded['testing_run_receipts']['newer-full']:
+                    r.update(task_id='newer-full', receipt_id='newer-' + r['unit'])
+                switched = project(superseded, {'revision': revision, 'coverage': coverage(superseded)},
+                                   owner='fixture-owner', db=db, args=view_args)['next_action']
+                check('superseded rerun explicitly transitions to current review without redispatch',
+                      switched['reason_code'] == 'rerun_review_requires_current_workflow_review'
+                      and 'rerun_request_id' not in switched['required_action']['arguments']
+                      and 'rerun_case_ids' not in switched['required_action']['arguments'])
+                from mino_nexus.models.workflow_sheet_writeback import WorkflowSheetWriteback
+                from mino_nexus.assistant.workflow_sheet_writeback import receipt_identity
+                sheet_source = deepcopy(canonical)
+                sheet_source['source'].update(kind='sheets', spreadsheet_token='workbook', sheet_id='tab')
+                for pos in sheet_source['source_positions'].values():
+                    pos['sheet_id'] = 'tab'
+                sheet_state = deepcopy(admitted_state)
+                sheet_state['source'] = deepcopy(sheet_source['source'])
+                sheet_summary = {'revision': revision, 'coverage': coverage(sheet_state)}
+                def sheet_view():
+                    with patch('mino_nexus.casework.case_sources.resolve_successful_read', return_value=sheet_source):
+                        return project(sheet_state, sheet_summary, owner='fixture-owner', db=db,
+                                       args={**view_args, 'limit': 1})
+                initial_sheet = sheet_view()
+                check('reviewed rerun exposes fresh writeback not infinite formal review',
+                      initial_sheet['next_action']['action'] == 'writeback' and initial_sheet['pending'] == 2
+                      and not initial_sheet['next_action'].get('rerun_completed')
+                      and initial_sheet['writeback_candidates'][0]['task_ids'] == ['authorized-rerun'])
+                records = []
+                for cid in ['A', 'B']:
+                    candidate = sheet_view()['writeback_candidates'][0]
+                    check('pending rerun counts unconfirmed units before preview truncation ' + cid,
+                          sheet_view()['pending'] == (2 if cid == 'A' else 1))
+                    check('bounded writeback preview advances to next unconfirmed row ' + cid, candidate['case_id'] == cid)
+                    ident = receipt_identity('fixture-owner', 'fixture-workflow', cid, 'fixture-read', candidate['receipt_set_hash'])
+                    stored = WorkflowSheetWriteback(id=ident, slot='fixture-slot-' + cid, owner_user_id='fixture-owner',
+                        workflow_id='fixture-workflow', case_id=cid, status='unknown', binding=deepcopy(candidate),
+                        reason_code='fixture-timeout', updated_at='2026-12-01T00:00:01Z')
+                    db.add(stored); db.flush(); records.append(stored)
+                    uncertain = sheet_view()['next_action']
+                    check('unknown rerun writeback uses original read-only receipt ' + cid,
+                          uncertain['action'] == 'reconcile_writeback'
+                          and uncertain['required_action']['tool'] == 'case_sheet_reconcile'
+                          and uncertain['required_action']['arguments']['writeback_id'] == ident)
+                    stored.status = 'confirmed'; db.flush()
+                final_sheet = sheet_view()
+                check('confirmed rerun writebacks terminate with stable report',
+                      final_sheet['next_action']['action'] == 'report' and final_sheet['pending'] == 0 and sheet_view() == final_sheet)
+                prior_write = WorkflowSheetWriteback(id='older-unknown', slot='fixture-slot-A', owner_user_id='fixture-owner',
+                    workflow_id='fixture-workflow', case_id='A', status='unknown', binding=deepcopy(records[0].binding),
+                    reason_code='prior-timeout', updated_at='2026-12-01T00:00:00Z')
+                db.add(prior_write); db.flush()
+                check('confirmed current receipt cannot bypass earlier unknown slot write',
+                      sheet_view()['next_action']['required_action']['arguments']['writeback_id'] == 'older-unknown')
+                db.delete(prior_write)
+                for row in records:
+                    db.delete(row)
+                db.flush()
+                for missing in ('receipts', 'context'):
+                    incomplete = deepcopy(admitted_state)
+                    incomplete['testing_run_receipts'].pop('authorized-rerun', None)
+                    if missing == 'context':
+                        incomplete['task_contexts'].pop('authorized-rerun')
+                    original_view = project(incomplete, {'revision': revision, 'coverage': coverage(admitted_state)},
+                                            owner='fixture-owner', db=db, args=view_args)
+                    original = original_view['next_action']
+                    check('unresolved admitted rerun pending survives historical closure ' + missing, original_view['pending'] == 2)
+                    check('admitted rerun with missing ' + missing + ' retains original request',
+                          original['action'] == ('wait_formal' if missing == 'receipts' else 'blocked')
+                          and original['task_id'] == 'authorized-rerun'
+                          and original['client_request_id'] == retest['client_request_id'])
+            over_budget = client.get(base, params=[(k, 'operator-retest-3' if k == 'rerun_request_id' else v)
+                                                  for k, v in rerun_query]).json()['data']['next_action']
+            check('rerun projection obeys max_full_runs', over_budget['reason_code'] == 'testing_plan_retry_budget_exhausted')
+            history = client.get(base, params={'section': 'reports', 'report_id': report['report_id']})
+            check('rerun preserves sealed historical report', history.status_code == 200)
+            get_schema = next(t['inputSchema'] for t in _catalog_payload() if t['name'] == 'agent_workflow_get')
+            from mino_nexus.assistant.assistant_tools import all_tools
+            raw_schema = next(t['params_schema'] for t in all_tools() if t['id'] == 'agent.workflow.get')
+            from jsonschema import ValidationError, validate
+            validate({'workflow_id': 'fixture-workflow', 'section': 'execution',
+                      'rerun_case_ids': ['A', 'B'], 'rerun_request_id': 'operator-retest-1'}, raw_schema)
+            for invalid in (
+                {'rerun_case_ids': ['A']}, {'rerun_request_id': 'missing-list'},
+                {'rerun_case_ids': ['A'], 'rerun_request_id': ''},
+                {'rerun_case_ids': ['A', 'A'], 'rerun_request_id': 'duplicate'},
+                {'rerun_case_ids': 'A', 'rerun_request_id': 'wrong-type'},
+            ):
+                try:
+                    validate({'workflow_id': 'fixture-workflow', 'section': 'execution', **invalid}, raw_schema)
+                except ValidationError:
+                    check('raw rerun schema rejects ' + str(invalid), True)
+                else:
+                    raise AssertionError('invalid rerun schema accepted: ' + str(invalid))
+            check('MCP schema advertises ordered explicit live rerun structure',
+                  raw_schema['properties']['rerun_case_ids']['uniqueItems']
+                  and get_schema['properties']['rerun_case_ids']['type'] == 'array'
+                  and get_schema['allOf'][0]['then']['required'] == ['rerun_case_ids', 'rerun_request_id', 'section'])
+            # Source-sized authorization is independent of the bounded output preview.
+            many_ids = ['C' + str(i).zfill(3) for i in range(233)]
+            many_source = deepcopy(canonical)
+            many_source['expected_units'] = many_ids
+            many_source['case_sources'] = {cid: {'text': {**source_text, 'case_id': cid},
+                'text_hash': digest({**source_text, 'case_id': cid})} for cid in many_ids}
+            many_source['source_positions'] = {cid: {'sheet_id': '', 'row': i + 2} for i, cid in enumerate(many_ids)}
+            many_raw = deepcopy(raw)
+            many_raw['scopes'][0]['cases'] = [{'case_id': cid, 'status': 'applicable', 'reason': '', 'reference': ''} for cid in many_ids]
+            many_raw['parts'][0]['rows'] = [{'id': cid, 'case_id': cid, 'inputs': {}} for cid in many_ids]
+            many_reuse = deepcopy(reuse)
+            many_reuse.update(case_count=len(many_ids), cases={cid: 'tests/REQ/' + cid + '.py' for cid in many_ids}, selected=many_ids)
+            many_reuse['source']['expected_units'] = many_ids
+            many_state = transition(None, 'init', 'large-workflow', {**args, 'testing_plan': many_raw,
+                'reuse_plan': many_reuse, 'source': many_source['source'], 'expected_units': many_ids,
+                'case_sources': many_source['case_sources'], 'project_id': 'fixture-project', 'requirement_id': 'REQ',
+                'target_matrix': [{**target, 'case_ids': many_ids}]}, '2026-12-01T00:00:00Z')[0]
+            many_state['verification_plans'] = {cid: deepcopy(plan) for cid in many_ids}
+            with session_scope() as db:
+                db.add(AgentWorkflow(owner_user_id='fixture-owner', workflow_id='large-workflow', state=many_state,
+                                    revision=1, updated_at='2026-12-01T00:00:00Z'))
+            many_run = make_run('large-original', many_ids)
+            many_run['workflow_binding'].update(workflow_id='large-workflow', plan_hash=many_state['testing_plan']['plan_hash'])
+            for case in many_run['cases']:
+                case['execution_contract']['workflow_id'] = 'large-workflow'
+                attach_plan({'cases': [case]}, plan)
+            register_task('fixture-owner', many_run)
+            with session_scope() as db:
+                db.add(AppRegressionRun(run_id='large-original', owner_user_id='fixture-owner', app_id='fixture-app', payload=many_run))
+            many_query = {'workflow_id': 'large-workflow', 'section': 'execution', 'rerun_case_ids': many_ids,
+                          'rerun_request_id': 'large-retest', 'limit': 1}
+            validate(many_query, raw_schema)
+            from mino_nexus.assistant.workflow_execution_view import validate_rerun_query
+            check('233-case rerun authorization accepted by projection validator', validate_rerun_query(many_query) == many_ids)
+            with patch('mino_nexus.casework.case_sources.resolve_successful_read', return_value=many_source):
+                many_response = client.get('/assistant/workflows/large-workflow', params={k: v for k, v in many_query.items() if k != 'workflow_id'})
+                check('HTTP accepts whole 233-case sealed part with bounded output', many_response.status_code == 200)
+                many_view = many_response.json()['data']
+                check('large rerun manifest remains complete and stable, not shrunk to preview limit',
+                      len(many_view['items']) == 1 and many_view['selected'] == many_view['pending'] == 233
+                      and many_view['next_action']['run']['script_targets'][0]['case_ids'] == many_ids
+                      and len(many_view['next_action']['run']['case_matrix']) == 233
+                      and client.get('/assistant/workflows/large-workflow', params={k: v for k, v in many_query.items() if k != 'workflow_id'}).json()['data'] == many_view)
+            boundary = {**many_query, 'rerun_case_ids': ['ID' + str(i) for i in range(1000)]}
+            validate(boundary, raw_schema)
+            check('1000 source-ID maximum accepted', len(validate_rerun_query(boundary)) == 1000)
+            oversized = {**boundary, 'rerun_case_ids': boundary['rerun_case_ids'] + ['overflow']}
+            reject('1001 IDs rejected by projection', lambda: validate_rerun_query(oversized), 'workflow_rerun_case_ids_invalid')
+            check('1001 IDs rejected by HTTP', client.get(base, params={k: v for k, v in oversized.items() if k != 'workflow_id'}).status_code == 422)
+            try:
+                validate(oversized, raw_schema)
+            except ValidationError:
+                check('1001 IDs rejected by MCP schema', True)
+            else:
+                raise AssertionError('MCP schema accepted oversized authorization')
             unsafe=deepcopy(snapshot);unsafe['testing_run_receipts']['partial-a'][0]['resource_isolated']=True
             check('unknown historical write prevents closure',not progress(unsafe)['testing_closed'])
             retry=deepcopy(snapshot)

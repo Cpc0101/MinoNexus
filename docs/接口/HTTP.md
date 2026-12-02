@@ -854,10 +854,13 @@ memory.source_refs 支持 document、decision、code、case、execution。execut
 ### 工作流完整性接口
 
 - `init`：HTTP/MCP 均必须提交非空、覆盖原文全集的 target_matrix。同一用例同目标不能混合宽泛输入和精确输入哈希。旧工作流只读兼容；开跑前显式 init 升级，禁止猜首设备目标。
+- `POST /assistant/workflows/{workflow_id}/start`：body 必含 `attempt_id,unit,stage,action`；`repair_script` 为可选严格布尔值（省略/false 保持旧门禁）。只有 `stage=authoring` 才允许 true，且 `evidence` 必须是非空实际仓库/文件检查引用。coverage 已 implemented / authoring 已 complete 但文件确实缺失或需修复时，原关联任务须审计 reconfigure 为 full+authoring，并取得绑定同 workflow/source_read_id 的 `authoring_recovery` 许可；不会解锁 analysis。保持原源、完整锁定 ID、目录身份、在途/未知写及预算；修复不能伪造 impact 或扩大范围。旧回执/报告保留为历史，修复后必须新的正式准入及证据；封存 SHA 变更走既有 `execution.action=revise_script`。见 [绑定恢复](../专题/MCP渐进式上下文.md#锁定工作流的绑定恢复)。
 - `POST /assistant/workflows/{id}/plan`：`unit,verification_plan`，精确覆盖该用例原文 atom；准入后不可改。
 - `POST /assistant/workflows/{id}/schedule`：`wake={wake_id,dependency_id,due_at,run}`，固定原任务恢复请求。定时器只派发已声明脚本，不决策 UI，不自动恢复 Agent 对话。
 - `GET /assistant/workflows/{id}?section=...&cursor=...&limit=20&report_id=...`：默认有界预览，`pages` 给完整 totals；sections 包含 units/atoms/receipts/remaining/plans/dependencies/wakes/reports 等。游标绑定当前 owner、revision/content_hash；失效明确拒绝，重新第一页读取。
 - `section=export`：每页一个 JSON 字符串分片，按 next_cursor 顺序拼接；先验 content_hash 一致再 JSON.parse。report_id 指向 SQL 不可变快照，历史阶段报告保留。单项大于页上限明确提示读 export，不截断后谎报 complete。
+- `section=execution|work_package`：只读 live projection，保留旧 `next_action.action=blocked/reason_code`，绑定缺口附 `recovery/required_action`；script_binding_missing 先检查原仓库再区分补绑定/编写锁定手工用例。work_package 保留 revision/source_read_id、原文、仓库配置及恢复指导；execution_state 是在途/未知写有界引用，不结算或清除执行。execute_only 编写前须审计改原任务模式，源缺口须先核对身份，不自动 CSV→Feishu 迁移；详见 [MCP渐进式上下文](../专题/MCP渐进式上下文.md#锁定工作流的绑定恢复)。
+- 上述 live sections 复测查询必须同时提供 `rerun_case_ids`（HTTP 重复查询参数、MCP 数组，1–1000 个、与锁定 source ID 上限一致，唯一且按 case_order 排序）及非空稳定 `rerun_request_id`。指定已 settled 分项返回固定完整 manifest 的 `run/client_request_id`，不派单；跨锁/乱序/缺授权或 report_id/cursor 查询拒绝。未授权分项行不隐式补入；在途/未知写/预算守卫不变。同复测 ID 查询核对原 RunAdmission：已结束但判定/证据不完整仍 review_formal，完整当前回执转 writeback，未知/未确认回写转 reconcile_writeback（原 writeback_id，只读），所有对应持久回执 confirmed 后转 report；非表格源完整判定直接 report。已被新 run 取代或其他锁定目标未闭合时提供去掉复测参数的正常 review 查询，不重复派单。pending 按请求全部 actionable ID 与未确认回写的并集在预览截断前计算；旧 closed 不将其归零。输出 items/writeback_candidates 仍受 limit 限制，优先未完成项以避免大范围复测卡在已确认前页。旧回执/报告不删除；无封存计划的 legacy 明确要求读取原任务真实配方，不编造 manifest。
 - 关键记忆读取回执按账号和上下文 hash 保存，仅冻结并实际断言使用才可形成有效验证；GET context 的元信息不算读取正文。
 
 Quality context 正文页按字节限额缩小返回条数，`limit` 为实际条数，续页使用 `next_offset`，不按原请求步长跳页。只对返回的规则／记忆记录执行账号读取回执。
@@ -882,3 +885,9 @@ coverage新增testing_plan分项统计、cumulative_all_verified和requirement_a
 `POST /mcp` 默认仅公开六个入口；`tool_search` 分页查询名称，精确 name 获取一个 schema，`tool_invoke` 经原门禁调用。旧工具直接调用兼容，完整首屏可显式设置 `MINO_MCP_TOOL_MODE=full`。规则通过 `/assistant/agent-guide?section=...&topic=...` 按阶段读取；detail=full 保留兼容。
 
 `GET /case-runner/tasks/{task_id}/snapshot` 新增 `view=summary|page`，默认 page、limit=20，每页字节有界，保留 next_offset/has_more。`GET /case-runner/tasks/{task_id}/wait` 按 after_version 等待，超时或变化都仅返回摘要和 changed/wait_timed_out，不重复返回完整用例页。原证据与资源/写入未知边界不变。详见 [MCP渐进式上下文](../专题/MCP渐进式上下文.md)。
+
+## Agent 任务模式纠正与关联治理
+
+- `POST /assistant/agent-tasks/{task_id}/reconfigure`：`event_id, expected_revision, intent, activity_plan, summary`，可选 `activity_dependencies, project_id`。省略依赖图保留原图并为新增 authoring 增加验证前置；可审计纠正已确认错误的项目关联，但必须与剩余 scope 和 target 一致、通过当前账号项目权限检查。仅当前账号未结束的外部 Agent 任务；版本冲突 409，事件同参数重放返回当前状态，不重复应用。模式纠正保留任务身份、来源、范围、工作流、问题、历史回执及在途调用；活动配置前后变化写入事件。人工用例完成但脚本需实现/修复时可纠正为 `full` 并增加 `authoring`，不是需求变更，不能靠重复 `start` 或新建替代任务解锁。
+- `POST /assistant/agent-tasks/{task_id}/link`：`kind, reference`，可选 `relation=scope|reference|dependency, event_id, expected_revision`；关联治理携带读取时版本进行 CAS。只有 scope 工作流进入本次覆盖、阶段推导、待回答与收口校验；历史无 role 关联兼容为 scope。省略 relation 保留已有关联角色；相同 kind/id 只有一个关联。只读查询不建立关联，历史误关联须按确切 ID 审阅并纠正，不按标题自动猜测或删除。
+- `POST /assistant/agent-tasks/{task_id}/unlink`：`kind, reference, event_id, expected_revision`，按版本校验后只移除看板关联，不删除工作流、执行、证据，不取消任务或释放资源。同事件重放不再次移除之后新建的关联。以上能力均通过同名 MCP 工具提供，mode correction 和关联变更不代表业务测试通过。

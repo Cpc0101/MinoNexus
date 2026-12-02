@@ -27,15 +27,20 @@ def _reference(row, *, state):
                                                'commit', 'path', 'verification') if k in r} for r in refs[:4]]}
 
 
-def build(state, view, *, source, db, args):
+def build(state, view, *, source, db, args, workflow_summary=None):
     step = view['next_action']
     unit = step.get('case_id')
     output = {'workflow_id': view['workflow_id'], 'case_order': view['case_order'],
+              'revision': view['revision'], 'source_read_id': view['source_read_id'],
+              **{k: deepcopy(view[k]) for k in ('recovery', 'required_action', 'execution_state',
+                                               'rerun_case_ids', 'rerun_request_id', 'selected', 'pending') if k in view},
               'next_action': step, 'writeback_candidates': view.get('writeback_candidates', [])}
     if not unit:
         return {**output, 'gaps': [step['reason_code']] if step.get('reason_code') else []}
     project_id = state['project_id']
     project_actor(db, project_id)
+    from mino_nexus.models.project_script_repo import ProjectScriptRepo
+    repository = db.get(ProjectScriptRepo, project_id)
     target = step['target']
     original = source['case_sources'][unit]
     plan = state.get('verification_plans', {}).get(unit)
@@ -131,9 +136,12 @@ def build(state, view, *, source, db, args):
     else:
         gaps.append('source_case_too_large_for_work_package')
     from mino_nexus.contract.workflow_results import target_matches
+    if workflow_summary is None:
+        from mino_nexus.contract.agent_workflow import summary
+        workflow_summary = summary(state)
     evidence = [{k: r.get(k) for k in ('task_id', 'session_id', 'attempt_id', 'receipt_id', 'script_commit',
-                                        'status', 'judged', 'evidence_bound', 'reason_code')}
-                for r in state.get('execution_receipts', {}).get(unit, []) if r.get('task_id')
+                                        'status', 'judged', 'evidence_bound', 'reason_code', 'script_repair_stale')}
+                for r in workflow_summary.get('execution_receipts', {}).get(unit, []) if r.get('task_id')
                 and target_matches(target, r.get('target') or {}, r.get('inputs_hash') or '')][:8]
     script = (reuse.get('cases') or {}).get(unit)
     part_commits = {p['script_commit'] for p in parts}
@@ -152,6 +160,9 @@ def build(state, view, *, source, db, args):
             'facts': facts, 'evidence': evidence, 'navigation_entries': navigation, 'gaps': gaps,
             'resources': {'script_path': script, 'script_revision': revision,
                           'script_binding': script_binding,
+                          'script_existence': 'unknown_not_inspected',
+                          'repository': {'url': repository.url, 'branch': repository.branch,
+                                         'classification': 'configured_not_inspected'} if repository else None,
                           'reusable_memory_refs': reusable,
                           'partial_reuse_available': bool(reusable),
                           'declared_datasets': [{'part_id': p['part_id'], 'dataset_ref': p['dataset_ref'] if _bytes(p['dataset_ref']) <= 400 else '',

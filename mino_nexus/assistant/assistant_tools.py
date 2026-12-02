@@ -487,6 +487,10 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
     assert_no_delete(spec)
     props = (spec.get("params_schema") or {}).get("properties") or {}
     args = dict(args or {})
+    if str(spec.get("id") or "").startswith("agent.task.") and set(args) - set(props):
+        return ToolOutcome(ok=False, status=422, summary="Agent task arguments contain unsupported fields",
+                           tool_id=str(spec["id"]), args=args,
+                           data={"reason_code": "agent_tool_arguments_invalid", "unknown_fields": sorted(set(args) - set(props))})
     if spec.get("id") == "resource.account.import" and args.get("preview") is True:
         path = "/project/{project_id}/accounts/import/preview"
     if spec.get("id") == "plugin.install" and surface != "mcp":

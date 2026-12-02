@@ -1,0 +1,12 @@
+id: agent.task.unlink
+title: 移除错误任务关联
+description: 只移除原任务看板的错误关联并保留审计事件，不删除工作流、证据或执行，不取消或释放资源。按实际关联 ID 操作，不根据同名标题推测。
+route: POST /assistant/agent-tasks/{task_id}/unlink
+risk: write
+async: false
+version: 1
+params_schema: {"type": "object", "additionalProperties": false, "properties": {"expected_revision": {"type": "integer", "minimum": 0}, "task_id": {"type": "string", "minLength": 1, "maxLength": 128}, "event_id": {"type": "string", "minLength": 1, "maxLength": 128}, "kind": {"type": "string", "enum": ["workflow", "execution", "debug", "design_baseline"]}, "reference": {"type": "string", "minLength": 1, "maxLength": 128}}, "required": ["task_id", "event_id", "kind", "reference", "expected_revision"]}
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

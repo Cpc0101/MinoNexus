@@ -66,8 +66,16 @@ def _design_open(workflow_state, cov):
 def project(db, row):
     state = row.state
     workflows, execution, derived = [], None, None
+    related_workflows = []
     design_open = False
     for ref in reversed(state.get('links', [])):
+        if ref.get('relation', 'scope') != 'scope':
+            if ref['kind'] == 'workflow':
+                related = db.get(AgentWorkflow, (row.owner_user_id, ref['id']))
+                if related:
+                    related_workflows.append({'workflow_id': ref['id'], 'scope': related.state.get('scope', ''),
+                                              'relation': ref['relation']})
+            continue
         if ref['kind'] == 'workflow':
             workflow = db.get(AgentWorkflow, (row.owner_user_id, ref['id']))
             if workflow:
@@ -91,7 +99,8 @@ def project(db, row):
                     derived = _derived_activities(workflow_state, full['coverage'])
                 # None means the source is not locked yet: the real sequence is still design.
                 pending = _design_open(workflow_state, full['coverage'])
-                if pending is None or pending:
+                if (pending is None or pending or
+                        (state.get("intent") == "full" and (state.get("authoring_recovery") or {}).get(ref["id"]) == workflow_state.get("source_read_id"))):
                     design_open = True
         elif ref['kind'] == 'execution' and execution is None:
             run = db.get(AppRegressionRun, ref['id'])
@@ -190,4 +199,4 @@ def project(db, row):
             'action': action or '尚未收到业务进度上报', 'next_action': next_action or '下一步尚未上报',
             'scope': state.get('scope') or (workflows[0]['scope'] if workflows else state['title']),
             'environment': environment or '环境尚未上报',
-            'workflows': workflows, 'execution': execution}
+            'workflows': workflows, 'related_workflows': related_workflows, 'execution': execution}

@@ -1,11 +1,11 @@
 id: agent.workflow.start
 title: 记录 Agent 调查开始
-description: 原子消耗调查轮数，防止活动调查重入、重复阻塞和未知写入。累计时间仅是参考值，超出返回 budget_warning，由 Agent 根据进展和新证据决定继续或收敛；不得为重置预算创建重复工作流。单次 Scout 执行仍保留硬超时，未核验不算通过。allowed=false 的安全门禁必须遵守。
+description: 原子消耗调查轮数，防止活动调查重入、重复阻塞和未知写入。累计时间仅是参考值，超出返回 budget_warning，由 Agent 根据进展和新证据决定继续或收敛；不得为重置预算创建重复工作流。单次 Scout 执行仍保留硬超时，未核验不算通过。allowed=false 的安全门禁必须遵守。 已实现脚本需修复时，在原任务已获 full+authoring 许可后用 stage=authoring、repair_script=true 和非空 evidence 开始；不伪造 requirement impact，原 source/expected_units 保持锁定。修复完成后仍需新正式回执；冻结计划脚本版本变更使用 execution action=revise_script。
 route: POST /assistant/workflows/{workflow_id}/start
 risk: write
 async: false
 version: 1
-params_schema: {"type":"object","additionalProperties":false,"properties":{"workflow_id":{"type":"string","minLength":1,"maxLength":128},"attempt_id":{"type":"string","minLength":1,"maxLength":128},"unit":{"type":"string","minLength":1,"maxLength":128},"stage":{"type":"string","enum":["analysis","authoring","preparation","verification"]},"action":{"type":"string","minLength":1,"maxLength":500},"writes":{"type":"boolean","default":false},"blocker":{"type":"string","maxLength":2000},"evidence":{"type":"array","maxItems":64,"items":{"type":"string","minLength":1,"maxLength":2000}}},"required":["workflow_id","attempt_id","unit","stage","action"]}
+params_schema: {"type": "object", "additionalProperties": false, "properties": {"workflow_id": {"type": "string", "minLength": 1, "maxLength": 128}, "attempt_id": {"type": "string", "minLength": 1, "maxLength": 128}, "unit": {"type": "string", "minLength": 1, "maxLength": 128}, "stage": {"type": "string", "enum": ["analysis", "authoring", "preparation", "verification"]}, "action": {"type": "string", "minLength": 1, "maxLength": 500}, "writes": {"type": "boolean", "default": false}, "blocker": {"type": "string", "maxLength": 2000}, "evidence": {"type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 2000}}, "repair_script": {"type": "boolean", "default": false, "description": "仅 authoring：以非空 evidence 声明同源已实现用例的脚本修复，不更改人工用例或需求范围；保留在途、未知写和预算门禁。修复后旧正式回执不能作为新脚本通过，须重新正式执行。"}}, "required": ["workflow_id", "attempt_id", "unit", "stage", "action"], "allOf": [{"if": {"properties": {"repair_script": {"const": true}}, "required": ["repair_script"]}, "then": {"properties": {"stage": {"const": "authoring"}, "evidence": {"minItems": 1}}, "required": ["evidence"]}}]}
 result_pick: [data]
 card: answer
 surfaces: [mcp]

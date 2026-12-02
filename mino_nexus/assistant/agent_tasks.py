@@ -85,10 +85,18 @@ def _design_not_required(db, owner, state, phase):
     """
     if phase not in {"analysis", "case_design", "authoring"}:
         return ""
+    if phase == "authoring" and state.get("intent") == "full":
+        recovery = state.get("authoring_recovery") or {}
+        for link in state.get("links", []):
+            if link.get("kind") != "workflow" or link.get("relation", "scope") != "scope":
+                continue
+            row = db.get(AgentWorkflow, (owner, link["id"]))
+            if row and recovery.get(link["id"]) == row.state.get("source_read_id"):
+                return ""
     from mino_nexus.contract.agent_workflow import coverage, pending_impact_units
     checked, reference = False, ""
     for link in state.get("links", []):
-        if link.get("kind") != "workflow":
+        if link.get("kind") != "workflow" or link.get("relation", "scope") != "scope":
             continue
         row = db.get(AgentWorkflow, (owner, link["id"]))
         flow = row.state if row else {}
@@ -96,8 +104,8 @@ def _design_not_required(db, owner, state, phase):
             continue
         checked = True
         reference = reference or link["id"]
-        if (pending_impact_units(flow) or any(item["stage"] in {"analysis", "authoring"} for item in coverage(flow)["next_actions"])
-                or any(not item.get("outcome") and item["stage"] in {"analysis", "authoring"}
+        if (pending_impact_units(flow) or any(item["stage"] in ({"authoring"} if phase == "authoring" else {"analysis"}) for item in coverage(flow)["next_actions"])
+                or any(not item.get("outcome") and item["stage"] in ({"authoring"} if phase == "authoring" else {"analysis"})
                        for item in flow.get("attempts", []))):
             return ""
     if not checked:
@@ -188,7 +196,8 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
             row = AgentTask(owner_user_id=owner, task_id=task_id, project_id=project_id,
                             state={"title": title, "scope": scope, "environment": environment, "intent": intent or "full", "phase": "", "activity_plan": plan, "activity_dependencies": graph, "next_action": "", "startup_delivered": False, "source": source, "status": "running", "current_action": "",
                                    "started_at": timestamp, "finished_at": "", "last_heartbeat_at": timestamp,
-                                   "active_calls": {}, "questions": [], "links": [], "request_id": ""},
+                                   "active_calls": {}, "questions": [], "links": [], "request_id": "",
+                                   "project_binding": {"kind": "explicit" if project_id else "inferred", "id": project_id}},
                             updated_at=timestamp, revision=0, next_seq=1)
             db.add(row)
             _append(db, row, "start", {"kind": "task_started", "summary": title}, timestamp)
@@ -309,11 +318,12 @@ def mutate(owner, task_id, operation, args):
                 raise ValueError("Activity plan is not completed")
             if status == "completed" and state["source"] == "external_agent" and plan:
                 if set(plan) & {"analysis", "case_design"} and not set(plan) & {"verification", "exploration"}:
-                    if not any(link["kind"] == "design_baseline" for link in state["links"]):
+                    if not any(link["kind"] == "design_baseline" and link.get("relation", "scope") == "scope"
+                               for link in state["links"]):
                         raise ValueError("Published design baseline required before completing design task")
             if status in TERMINAL and state["source"] == "external_agent":
                 for reference in state["links"]:
-                    if reference["kind"] != "workflow":
+                    if reference["kind"] != "workflow" or reference.get("relation", "scope") != "scope":
                         continue
                     workflow = db.get(AgentWorkflow, (owner, reference["id"]))
                     if workflow is None or not workflow.state.get('reports'):
@@ -385,9 +395,152 @@ def mutate(owner, task_id, operation, args):
         return view(row, db)
 
 
-def link(owner, task_id, kind, reference):
+def reconfigure(owner, task_id, args):
+    from mino_nexus.contract.agent_task_policy import normalize_activity_plan, normalize_activity_dependencies
+    allowed = {"event_id", "expected_revision", "intent", "activity_plan", "activity_dependencies", "summary", "project_id"}
+    if set(args) - allowed:
+        raise ValueError("Task reconfiguration cannot change identity, source, scope or evidence")
+    event_id = text(args.get("event_id"), "event_id", 128)
+    revision = args.get("expected_revision")
+    if type(revision) is not int or revision < 0:
+        raise ValueError("expected_revision must be a nonnegative integer")
+    intent = args.get("intent")
+    if intent not in {"full", "execute_only"}:
+        raise ValueError("Invalid agent task intent")
+    plan = normalize_activity_plan(args.get("activity_plan"))
+    if intent == "execute_only" and set(plan) & {"analysis", "case_design", "authoring"}:
+        raise ValueError("execute_only_scope: implemented scripts required; use full for script authoring")
+    deps = args.get("activity_dependencies")
+    graph = normalize_activity_dependencies(deps, plan) if deps is not None else None
+    payload = {"kind": "task_reconfigured", "summary": text(args.get("summary"), "summary"),
+               "expected_revision": revision, "intent": intent, "activity_plan": plan,
+               "activity_dependencies": graph}
+    if "project_id" in args:
+        project = text(args["project_id"], "project_id", 128)
+        from mino_nexus.resources.project_store import require_project
+        from mino_nexus.platform.identity import execution_user
+        with execution_user(owner):
+            require_project(project)
+        payload["project_id"] = project
+    timestamp = now()
+    with session_scope() as db:
+        db.execute(sql("BEGIN IMMEDIATE"))
+        row = _row(db, owner, task_id)
+        previous = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=event_id).first()
+        if previous:
+            if {key: previous.payload.get(key) for key in payload} != payload:
+                raise ValueError("Agent event ID already used for different content")
+            return view(row, db)
+        if row.revision != revision:
+            raise ValueError("agent_task_revision_conflict: read original task and retry with its current revision")
+        state = deepcopy(row.state)
+        if state["source"] != "external_agent" or state["status"] in TERMINAL:
+            raise ValueError("Only an active external Agent task can be reconfigured")
+        for phase in set(plan) - set(state.get("activity_plan") or []):
+            if phase in {"analysis", "case_design"}:
+                blocked = _design_not_required(db, owner, state, phase)
+                if blocked:
+                    raise ValueError(blocked)
+        old_plan = state.get("activity_plan") or []
+        old_graph = state.get("activity_dependencies")
+        if old_graph is None:
+            old_graph = {step: ([old_plan[i - 1]] if i else []) for i, step in enumerate(old_plan)}
+        if deps is None:
+            graph = {step: [dep for dep in old_graph.get(step, []) if dep in plan[:plan.index(step)]] for step in plan}
+            if "authoring" in plan and "authoring" not in old_plan and "verification" in plan:
+                graph["verification"] = list(dict.fromkeys([*graph["verification"], "authoring"]))
+            graph = normalize_activity_dependencies(graph, plan)
+        progress = {}
+        for phase in plan:
+            old = (state.get("activity_progress") or {}).get(phase, "pending")
+            prior_deps = [dep for dep in old_graph.get(phase, []) if dep in plan]
+            if old == "completed" and phase in old_plan and prior_deps == graph[phase] and all(progress.get(d) == "completed" for d in graph[phase]):
+                progress[phase] = "completed"
+            else:
+                progress[phase] = "pending"
+        if "project_id" in payload:
+            project = payload["project_id"]
+            if any(link.get("relation", "scope") == "scope" and link.get("project_id") and link["project_id"] != project for link in state["links"]):
+                raise ValueError("Agent project correction conflicts with remaining scope links")
+            target = state.get("target") or {}
+            if target.get("app_id"):
+                from mino_nexus.resources.project_store import require_app
+                with execution_user(owner):
+                    app = require_app(target["app_id"])
+                if app.get("project_id") != project:
+                    raise ValueError("Agent project correction conflicts with current target")
+            state["project_binding"] = {"kind": "explicit", "id": project}
+        recovery = {}
+        if intent == "full" and "authoring" in plan:
+            for link in state.get("links", []):
+                if link.get("kind") == "workflow" and link.get("relation", "scope") == "scope":
+                    workflow = db.get(AgentWorkflow, (owner, link["id"]))
+                    if workflow and workflow.state.get("source_read_id"):
+                        recovery[link["id"]] = workflow.state["source_read_id"]
+        state.update(intent=intent, activity_plan=plan, activity_dependencies=graph,
+                     activity_progress=progress, authoring_recovery=recovery, phase="", current_action=payload["summary"],
+                     next_action="Continue the original workflow; inspect or implement missing scripts and repair verified bindings")
+        payload["previous_configuration"] = {key: deepcopy(row.state.get(key)) for key in
+                                              ("intent", "activity_plan", "activity_dependencies", "activity_progress", "phase")}
+        payload["previous_configuration"]["project_id"] = row.project_id
+        payload["configuration"] = {key: deepcopy(state.get(key)) for key in ("intent", "activity_plan", "activity_dependencies", "activity_progress")}
+        if "project_id" in payload:
+            row.project_id = payload["project_id"]
+        _append(db, row, event_id, payload, timestamp)
+        row.state = state
+        return view(row, db)
+
+
+def _refresh_inferred_project(row, state):
+    if (state.get("project_binding") or {}).get("kind") != "inferred":
+        return
+    projects = {link["project_id"] for link in state.get("links", [])
+                if link.get("relation", "scope") == "scope" and link.get("project_id")}
+    if len(projects) <= 1:
+        row.project_id = next(iter(projects), "")
+        state["project_binding"] = {"kind": "inferred", "id": row.project_id}
+
+
+def unlink(owner, task_id, kind, reference, event_id, expected_revision=None):
+    if kind not in {"workflow", "execution", "debug", "design_baseline"}:
+        raise ValueError("Invalid agent link kind")
+    reference = text(reference, "reference", 128)
+    event_id = text(event_id, "event_id", 128)
+    payload = {"kind": "unlink", "summary": reference, "reference": {"kind": kind, "id": reference}, "expected_revision": expected_revision}
+    with session_scope() as db:
+        db.execute(sql("BEGIN IMMEDIATE"))
+        row = _row(db, owner, task_id)
+        state = deepcopy(row.state)
+        prior = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=event_id).first()
+        if prior:
+            if prior.payload != payload:
+                raise ValueError("Agent event ID already used for different content")
+            return view(row, db)
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision != row.revision):
+            raise ValueError("agent_task_revision_conflict: refresh the association before repair")
+        if not _append(db, row, event_id, payload, now()):
+            return view(row, db)
+        state["links"] = [item for item in state["links"] if (item["kind"], item["id"]) != (kind, reference)]
+        _refresh_inferred_project(row, state)
+        row.state = state
+        return view(row, db)
+
+
+def link(owner, task_id, kind, reference, relation=None, event_id=None, expected_revision=None):
+    if relation not in {None, "scope", "reference", "dependency"}:
+        raise ValueError("Invalid agent link relation")
     from mino_nexus.platform.identity import execution_user
     reference = text(reference, "reference", 128)
+    request = {"kind": kind, "reference": reference, "relation": relation, "expected_revision": expected_revision}
+    if event_id is not None:
+        event_id = text(event_id, "event_id", 128)
+        with session_scope() as db:
+            row = _row(db, owner, task_id)
+            previous = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=event_id).first()
+            if previous:
+                if previous.payload.get("request") != request:
+                    raise ValueError("Agent event ID already used for different content")
+                return view(row, db)
     with execution_user(owner):
         if kind == "workflow":
             from mino_nexus.assistant.agent_workflow import operate
@@ -418,10 +571,14 @@ def link(owner, task_id, kind, reference):
     with session_scope() as db:
         db.execute(sql("BEGIN IMMEDIATE"))
         row = _row(db, owner, task_id)
-        if row.project_id and project and row.project_id != project:
-            raise ValueError("Agent link project mismatch")
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision != row.revision):
+            raise ValueError("agent_task_revision_conflict: refresh the association before repair")
         state = deepcopy(row.state)
         item = {"kind": kind, "id": reference, "project_id": project, "app_id": str(obj.get("app_id") or "")}
+        existing = next((link for link in state["links"] if link["kind"] == kind and link["id"] == reference), None)
+        item["relation"] = relation or (existing or {}).get("relation", "scope")
+        if item["relation"] == "scope" and row.project_id and project and row.project_id != project:
+            raise ValueError("Agent link project mismatch")
         if kind == "design_baseline":
             target = state.get("target") or {}
             manifest = obj["manifest"]
@@ -434,13 +591,24 @@ def link(owner, task_id, kind, reference):
 
         if kind == "debug":
             item["task_id"] = str(obj.get("task_id") or "")
-        if item not in state["links"] and len(state["links"]) >= 1000:
+        if existing is not None and all(item.get(k) == v for k, v in existing.items()) and item["relation"] == existing.get("relation", "scope"):
+            if event_id:
+                _append(db, row, event_id, {"kind": "link", "summary": reference, "reference": item, "request": request}, now())
+            return view(row, db)
+        if existing is None and len(state["links"]) >= 1000:
             raise ValueError("Agent link limit reached")
         if item not in state["links"]:
-            _append(db, row, "link:" + kind + ":" + reference, {"kind": "link", "summary": reference, "reference": item}, now())
+            if not _append(db, row, event_id or "link:" + str(row.revision) + ":" + kind + ":" + reference,
+                           {"kind": "link", "summary": reference, "reference": item, "request": request}, now()):
+                return view(row, db)
+            state["links"] = [link for link in state["links"] if (link["kind"], link["id"]) != (kind, reference)]
             state["links"].append(item)
             row.state = state
-            row.project_id = row.project_id or project
+            if item["relation"] == "scope" and not row.project_id:
+                row.project_id = project
+                state["project_binding"] = {"kind": "inferred", "id": project}
+            _refresh_inferred_project(row, state)
+            row.state = state
         return view(row, db)
 
 
@@ -517,5 +685,6 @@ def assign_project(owner, task_id, project_id):
         if row.project_id and row.project_id != project_id:
             raise ValueError("Agent task project mismatch")
         if not row.project_id:
+            row.state = {**row.state, "project_binding": {"kind": "inferred", "id": project_id}}
             row.project_id = project_id
             _append(db, row, "project:" + project_id, {"kind": "project", "summary": project_id}, now())

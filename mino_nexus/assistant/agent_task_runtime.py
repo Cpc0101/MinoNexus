@@ -51,6 +51,15 @@ def _event(owner, task_id, summary, status):
 def observe_links(owner, task_id, args, outcome):
     if not outcome.ok:
         return
+    # A lookup is an activity, not evidence that its objects belong to this task.
+    linked_tools = {"agent.workflow.init", "agent.workflow.bootstrap", "agent.workflow.start",
+                    "agent.workflow.finish", "agent.workflow.plan", "agent.workflow.execution",
+                    "agent.workflow.draft", "agent.workflow.report", "agent.workflow.context",
+                    "agent.workflow.finding", "agent.workflow.resolve", "agent.workflow.dependency",
+                    "agent.workflow.schedule", "case.run", "debug.case", "debug.case.execute"}
+    name = outcome.tool_id.replace("_", ".")
+    if name not in linked_tools or (name == "agent.workflow.execution" and (args.get("execution") or {}).get("action") == "query"):
+        return
     data = outcome.data if isinstance(outcome.data, dict) else {}
     if isinstance(data.get("data"), dict):
         data = data["data"]

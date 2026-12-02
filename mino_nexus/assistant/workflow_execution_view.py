@@ -1,4 +1,6 @@
-"""Bounded execute-only projection of one locked workflow and its source receipt."""
+"""Bounded execution and recovery projection of one locked workflow."""
+from copy import deepcopy
+
 from mino_nexus.contract.testing_plan import SHA, target_key
 from mino_nexus.contract.quality import digest
 from mino_nexus.contract.workflow_results import TARGET_KEYS, target_matches
@@ -6,6 +8,158 @@ from mino_nexus.contract.workflow_results import TARGET_KEYS, target_matches
 
 def _matches(target, filters):
     return all(not value or target.get(key) == value for key, value in filters.items())
+
+
+def _recovery(state, step, args):
+    reason = step.get('reason_code')
+    scripts = reason == 'script_binding_missing' or (
+        reason == 'workflow_environment_reuse_scope_mismatch' and step.get('missing_script_bindings'))
+    sources = reason in {'workflow_source_unverified', 'workflow_scope_source_mismatch',
+                         'workflow_source_identity_mismatch', 'workflow_writeback_source_mismatch',
+                         'workflow_reuse_plan_source_mismatch'}
+    if step.get('action') != 'blocked' or not (scripts or sources):
+        return None
+    locked = {'workflow_id': state['workflow_id'], 'project_id': state.get('project_id', ''),
+              'requirement_id': state.get('requirement_id', ''), 'source_read_id': state.get('source_read_id', ''),
+              'source': deepcopy(state.get('source') or {}),
+              'expected_units_count': len(state.get('expected_units', [])),
+              'expected_units_hash': digest(state.get('expected_units', [])),
+              'selection_hash': digest(state.get('selection')),
+              'target_matrix_hash': digest(state.get('target_matrix', [])),
+              'plan_hash': (state.get('testing_plan') or {}).get('plan_hash', '')}
+    recovery = {'reason_code': reason, 'automatic': False, 'locked_scope': locked,
+                'preserve': ['task_id', 'workflow_id', 'source_read_id', 'expected_units', 'selection',
+                             'target_matrix', 'case_order', 'inputs', 'script_revision',
+                             'attempts', 'task_contexts', 'receipts', 'unresolved_writes'],
+                'preconditions': ['reconcile_in_flight_calls_and_original_attempts_before_writes',
+                                  'do_not_replay_unknown_writes_or_release_isolated_resources'],
+                'retry_policy': {'max_no_progress_reads': 2, 'max_conflict_retries': 2, 'reuse_write_identity': True,
+                                 'on_conflict': 'read_current_revision_and_revalidate_same_scope',
+                                 'on_unknown_write': 'query_original_request_before_retry',
+                                 'on_exhausted': 'report_concrete_gap_preserving_pending_work'},
+                'resume': {'tool': 'agent_workflow_get', 'arguments': {
+                    'workflow_id': state['workflow_id'], 'section': 'execution',
+                    **{k: args[k] for k in ('case_order', 'environment', 'app_id', 'surface',
+                                          'expected_sheet_id', 'expected_spreadsheet_token',
+                                          'rerun_case_ids', 'rerun_request_id') if args.get(k)}}}}
+    if scripts:
+        recovery.update(
+            script_existence='unknown_not_inspected',
+            required_action={'action': 'inspect_existing_repo', 'case_id': step.get('case_id', ''),
+                             'environment': (step.get('target') or {}).get('environment', ''),
+                             'inspect': ['existing_script_paths', 'manual_case_mapping', 'fixed_script_revision'],
+                             'scope': 'same_locked_manual_cases_not_new_requirement_design'},
+            branches={
+                'exists': {'action': 'repair_script_binding', 'tool': 'agent_workflow_init',
+                           'workflow_id': state['workflow_id'],
+                           'instruction': 'Supplement reuse_plan on this workflow with verified existing paths and fixed SHA; '
+                                          'reuse the original source_read_id, scope, selection and target matrix. '
+                                          'Do not replace locked bindings or revisions.'},
+                'missing': {'action': 'author_existing_manual_cases',
+                            'scope': 'same_locked_source_and_case_ids',
+                            'mode_change': {'when': 'original_agent_task.intent == execute_only or an implemented-case '
+                                                   'repair lacks same-scope authoring_recovery permission',
+                                            'tool': 'agent_task_reconfigure',
+                                            'required_arguments': ['task_id', 'event_id', 'expected_revision',
+                                                                   'intent', 'activity_plan', 'summary'],
+                                            'arguments': {'intent': 'full'},
+                                            'activity_plan': 'Preserve existing activities and add authoring before verification.',
+                                            'task_id_from': 'original linked agent task, not a new task',
+                                            'expected_revision_from': 'agent_task_get, not workflow revision',
+                                            'event_id_from': 'stable recovery event identity',
+                                            'instruction': 'Discover schema and require an audited successful reconfiguration '
+                                                           'before authoring; unavailable API is a concrete gap, not '
+                                                           'permission to recreate the task or bypass execute_only.'},
+                            'repair_start': {
+                                'when': 'Actual inspection proves missing/repair-needed files despite implemented coverage '
+                                        'or a previously complete authoring stage.',
+                                'tool': 'agent_workflow_start',
+                                'required_arguments': ['workflow_id', 'attempt_id', 'unit', 'stage', 'action',
+                                                       'repair_script', 'evidence'],
+                                'arguments': {'workflow_id': state['workflow_id'], 'stage': 'authoring', 'repair_script': True},
+                                'unit_from': 'the inspected missing case in this same locked scope',
+                                'evidence_from': 'nonempty actual repository/file inspection references, not inferred absence',
+                                'permission': 'Original task full+authoring authorization must bind this scope workflow '
+                                              'and source_read_id in authoring_recovery; it does not unlock analysis.',
+                                'instruction': 'Start only the authoring repair attempt, preserving original source/case IDs '
+                                               'and all in-flight/unknown-write/budget gates; do not fabricate requirement impact.'},
+                            'after_authoring': 'Record implementation and verified reuse binding through existing workflow APIs; '
+                                               'if a sealed revision must change, use agent_workflow_execution '
+                                               'action=revise_script with its current control revision, never overwrite it.'},
+                'unknown': {'action': 'report_repository_inspection_gap', 'authoring_allowed': False}})
+    else:
+        recovery.pop('resume')
+        recovery.update(
+            scope_binding='unverified_candidate_not_current_task_scope',
+            required_action={'action': 'classify_source_mismatch',
+                             'first': 'compare_original_user_request_to_candidate_workflow',
+                             'candidate_workflow_id': state['workflow_id'],
+                             'classification': 'unknown_requires_request_and_source_evidence',
+                             'not_identity_proof': ['same_project', 'same_title', 'recent_workflow_list_entry'],
+                             'compare': ['project_id', 'requirement_id', 'kind', 'source_id', 'generation',
+                                         'reference', 'spreadsheet_token', 'sheet_id', 'range',
+                                         'content_hash', 'source_read_id', 'expected_units'],
+                             'requested_source_constraints': {k: args[k] for k in
+                                 ('expected_sheet_id', 'expected_spreadsheet_token') if args.get(k)}},
+            branches={
+                'mislinked_workflow': {
+                    'when': 'Candidate was linked without verified original task/source identity; '
+                            'the original request source differs. No original workflow ID is not a resume request.',
+                    'action': 'correct_task_workflow_link',
+                    'old_link': [
+                        {'tool': 'agent_task_link', 'required_arguments': ['task_id', 'kind', 'reference', 'relation',
+                                                                        'event_id', 'expected_revision'],
+                         'arguments': {'kind': 'workflow', 'reference': state['workflow_id'], 'relation': 'reference'}},
+                        {'tool': 'agent_task_unlink', 'required_arguments': ['task_id', 'event_id', 'kind', 'reference',
+                                                                          'expected_revision'],
+                         'arguments': {'kind': 'workflow', 'reference': state['workflow_id']}}],
+                    'old_link_choice': 'Keep as reference or remove the link with a stable audit event; never delete old data. '
+                                       'Read agent_task_get for current expected_revision before each audited link/unlink.',
+                    'bind_verified_match': {'tool': 'agent_task_link', 'arguments': {'kind': 'workflow', 'relation': 'scope'},
+                                            'required_arguments': ['task_id', 'kind', 'reference', 'relation',
+                                                                   'event_id', 'expected_revision'],
+                                            'reference_from': 'workflow whose source and locked full IDs are verified '
+                                                              'against the original user request, not project/title'},
+                    'resume': 'Read execution/work_package of the verified matching workflow, not this candidate.',
+                    'preserve_old_execution': 'Relinking never cancels old runs, settles unknown writes, or releases resources.'},
+                'new_qa_task_without_matching_lock': {
+                    'when': 'Explicitly confirmed new QA request and no verified matching locked workflow.',
+                    'action': 'read_requested_source_and_lock_full_scope',
+                    'tools': ['case_source_list', 'case_source_read', 'agent_workflow_init'],
+                    'instruction': 'Machine-read the explicitly requested source using its verified source_id/generation; '
+                                   'lock the successful source_read_id and complete case-ID list for this new request. '
+                                   'Do not inherit this unrelated workflow ID, CSV source, selection, or script revision. '
+                                   'If source registration conflicts, report the actual conflict instead of migrating the old source.',
+                    'execute_only_scope': 'Unrelated old execute_only locks do not prohibit new-request source reading or '
+                                          'authoring. If this new task was mistakenly registered execute_only, audit '
+                                          'agent_task_reconfigure to full on that task before authoring.'},
+                'same_task_source_change': {
+                    'when': 'Original task/workflow identity is verified and the user confirms an actual source change.',
+                    'action': 'report_locked_source_change_gap',
+                    'source_rebind_repairs_workflow_lock': False,
+                    'instruction': 'Keep the old source lock and receipts. Source PUT/confirm_rebind changes registry '
+                                   'generation, not workflow source_read_id/expected_units; do not repeat it or init '
+                                   'to force a migration. Existing impact records change recommendations only, not '
+                                   'source migration. Report the unsupported lock transition, without inventing an API.'},
+                'same_task_binding_gap': {
+                    'when': 'Original task and source identity are verified unchanged; only registry binding is missing.',
+                    'action': 'repair_verified_source_binding_if_supported',
+                    'binding_api': {'method': 'PUT', 'path': '/project/{project_id}/case-sources/{source_id}',
+                                    'required_arguments': ['kind', 'requirement_id', 'configuration', 'expected_generation'],
+                                    'confirmation_argument': 'confirm_rebind'},
+                    'instruction': 'Use Workbench/existing authenticated API only if it preserves the locked identity '
+                                   'and successful read. If repair changes generation/content/read or the lock still '
+                                   'mismatches, report a concrete gap rather than repeat source rebind.',
+                    'resume': 'Revalidate this same workflow lock once after the audited repair.'},
+                'request_filter_error': {
+                    'when': 'Original request confirms this workflow source and only writeback filters were mistyped.',
+                    'action': 'correct_request_filters_not_source',
+                    'instruction': 'Do not discard an explicit user source constraint to make an unrelated workflow fit.'},
+                'unknown': {'action': 'report_task_source_identity_gap', 'source_write_allowed': False}},
+            instruction='Missing CSV/file binding does not authorize Feishu/sheets migration. First distinguish a '
+                        'mislinked workflow from a confirmed same-task source change. Preserve every old lock and '
+                        'execution record, but an unrelated old workflow must not define the current task scope.')
+    return recovery
 
 
 def _writeback(rows, position, source):
@@ -42,12 +196,12 @@ def _next(state, row, actions, ready_parts, receipts, *, case_serial):
     action = actions.get(unit, '')
     if action not in {'', 'run_formal', 'implement'}:
         return {'action': 'blocked', 'reason_code': action}
-    if unit not in (reuse.get('cases') or {}):
-        return {'action': 'blocked', 'reason_code': 'script_binding_missing'}
     scope = reuse.get('source') or {}
-    if (scope.get('content_sha256') != state['source']['content_hash']
+    if reuse and (scope.get('content_sha256') != state['source']['content_hash']
             or scope.get('read_id') not in ('', None, state['source_read_id'])):
         return {'action': 'blocked', 'reason_code': 'workflow_reuse_plan_source_mismatch'}
+    if unit not in (reuse.get('cases') or {}):
+        return {'action': 'blocked', 'reason_code': 'script_binding_missing'}
     if unit not in (state.get('verification_plans') or {}):
         return {'action': 'blocked', 'reason_code': 'verification_plan_required'}
     if state.get('testing_plan'):
@@ -83,23 +237,155 @@ def _next(state, row, actions, ready_parts, receipts, *, case_serial):
             'script_targets': [{'requirement_id': state.get('requirement_id', ''), 'case_ids': [unit]}]}
 
 
+def validate_rerun_query(args):
+    units, request = args.get('rerun_case_ids'), args.get('rerun_request_id', '')
+    if units is None and not request:
+        return []
+    if (not isinstance(units, list) or not 1 <= len(units) <= 1000
+            or any(not isinstance(u, str) or not u.strip() or u != u.strip() or len(u) > 128 for u in units)
+            or len(set(units)) != len(units)):
+        raise ValueError('workflow_rerun_case_ids_invalid')
+    if (not isinstance(request, str) or not request or len(request) > 128
+            or not all(c.isalnum() or c in '_.:-' for c in request)):
+        raise ValueError('workflow_rerun_request_id_required')
+    if args.get('section') not in {'execution', 'work_package'} or args.get('cursor') or args.get('report_id'):
+        raise ValueError('workflow_rerun_live_execution_only')
+    return units
+
+
+def _rerun(state, item, requested, request, part_progress, receipts, *, owner, db, case_serial, active, unknown):
+    unit, target = item['case_id'], item['target']
+    if not state.get('testing_plan'):
+        if unit in unknown or any(r.get('resource_isolated') or r.get('business_baseline_pending')
+                                 or r.get('execution_started') == 'unknown' for r in receipts):
+            return {'action': 'blocked', 'reason_code': 'reconcile_original_attempt'}
+        pending = next((r for r in receipts if r.get('task_id') and r.get('status') in {'pending', 'queued', 'running'}), None)
+        if pending:
+            return {'action': 'wait_formal', 'task_id': pending['task_id']}
+        prior = [tid for tid, ctx in state.get('task_contexts', {}).items()
+                 if any(e.get('unit') == unit and target_matches(target, e.get('target') or {}, e.get('inputs_hash', ''))
+                        for e in ctx.get('executions', []))]
+        return {'action': 'blocked', 'reason_code': 'legacy_rerun_requires_original_run_recipe',
+                'required_action': {'action': 'read_original_admitted_recipe', 'tool': 'task_get',
+                                    'task_ids': sorted(prior)[:8], 'task_count': len(prior),
+                                    'instruction': 'Read the original admitted task configuration and fixed inputs/revision; '
+                                                   'explicit case_run may reuse that verified recipe with a new client_request_id. '
+                                                   'No sealed manifest or bounded full-run admission can be inferred here.'}}
+    parts = [p for p in state['testing_plan']['parts'] if target_key(p['target']) == target_key(target)
+             and any(r['case_id'] == unit for r in p['rows'])]
+    if len(parts) != 1:
+        return {'action': 'blocked', 'reason_code': 'workflow_rerun_part_ambiguous'}
+    part = parts[0]
+    part_units = {r['case_id'] for r in part['rows']}
+    contexts = {tid: ctx for tid, ctx in state.get('task_contexts', {}).items()
+                if ctx.get('plan_part_id') == part['part_id']}
+    client_id = 'workflow-rerun-' + digest({'workflow': state['workflow_id'], 'source': state['source_read_id'],
+        'plan_hash': state['testing_plan']['plan_hash'], 'part_id': part['part_id'],
+        'target': target, 'revision': part['script_commit'], 'rerun_request_id': request})
+    from mino_nexus.models.run_admission import RunAdmission
+    admitted = db.query(RunAdmission).filter_by(owner_user_id=owner, request_id=client_id).first()
+    context = (contexts.get(admitted.run_id) or {}) if admitted else {}
+    safe = (context.get('plan_hash') == state['testing_plan']['plan_hash'] and context.get('full_manifest')
+            and context.get('manifest_hash') == part['manifest_hash'])
+    if admitted and not safe:
+        return {'action': 'blocked', 'reason_code': 'reconcile_original_attempt',
+                'task_id': admitted.run_id, 'client_request_id': client_id}
+    related = [*receipts, *(r for tid in contexts for r in state.get('testing_run_receipts', {}).get(tid, []))]
+    if unknown & part_units or any(r.get('resource_isolated') or r.get('business_baseline_pending')
+                                  or r.get('execution_started') == 'unknown' for r in related):
+        return {'action': 'blocked', 'reason_code': 'reconcile_original_attempt'}
+    pending = next((r for r in related if r.get('task_id') and r.get('status') in {'pending', 'queued', 'running'}), None)
+    if pending:
+        return {'action': 'wait_formal', 'task_id': pending['task_id'],
+                **({'client_request_id': client_id} if admitted and admitted.run_id == pending['task_id'] else {})}
+    if active & part_units:
+        return {'action': 'blocked', 'reason_code': 'workflow_attempt_in_progress'}
+    if not part_units <= set(requested):
+        return {'action': 'blocked', 'reason_code': 'workflow_rerun_full_manifest_scope_required',
+                'required_action': {'action': 'authorize_complete_manifest', 'part_id': part['part_id'],
+                                    'required_case_ids': sorted(part_units)}}
+    if admitted:
+        original_rows = state.get('testing_run_receipts', {}).get(admitted.run_id, [])
+        expected = {(r['case_id'], r['inputs_hash']) for r in part['rows']}
+        settled = (len(original_rows) == len(expected)
+                   and {(r['unit'], r['inputs_hash']) for r in original_rows} == expected
+                   and all(r.get('finished_at') for r in original_rows))
+        reviewed = settled and all(
+            r.get('judged') and r.get('executed') and r.get('evidence_bound') and r.get('receipt_id')
+            and r.get('task_id') == admitted.run_id and r.get('script_commit') == part['script_commit']
+            and target_matches(target, r.get('target') or {}, r.get('inputs_hash', ''))
+            and not r.get('script_repair_stale') for r in original_rows)
+        return {'action': 'reviewed_formal' if reviewed else 'review_formal' if settled else 'wait_formal',
+                'task_id': admitted.run_id, 'part_id': part['part_id'], 'client_request_id': client_id,
+                'reason_code': 'rerun_request_already_admitted'}
+    if not part_progress.get(part['part_id'], {}).get('testing_closed'):
+        return {'action': 'blocked', 'reason_code': 'workflow_rerun_part_not_settled'}
+    full_contexts = [c for c in contexts.values() if c.get('plan_hash') == state['testing_plan']['plan_hash']]
+    if len(full_contexts) >= 100 or sum(bool(c.get('full_manifest')) for c in full_contexts) >= part.get('max_full_runs', 3):
+        return {'action': 'blocked', 'reason_code': 'testing_plan_retry_budget_exhausted'}
+    from mino_nexus.contract.testing_plan import preparation_blocked, run_recipe
+    if preparation_blocked(state, part) or any(d['unit'] in part_units and d['status'] in {'waiting', 'failed', 'unknown'}
+                                             for d in state.get('dependencies', [])):
+        return {'action': 'blocked', 'reason_code': 'testing_plan_part_not_ready'}
+    step = _next(state, item, {unit: 'run_formal'}, {part['part_id']: 0}, related, case_serial=case_serial)
+    if step['action'] == 'run_full_manifest':
+        step.update(client_request_id=client_id, rerun_request_id=request,
+                    run={**run_recipe(state, part), 'platform': target['platform'], 'client_request_id': client_id})
+    return step
+
+
 def project(state, summary, *, owner, db, args):
     from mino_nexus.casework.case_sources import resolve_successful_read
     from mino_nexus.contract.workflow_results import receipt_index
 
+    rerun_units = validate_rerun_query(args)
     case_order = args.get('case_order', 'locked')
     if case_order not in {'locked', 'source_asc', 'source_desc'}:
         raise ValueError('workflow_case_order_invalid')
     base = {'workflow_id': state['workflow_id'], 'revision': summary['revision'],
             'source_read_id': state.get('source_read_id', ''), 'case_order': case_order}
+    if rerun_units:
+        base.update(rerun_case_ids=list(rerun_units), rerun_request_id=args['rerun_request_id'])
     def finish(view, source=None):
+        active = [a for a in state.get('attempts', []) if not a.get('outcome')]
+        unknown = summary.get('unresolved_writes') or []
+        task_ids = sorted(state.get('task_contexts', {}))
+        view['execution_state'] = {
+            'active_attempt_count': len(active), 'unresolved_write_count': len(unknown),
+            'admitted_task_count': len(task_ids), 'admitted_task_ids': task_ids[:8],
+            'active_attempts': [{k: a[k] for k in ('attempt_id', 'unit', 'stage', 'task_id') if k in a}
+                                for a in active[:8]],
+            'unresolved_writes': [{k: a[k] for k in ('attempt_id', 'unit', 'task_id') if k in a}
+                                  for a in unknown[:8]],
+            'complete': len(active) <= 8 and len(unknown) <= 8 and len(task_ids) <= 8,
+            'instruction': 'Read original task calls and workflow attempts/receipts before recovery writes; '
+                           'this preview never settles or discards an execution.'}
+        guides = {}
+        for step in view.get('items', []):
+            recovery = _recovery(state, step, args)
+            if recovery:
+                reason = recovery['reason_code']
+                guides.setdefault(reason, recovery)
+                step.update(recovery={'reason_code': reason, 'automatic': False,
+                                      'guide_ref': 'recovery_guides.' + reason},
+                            required_action=recovery['required_action'])
+        if guides:
+            view['recovery_guides'] = guides
+        step = view['next_action']
+        recovery = _recovery(state, step, args)
+        if recovery:
+            step.update(recovery=recovery, required_action=recovery['required_action'])
+            view.update(recovery=deepcopy(recovery), required_action=deepcopy(step['required_action']))
+        elif step.get('required_action'):
+            view['required_action'] = deepcopy(step['required_action'])
         if args.get('section') != 'work_package':
             return view
         from mino_nexus.assistant.workflow_work_package import build
-        return build(state, view, source=source, db=db, args=args)
+        return build(state, view, source=source, db=db, args=args, workflow_summary=summary)
 
     def blocked(reason, **detail):
-        return finish({**base, 'next_action': {'action': 'blocked', 'reason_code': reason, **detail}, 'items': []})
+        return finish({**base, **({'selected': len(rerun_units), 'pending': len(rerun_units)} if rerun_units else {}),
+                       'next_action': {'action': 'blocked', 'reason_code': reason, **detail}, 'items': []})
 
     control = (state.get('testing_control') or {}).get('status', 'running')
     if control != 'running':
@@ -141,12 +427,20 @@ def project(state, summary, *, owner, db, args):
         units = [u for _, u in sorted(zip(keys, units), reverse=case_order == 'source_desc')]
     if not units:
         return blocked('workflow_target_missing')
+    if rerun_units:
+        if not set(rerun_units) <= set(units):
+            raise ValueError('workflow_rerun_scope_mismatch')
+        if rerun_units != [u for u in units if u in set(rerun_units)]:
+            raise ValueError('workflow_rerun_case_order_mismatch')
+        units = rerun_units
     progress = summary['coverage']
     actions = {a['unit']: a['action'] for a in progress.get('next_actions', [])}
     closed = set(units) - set(progress['verification_missing'])
     planned = (progress.get('testing_plan') or {}).get('next_actions') or []
     ready_parts = {p['part_id']: i for i, p in enumerate(planned)}
     active_units = {a['unit'] for a in state.get('attempts', []) if not a.get('outcome')}
+    unknown_units = {a['unit'] for a in summary.get('unresolved_writes', [])}
+    closed -= active_units | unknown_units
     receipts = receipt_index(state)
     # For each case use the latest full execution of each required part, never
     # assemble a verdict from partial executions or an older complete run.
@@ -165,7 +459,8 @@ def project(state, summary, *, owner, db, args):
             else:
                 unfinished.add(unit)
     closed -= unfinished
-    items, writebacks = [], []
+    items, writebacks, emitted_parts = [], [], set()
+    pending_rerun_units = set()
     managed = None
     writeback_case_id = args.get('writeback_case_id', '')
     limit = min(args.get('limit', 20), 20)
@@ -177,18 +472,54 @@ def project(state, summary, *, owner, db, args):
         rows = receipts.get(unit, [])
         verdict_rows = planned_rows.get(unit, []) if state.get('testing_plan') else rows
         writeback = _writeback(verdict_rows, position, source_info) if unit in closed else None
-        if unit in closed:
+        if unit in closed and not rerun_units:
             if writeback and len(writebacks) < limit and (not writeback_case_id or unit == writeback_case_id):
                 writebacks.append({'case_id': unit, **writeback})
             continue
-        if len(items) >= limit and (case_order != 'locked' or not ready_parts):
+        if not rerun_units and len(items) >= limit and (case_order != 'locked' or not ready_parts):
             continue
         current = [r for r in rows if target_matches(target, r.get('target', {}), r.get('inputs_hash', ''))]
-        item.update(_next(state, item, actions, ready_parts, current, case_serial=case_order != 'locked'))
-        if unit in active_units and item['action'] in {'run_formal', 'run_full_manifest'}:
+        if rerun_units:
+            item.update(_rerun(state, item, rerun_units, args['rerun_request_id'], part_progress, current,
+                               owner=owner, db=db, case_serial=case_order != 'locked',
+                               active=active_units, unknown=unknown_units))
+            if item['action'] == 'reviewed_formal':
+                # An old admission never supplies the verdict for a newer full run.
+                part = next(p for p in state['testing_plan']['parts'] if p['part_id'] == item['part_id'])
+                current_part = part_progress.get(item['part_id'], {})
+                if (current_part.get('run_id') == item['task_id'] and current_part.get('testing_closed')
+                        and {r['case_id'] for r in part['rows']} <= closed):
+                    item.update(action='report', rerun_reviewed=True)
+                    item.pop('reason_code', None)
+                    if writeback:
+                        writebacks.append({'case_id': unit, **writeback})
+                    elif source_info.get('kind') == 'sheets' and not writeback:
+                        item.update(action='blocked', reason_code='rerun_writeback_verdict_unavailable')
+                else:
+                    item.update(action='blocked', reason_code='rerun_review_requires_current_workflow_review')
+                if item['action'] == 'blocked':
+                    item['required_action'] = {
+                        'action': 'query_current_review', 'tool': 'agent_workflow_get',
+                        'arguments': {k: v for k, v in {**args, 'workflow_id': state['workflow_id'],
+                                                      'section': 'execution'}.items()
+                                      if k not in {'rerun_case_ids', 'rerun_request_id'}},
+                        'instruction': 'Review the current locked workflow without the completed rerun query; '
+                                       'never dispatch again with this admitted request identity.'}
+            if item['action'] != 'report':
+                pending_rerun_units.add(unit)
+            if item.get('part_id') in emitted_parts:
+                continue
+            if item.get('part_id'):
+                emitted_parts.add(item['part_id'])
+        else:
+            item.update(_next(state, item, actions, ready_parts, current, case_serial=case_order != 'locked'))
+        if unit in unknown_units:
+            item.update(action='blocked', reason_code='reconcile_original_attempt')
+            item.pop('script_targets', None)
+        if unit in active_units and item['action'] != 'wait_formal' and item.get('reason_code') != 'reconcile_original_attempt':
             item.update(action='blocked', reason_code='workflow_attempt_in_progress')
             item.pop('script_targets', None)
-        if item['action'] in {'run_formal', 'run_full_manifest'}:
+        if item['action'] in {'run_formal', 'run_full_manifest'} and not rerun_units:
             if item['action'] == 'run_full_manifest':
                 prior = sorted(tid for tid, ctx in state.get('task_contexts', {}).items()
                                if ctx.get('plan_part_id') == item['part_id']
@@ -200,10 +531,10 @@ def project(state, summary, *, owner, db, args):
                 'workflow': state['workflow_id'], 'source': base['source_read_id'], 'target': item['target'],
                 'unit': unit if item['action'] == 'run_formal' else item['part_id'],
                 'revision': item['revision'], 'previous_tasks': prior})
-        if case_order == 'locked' and item['action'] == 'run_full_manifest':
+        if case_order == 'locked' and item['action'] == 'run_full_manifest' and not rerun_units:
             if managed is None or ready_parts[item['part_id']] < ready_parts[managed['part_id']]:
                 managed = item
-        if len(items) < limit:
+        if rerun_units or len(items) < limit:
             items.append(item)
     if writebacks:
         from mino_nexus.assistant.workflow_sheet_writeback import receipt_identity
@@ -219,8 +550,53 @@ def project(state, summary, *, owner, db, args):
         for stored in db.query(WorkflowSheetWriteback).filter(WorkflowSheetWriteback.id.in_(identities)).all():
             identities[stored.id]['writeback'] = {'writeback_id': stored.id, 'status': stored.status,
                                                   'reason_code': stored.reason_code}
+        if rerun_units:
+            # Slot guards also cover an older unknown write, not just this receipt set.
+            prior = db.query(WorkflowSheetWriteback).filter(
+                WorkflowSheetWriteback.owner_user_id == owner,
+                WorkflowSheetWriteback.workflow_id == base['workflow_id'],
+                WorkflowSheetWriteback.case_id.in_([c['case_id'] for c in writebacks]),
+                WorkflowSheetWriteback.status.in_(['writing', 'unknown'])).order_by(
+                    WorkflowSheetWriteback.updated_at, WorkflowSheetWriteback.id).all()
+            for candidate in writebacks:
+                unresolved = next((r for r in prior if r.case_id == candidate['case_id']
+                    and all(r.binding.get(k) == candidate.get(k)
+                            for k in ('spreadsheet_token', 'sheet_id', 'row'))), None)
+                if unresolved:
+                    candidate['unresolved_writeback'] = {'writeback_id': unresolved.id, 'status': unresolved.status,
+                                                         'reason_code': unresolved.reason_code}
+    pending = len(units) - len(closed)
+    if rerun_units:
+        pending_rerun_units.update(c['case_id'] for c in writebacks if c.get('unresolved_writeback')
+                                  or (c.get('writeback') or {}).get('status') != 'confirmed')
+        pending = len(pending_rerun_units)
+        # Keep the bounded preview actionable as earlier rows/parts finish.
+        items.sort(key=lambda i: i['action'] == 'report')
+        writebacks.sort(key=lambda c: not (c.get('unresolved_writeback')
+                        or (c.get('writeback') or {}).get('status') != 'confirmed'))
+        items, writebacks = items[:limit], writebacks[:limit]
     first = items[0] if items else {'action': 'report'}
-    if managed is not None and first['action'] != 'wait_formal':
+    if rerun_units:
+        if first['action'] == 'report':
+            pending_write = next((c for c in writebacks if c.get('unresolved_writeback')
+                                  or (c.get('writeback') or {}).get('status') != 'confirmed'), None)
+            if pending_write:
+                stored = pending_write.get('unresolved_writeback') or pending_write.get('writeback')
+                first = {**first, 'case_id': pending_write['case_id'],
+                         'source_position': positions.get(pending_write['case_id'], {}),
+                         'action': 'reconcile_writeback' if stored else 'writeback',
+                         'required_action': {
+                             'action': 'reconcile_writeback' if stored else 'writeback',
+                             'tool': 'case_sheet_reconcile' if stored else 'case_sheet_writeback',
+                             'arguments': {'workflow_id': state['workflow_id'], 'case_id': pending_write['case_id'],
+                                           **({'writeback_id': stored['writeback_id']} if stored else {})},
+                             'instruction': 'Reconcile the original writeback read-only; do not replay unknown writes.'
+                                 if stored else 'Use the original linked agent_task_id and verified result-column binding; '
+                                                'only a confirmed durable receipt completes writeback.'}}
+    if rerun_units and first['action'] == 'report' and pending == 0:
+        first['rerun_completed'] = True
+    if managed is not None and first['action'] != 'wait_formal' and first.get('reason_code') not in {
+            'reconcile_original_attempt', 'workflow_attempt_in_progress'}:
         first = managed
-    return finish({**base, 'source': source_info, 'selected': len(units), 'pending': len(units) - len(closed),
+    return finish({**base, 'source': source_info, 'selected': len(units), 'pending': pending,
                    'items': items, 'next_action': first, 'writeback_candidates': writebacks}, source)
