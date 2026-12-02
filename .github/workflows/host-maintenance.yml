@@ -33,14 +33,6 @@ jobs:
           chmod 600 ~/.ssh/maintenance
           ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > ~/.ssh/known_hosts
           test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}')" = "$HOST_FINGERPRINT"
-      - name: Prepare temporary stack profiler
-        if: inputs.task == 'report'
-        run: |
-          set -euo pipefail
-          timeout 60 python3 -m pip install --timeout 15 --retries 0 --no-deps --target "$RUNNER_TEMP/profiler" 'py-spy==0.4.1'
-          timeout 30 ssh -i ~/.ssh/maintenance -o BatchMode=yes -o ConnectTimeout=15 \
-            "$TENCENT_USER@$TENCENT_HOST" "cat > /tmp/mino-mcp-profiler-${GITHUB_RUN_ID}" \
-            < "$RUNNER_TEMP/profiler/bin/py-spy"
       - name: Inspect live Nexus without reading business data or credentials
         if: inputs.task == 'report'
         run: |
@@ -52,6 +44,21 @@ jobs:
           docker inspect --format 'status={{.State.Status}} started={{.State.StartedAt}} restarts={{.RestartCount}} image={{.Config.Image}} pid={{.State.Pid}}' "$container"
           docker stats --no-stream --format 'name={{.Name}} cpu={{.CPUPerc}} memory={{.MemUsage}} tasks={{.PIDs}}' "$container"
           pid=$(docker inspect --format '{{.State.Pid}}' "$container")
+          export PROFILER
+          timeout 60 python3 - <<'PYREMOTE'
+          import urllib.request,urllib.parse,json,zipfile,io,pathlib,os,hashlib,platform
+          assert platform.machine() == 'x86_64'
+          metadata=json.load(urllib.request.urlopen('https://pypi.org/pypi/py-spy/0.4.1/json',timeout=15))
+          entry=next(row for row in metadata['urls'] if row['filename'].endswith('.whl') and 'manylinux1_x86_64' in row['filename'])
+          assert urllib.parse.urlsplit(entry['url']).hostname == 'files.pythonhosted.org'
+          assert entry['size'] < 5*1024*1024
+          archive=urllib.request.urlopen(entry['url'],timeout=30).read(5*1024*1024)
+          assert hashlib.sha256(archive).hexdigest() == entry['digests']['sha256']
+          with zipfile.ZipFile(io.BytesIO(archive)) as wheel:
+              candidates=[name for name in wheel.namelist() if name.endswith('/py-spy')]
+              assert len(candidates)==1
+              pathlib.Path(os.environ['PROFILER']).write_bytes(wheel.read(candidates[0]))
+          PYREMOTE
           chmod 700 "$PROFILER"
           for sample in 1 2; do
             echo "== stack sample $sample $(date -u +%FT%TZ) =="
