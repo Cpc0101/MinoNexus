@@ -517,7 +517,7 @@ def try_claim_account_lease(
             old = bound.lease or {}
             if (old.get("run_id") == rid and str(old.get("slot") or "default") == str(payload.get("slot") or "default")
                     and str(old.get("sn") or "") == sn and str(old.get("case_id") or "") == str(payload.get("case_id") or "")):
-                deny_claim("resource_busy", "account_slot_identity_mismatch",
+                deny_claim("resource_busy", "account_slot_already_bound",
                            account_id=aid, holder_account_id=bound.id, holder_run_id=rid,
                            holder_session_id=str(old.get("session_id") or ""), holder_slot=str(old.get("slot") or "default"),
                            request_run_id=rid, request_session_id=str(payload.get("session_id") or ""),

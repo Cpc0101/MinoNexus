@@ -267,16 +267,18 @@ def _oversized_result(body: dict[str, Any], *, write: bool, budget: int = RESPON
     refs = {}
     if isinstance(data, dict):
         for key in ("task_id", "run_id", "session_id", "attempt_id", "client_request_id",
-                    "operation_id", "workflow_id", "artifact_id", "request_id"):
+                    "operation_id", "workflow_id", "artifact_id", "request_id", "report_id"):
             value = data.get(key)
             if isinstance(value, str) and 0 < len(value) <= 256:
                 refs[key] = value
-    payload = {"ok": False, "code": "response_too_large", "retryable": not write,
+    succeeded = write and bool(body.get("ok"))
+    payload = {"ok": succeeded, "code": "response_truncated" if succeeded else "response_too_large", "retryable": not write,
+               "truncated": True,
                "operation_ok": bool(body.get("ok")), "response_omitted": True, "data": refs,
                "summary": f"响应超过 {budget // 1024}KB；操作回执引用已保留，正文未返回。",
                "hint": ("先按原任务/原请求引用查询结果，不要重复执行写操作" if write
                         else "缩小查询范围或分页读取（session_events 用 from_seq，agent_workflow_get 用 section/cursor，agent_task_list 用 detail=summary/limit=10/offset），不要重复相同大查询")}
-    return {"isError": True, "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
+    return {"isError": not succeeded, "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
 
 
 def _error_code(status: int | None) -> str:

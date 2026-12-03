@@ -126,7 +126,7 @@ def web_stop_proof_valid(record: dict[str, Any], proof: dict[str, Any] | None) -
         if ((lifetime_unknown and mode not in {"retired_generation", "terminated_attempt"})
                 or audit.get("contract") not in {"sealed_write_audit.v1", "retired_write_review.v1"}
                 or type(audit.get("summary_version")) is not int or audit["summary_version"] != version
-                or type(audit.get("last_event_seq")) is not int or audit["last_event_seq"] < 1
+                or type(audit.get("last_event_seq")) is not int or audit["last_event_seq"] < 0
                 or type(summary.get("last_event_seq")) is not int
                 or audit["last_event_seq"] != summary["last_event_seq"]
                 or type(audit.get("open_write_actions")) is not int or audit["open_write_actions"] < 0):

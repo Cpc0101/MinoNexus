@@ -220,7 +220,7 @@ def _close_state(record: dict[str, Any], owner_user_id: str) -> dict[str, Any]:
                      lease_released=lease_released)
 
 
-def _close(record: dict[str, Any]) -> dict[str, Any]:
+def _close(record: dict[str, Any], *, review_unknown: bool = False) -> dict[str, Any]:
     from mino_nexus.casework import run_store
     from mino_nexus.resources import scout_record_store
 
@@ -228,6 +228,8 @@ def _close(record: dict[str, Any]) -> dict[str, Any]:
     session_id = str(record["session_id"])
     from mino_nexus.loop.scout_record_proxy import RecordReadError
     owner = require_user_id()
+    if record.get("owner_user_id") != owner:
+        raise PermissionError("debug_session_not_found")
 
     # Cancellation is only an intent. Resources remain fenced until Scout has
     # persisted a sealed terminal summary and any Web lane stop has been proved.
@@ -278,7 +280,7 @@ def _close(record: dict[str, Any]) -> dict[str, Any]:
         if (not scout_record_store.stop_evidence_confirmed(record)
                 and scout_record_store.web_stop_recovery_candidate(record)):
             from mino_nexus.loop.scout_stop_evidence import fetch_stop_evidence
-            record, proof = fetch_stop_evidence(record)
+            record, proof = fetch_stop_evidence(record, review_unknown=review_unknown)
             if not scout_record_store.web_stop_proof_valid(record, proof):
                 return _stopping(task_id, session_id, "stop_evidence_required")
             record = scout_record_store.save_resource_stop(session_id, proof)
@@ -286,7 +288,7 @@ def _close(record: dict[str, Any]) -> dict[str, Any]:
         state = _close_state(record, owner)
         if state["state"] != "closed" and state.get("stop_confirmed"):
             from mino_nexus.loop.scout_resource_resolution import reconcile_task_resources
-            reconcile_task_resources(task_id)
+            reconcile_task_resources(task_id, review_unknown=review_unknown)
             record = scout_record_store.get(session_id) or record
             state = _close_state(record, owner)
         return state
@@ -380,7 +382,10 @@ def control(session_id, operation, args):
     if record["payload"].get("execution_kind") != "debug":
         raise ValueError("debug_session_not_found")
     if operation == "close":
-        return _close(record)
+        review_unknown = args.get("review_unknown", False)
+        if type(review_unknown) is not bool:
+            raise ValueError("resource_review_invalid")
+        return _close(record, review_unknown=review_unknown)
     if operation in {"status", "wait"} and record.get("status") in scout_record_store.TERMINAL:
         retained = dict(record.get("summary") or {})
         node = get_registry().get_node(str(record.get("node_id") or ""))

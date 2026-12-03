@@ -131,7 +131,16 @@ def clear_alias_leases(db, aliases: set[str]) -> list[str]:
     """Clear pool leases directly. ``set_account_lease`` refuses while isolation is still protected."""
     cleared = []
     stamp = int(time.time())
+    from mino_nexus.models.resource_ops import ResourceAllocationLog
+    from mino_nexus.platform.identity import require_user_id
+    actor = require_user_id()
     for account in _matching_accounts(db, aliases):
+        lease = dict(account.lease or {})
+        db.add(ResourceAllocationLog(project_id=account.project_id, account_id=account.id,
+            run_id=str(lease.get("run_id") or ""), case_id=str(lease.get("case_id") or ""),
+            sn=str(lease.get("sn") or ""), env=str(lease.get("env") or account.env or ""),
+            action="lease_release", created_at=_now(), message="隔离恢复后释放账号",
+            detail_json={"reason": "verified_isolation_exit", "actor": actor}))
         account.lease = {}
         account.updated_at = stamp
         cleared.append(str(account.id))

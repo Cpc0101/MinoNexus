@@ -197,10 +197,12 @@ def read_artifact_chunk(record: dict[str, Any], artifact_id: str, *, offset: int
     return result
 
 
-def read_artifact(record: dict[str, Any], artifact_id: str, *, max_size: int = MAX_ARTIFACT_BYTES) -> Artifact:
+def read_artifact(record: dict[str, Any], artifact_id: str, *, max_size: int = MAX_ARTIFACT_BYTES, timeout_sec: float = 60) -> Artifact:
     content = bytearray()
     metadata: tuple[int, str, str] | None = None
-    deadline = time.monotonic() + 60
+    if not 0 < timeout_sec <= 60:
+        raise ValueError("artifact_timeout_invalid")
+    deadline = time.monotonic() + timeout_sec
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:

@@ -1181,7 +1181,7 @@ def _lease_for_context(
         return None, rerr
     if restored and (need_facets or {}).get("idempotent_slot"):
         if not _script_identity_matches(restored, {"account_requirements": requirements}, env_doc):
-            return None, "account_slot_identity_mismatch"
+            return None, "account_slot_already_bound"
     if restored and ident_hints and not account_row_matches_hints(restored, ident_hints):
         SLog.i(
             TAG,
@@ -1568,7 +1568,7 @@ def lease_scoped_script_account(
             existing_lease.get("env_surface") or existing.get("env_surface") or ""
         )
         if not _script_identity_matches(existing, case, {}):
-            return None, None, "account_slot_identity_mismatch"
+            return None, None, "account_slot_already_bound"
         # This context represents one slot, so compatibility fields must not
         # retain the default or most-recent account from the parent context.
         scoped_ctx.picked_account = dict(existing)

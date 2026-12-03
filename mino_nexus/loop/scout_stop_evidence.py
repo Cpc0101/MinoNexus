@@ -1,4 +1,5 @@
 """Refresh canonical stop facts and audit sealed writes without replaying actions."""
+import json
 import logging
 from time import monotonic
 
@@ -21,7 +22,7 @@ def fetch_stop_evidence(row, *, review_unknown=False):
 def audit_writes(row, *, review_unknown=False):
     summary = row.get('summary') or {}
     watermark = summary.get('last_event_seq')
-    if summary.get('sealed') is not True or type(watermark) is not int or watermark < 1:
+    if summary.get('sealed') is not True or type(watermark) is not int or watermark < 0:
         raise ValueError('recovery_write_evidence_required')
     cursor, active, seen, writes, unknown, local_waits, deadline = 0, set(), set(), set(), set(), set(), monotonic() + 20
     while cursor < watermark:
@@ -43,7 +44,7 @@ def audit_writes(row, *, review_unknown=False):
             if not isinstance(data, dict):
                 raise ValueError('recovery_write_evidence_required')
             if event.get('type') in ('tool/call', 'tool/result') and data.get('detail_in_artifact'):
-                _invalid_event(row, event, 'artifact_payload_required')
+                data = _artifact_payload(row, event, data, deadline=deadline)
             if event.get('type') == 'tool/call':
                 if data.get('effect_class') not in ('read', 'write') or type(data.get('action_seq')) is not int or data['action_seq'] < 1:
                     raise ValueError('recovery_write_evidence_required')
@@ -58,7 +59,7 @@ def audit_writes(row, *, review_unknown=False):
                 # Auxiliary results (local wait, OTP box, page observation) borrow the
                 # previous device action sequence. They settle nothing about that action.
                 if capability in _AUXILIARY_CAPABILITIES:
-                    if type(seq) is not int or seq < 1 or not _auxiliary_receipt(data):
+                    if type(seq) is not int or seq < 0 or not _auxiliary_receipt(data):
                         _invalid_event(row, event, 'invalid_auxiliary_result')
                     if seq not in seen:
                         seen.add(seq)
@@ -69,7 +70,7 @@ def audit_writes(row, *, review_unknown=False):
                     if not _scout_checkout_receipt(data):
                         _invalid_event(row, event, 'invalid_internal_result')
                     continue
-                if type(seq) is not int or seq < 1:
+                if type(seq) is not int or seq < 0 or (seq == 0 and not _local_wait_receipt(data)):
                     _invalid_event(row, event, 'invalid_action_seq')
                 if data['action_seq'] not in seen:
                     # Scout's local wait reports a result directly without a device call.
@@ -162,3 +163,26 @@ def _invalid_event(row, event, detail):
     _LOG.warning('Recovery audit rejected attempt=%s seq=%s reason=%s',
                  row.get('attempt_id'), event.get('seq'), detail)
     raise ValueError('recovery_write_evidence_required')
+
+
+def _artifact_payload(row, event, reference, *, deadline):
+    from mino_nexus.loop.scout_record_proxy import read_artifact
+    artifact_id = reference.get('artifact_id')
+    if not isinstance(artifact_id, str) or not artifact_id:
+        _invalid_event(row, event, 'artifact_identity_missing')
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise ValueError('recovery_write_evidence_timeout')
+    artifact = read_artifact(row, artifact_id, max_size=8 * 1024 * 1024, timeout_sec=min(20, remaining))
+    if artifact.mime_type != 'application/json' or artifact.sha256 != reference.get('sha256'):
+        _invalid_event(row, event, 'artifact_integrity_mismatch')
+    try:
+        payload = json.loads(artifact.content)
+    except (ValueError, UnicodeError):
+        _invalid_event(row, event, 'artifact_json_invalid')
+    if not isinstance(payload, dict) or payload.get('detail_in_artifact'):
+        _invalid_event(row, event, 'artifact_payload_invalid')
+    for key in ('action_seq', 'effect_class', 'capability_id', 'status'):
+        if key in reference and (type(payload.get(key)) is not type(reference[key]) or payload.get(key) != reference[key]):
+            _invalid_event(row, event, 'artifact_event_mismatch')
+    return payload

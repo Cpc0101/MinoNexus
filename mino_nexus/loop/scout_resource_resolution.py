@@ -206,7 +206,7 @@ def _never_dispatched_proof(resource) -> dict:
 
 def _release_auxiliary(db, task_id, doc, indexed) -> list[str]:
     from mino_nexus.models.pool_account import PoolAccount
-    from mino_nexus.models.resource_ops import DeviceResourceLease
+    from mino_nexus.models.resource_ops import DeviceResourceLease, ResourceAllocationLog
     from mino_nexus.models.device_reservation import DeviceReservation
     aliases = {task_id, *(record.session_id for record in indexed)}
     projects = {str(record.context.get("project_id") or "") for record in indexed} - {""}
@@ -215,6 +215,13 @@ def _release_auxiliary(db, task_id, doc, indexed) -> list[str]:
     accounts = []
     for account in db.query(PoolAccount).filter(PoolAccount.project_id.in_(projects)).all():
         if str((account.lease or {}).get("run_id") or "") in aliases:
+            lease = dict(account.lease or {})
+            db.add(ResourceAllocationLog(project_id=account.project_id, account_id=account.id,
+                run_id=task_id, case_id=str(lease.get("case_id") or ""), sn=str(lease.get("sn") or ""),
+                env=str(lease.get("env") or account.env or ""), action="lease_release",
+                created_at=datetime.now(timezone.utc).isoformat(),
+                message="停止证明核验后释放账号", detail_json={"reason": "verified_terminal_stop",
+                    "actor": require_user_id(), "lease_run_id": str(lease.get("run_id") or "")}))
             account.lease, account.updated_at = {}, int(time.time())
             accounts.append(account.id)
     db.query(DeviceResourceLease).filter(DeviceResourceLease.run_id.in_(aliases),
@@ -266,8 +273,12 @@ def repair_terminal_resources() -> None:
                    f"version={row['summary_version']}: {type(exc).__name__}")
     for row in records.terminal_records_for_settlement():
         with execution_user(row["owner_user_id"]):
-            project(row)
-            settle_terminal_task(row["task_id"], row["owner_user_id"])
+            try:
+                project(row)
+                settle_terminal_task(row["task_id"], row["owner_user_id"])
+            except Exception as exc:
+                SLog.w("ScoutResources", f"settlement retry session={row['session_id']} "
+                       f"reason={type(exc).__name__}")
     now = time.monotonic()
     for row in records.terminal_records_for_recovery():
         if not _recovery_due(row, now):

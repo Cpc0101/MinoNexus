@@ -1,7 +1,7 @@
 {
   "id": "debug.case.close",
   "title": "结束调试会话",
-  "description": "记录结束意图，Scout 确认停止后才释放资源。",
+  "description": "记录结束意图，核验原 Scout 停止证明后释放本人的 debug 账号与设备租约。review_unknown=true 显式复核封存未知写，仅恢复资源，不改变历史结果或重放。重复调用幂等。",
   "route": "POST /case-runner/debug/{session_id}/close",
   "risk": "write",
   "async": false,
@@ -11,6 +11,11 @@
     "properties": {
       "session_id": {
         "type": "string"
+      },
+      "review_unknown": {
+        "type": "boolean",
+        "default": false,
+        "description": "显式复核封存未知写并恢复已确认停止的资源；不改变业务结果。"
       }
     },
     "required": [

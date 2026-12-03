@@ -55,7 +55,7 @@ def main():
         assert store.try_claim_account_lease('p', 'a', holder, app_id='app')
         assert not store.try_claim_account_lease('p', 'a', {**holder, 'slot': 'other'}, app_id='app')
         assert not store.try_claim_account_lease('p', 'b', holder, app_id='app')
-        assert tx.claim_failure_code() == 'account_slot_identity_mismatch'
+        assert tx.claim_failure_code() == 'account_slot_already_bound'
         assert store.get_account('p', 'b')['lease'] == {}
         tx.reset_claim_failure()
         assert tx.claim_failure_detail() == {} and tx.claim_failure_code() == ''
@@ -78,7 +78,7 @@ def main():
             before = deepcopy(parent.leased_accounts)
             changed, _, error = lease.lease_scoped_script_account(parent, {'account_requirements': {
                 'all': [{'facet': 'account_id', 'op': 'eq', 'value': 'b'}]}}, slot='buyer')
-            assert changed is None and error == 'account_slot_identity_mismatch'
+            assert changed is None and error == 'account_slot_already_bound'
             assert parent.leased_accounts == before and store.get_account('p', 'b')['lease'] == {}
             assert lease.restore_leases_for_run(ctx('new', 'new-session'), 'old')[1] == 'account_restore_run_mismatch'
             wrong = ctx(); wrong.env_profile = 'prod'
@@ -97,7 +97,7 @@ def main():
             cold = ctx()
             changed, error = lease.lease_script_account(cold, {'account_requirements': {
                 'all': [{'facet': 'account_id', 'op': 'eq', 'value': 'b'}]}})
-            assert changed is None and error == 'account_slot_identity_mismatch'
+            assert changed is None and error == 'account_slot_already_bound'
             assert store.get_account('p', 'b')['lease'] == {}
             new = ctx('new', 'new-session'); new.account_slot = 'default'
             with patch.object(lease, '_pick_row', return_value=None):

@@ -47,6 +47,7 @@ class DebugControlRequest(BaseModel):
     after_version: int = Field(default=0, ge=0)
     wait_timeout_sec: float = Field(default=20, ge=0, le=30)
     terminal_only: bool = Field(default=False, strict=True)
+    review_unknown: bool = Field(default=False, strict=True)
 
 
 def _busy_detail(exc) -> dict:
@@ -632,12 +633,17 @@ def task_write_safety(task_id: str, _sess: dict = Depends(current_session)):
         raise HTTPException(status_code=404, detail="任务不存在") from exc
 
 
+class ResourceReconcileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    review_unknown: bool = Field(default=False, strict=True)
+
+
 @router.post("/tasks/{task_id}/resources/reconcile")
-def reconcile_task_resources(task_id: str, _sess: dict = Depends(current_session)):
+def reconcile_task_resources(task_id: str, body: ResourceReconcileRequest | None = None, _sess: dict = Depends(current_session)):
     from mino_nexus.loop.scout_resource_resolution import reconcile_task_resources as reconcile
     from mino_nexus.loop.scout_record_proxy import RecordReadError
     try:
-        return ok(reconcile(task_id), msg="任务资源已核验")
+        return ok(reconcile(task_id, review_unknown=bool(body and body.review_unknown)), msg="任务资源已核验")
     except RecordReadError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except ValueError as exc:

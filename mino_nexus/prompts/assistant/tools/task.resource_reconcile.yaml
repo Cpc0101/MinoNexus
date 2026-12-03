@@ -11,6 +11,10 @@ params_schema:
     task_id:
       type: string
       minLength: 1
+    review_unknown:
+      type: boolean
+      default: false
+      description: 显式复核未知写并恢复已确认停止的资源；历史业务结果不变。
   required:
   - task_id
 param_resolvers: {}

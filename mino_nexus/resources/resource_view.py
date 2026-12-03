@@ -103,6 +103,7 @@ def _public_account(row: dict[str, Any], env_doc: dict[str, Any]) -> dict[str, A
         "expires_at": _expires_at(lease),
         "status": lease_display(lease).get("status", "free"),
         "expired": bool(lease_expired(lease)) if lease.get("run_id") else False,
+        "release_requires_stop_evidence": bool(lease.get("run_id")),
     }
     base.pop("password_masked", None)
     base.pop("tags", None)

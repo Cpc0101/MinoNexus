@@ -507,6 +507,8 @@ def coverage(state: dict) -> dict:
         "accounted": not missing,
         "next_units": next_units,
         "next_actions": next_actions,
+        "execution_status_counts": _execution_status_counts(expected, receipts),
+        "attention_required": len(blocked),
         "executed": sum(bool(receipts.get(u)) and all(r.get("executed") for r in receipts[u]) for u in expected),
         "fully_judged": sum(bool(receipts.get(u)) and all(r.get("judged") for r in receipts[u]) for u in expected),
         "deferred_units": [u for u in expected if any(a["unit"] == u and a.get("outcome") == "deferred" for a in attempts) and not closed[u]],
@@ -1336,3 +1338,24 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         state["resolutions"][attempt_id] = resolution
         return state, deepcopy(resolution)
     raise ValueError("Unsupported operation")
+
+
+def _execution_status_counts(expected, receipts):
+    """Exclusive source-unit statuses; missing matrix receipts are not blockers."""
+    counts = dict.fromkeys(('not_started', 'running', 'blocked', 'failed', 'passed'), 0)
+    for unit in expected:
+        rows = receipts.get(unit) or []
+        statuses = {row.get('status') for row in rows}
+        if statuses & {'failed', 'fail'}:
+            status = 'failed'
+        elif statuses & {'blocked', 'cancelled', 'declined'} or any(
+                row.get('resource_isolated') or row.get('execution_started') == 'unknown' for row in rows):
+            status = 'blocked'
+        elif rows and all(row.get('status') in {'passed', 'pass'} for row in rows):
+            status = 'passed'
+        elif statuses & {'running', 'queued', 'accepted', 'passed', 'pass'} or any(row.get('executed') for row in rows):
+            status = 'running'
+        else:
+            status = 'not_started'
+        counts[status] += 1
+    return counts

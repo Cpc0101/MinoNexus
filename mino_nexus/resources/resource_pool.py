@@ -875,9 +875,7 @@ def observe_session_from_probe(session_block: str) -> dict[str, str]:
 def lease_expired(lease: dict[str, Any], *, now: Optional[datetime] = None) -> bool:
     if not isinstance(lease, dict):
         return True
-    from mino_nexus.records.write_state import protected
-    if protected(str(lease.get("run_id") or ""), sn=str(lease.get("sn") or "")):
-        return False
+    # Expiration describes the clock, not permission to clear a holder.
     exp = str(lease.get("expires_at") or "").strip()
     if not exp:
         return False
