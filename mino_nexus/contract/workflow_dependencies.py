@@ -76,8 +76,6 @@ def update(state, args, now):
                    and (not identity['inputs_hash'] or identity['inputs_hash'] == r.get('inputs_hash'))]
         if not matches:
             raise ValueError('workflow_dependency_requires_resumed_scout_receipt')
-    if prior and len(prior['history']) >= 100:
-        raise ValueError('workflow_dependency_history_limit')
     if not prior and len(entries) >= 1000:
         raise ValueError('workflow_dependency_limit')
     entry = {**payload, 'dependency_id': key, 'revision': revision + 1, 'updated_at': now,

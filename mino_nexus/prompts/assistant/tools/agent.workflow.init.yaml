@@ -175,8 +175,7 @@ params_schema:
                 type: integer
                 minimum: 1
                 maximum: 20
-                default: 3
-                description: 同一计划代次最多正式全量派单次数；部分诊断不计全量通过
+                description: 可选的全量派单上限；省略时不设累计上限，部分诊断不计全量通过
             preparation_requirements:
               type: array
               maxItems: 100
@@ -271,11 +270,12 @@ params_schema:
       type: integer
       minimum: 1
       maximum: 10000
-      default: 6
+      description: 显式配置时为硬上限；省略时参考值为6，不拒绝有新证据的尝试
     total_budget:
       type: integer
       minimum: 1
       maximum: 10000
+      description: 显式配置时为硬上限；省略时为参考值
     stage_time_budget_sec:
       type: integer
       minimum: 1
@@ -693,7 +693,7 @@ params_schema:
       enum:
       - hard
       - advisory
-      description: 新工作流默认 hard；原工作流策略不可修改，超时只拒绝新调查。
+      description: 新工作流默认 advisory；init 不修改原策略，已锁定工作流通过 execution.adjust_budget 审计调整。只有 hard 超时才拒绝新调查。
   required:
   - workflow_id
   - scope

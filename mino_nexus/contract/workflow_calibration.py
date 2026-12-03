@@ -131,7 +131,7 @@ def update(state, raw, now):
         if _time(payload['expires_at']) <= _time(now):
             raise ValueError('workflow_calibration_approval_expired')
         # Approval is context for a new baseline, not authority to edit this one.
-    if len(entries) >= 1000 and not previous or previous and len(previous['history']) >= 100:
+    if len(entries) >= 1000 and not previous:
         raise ValueError('workflow_calibration_limit')
     for dependency in payload['dependencies']:
         state.setdefault('calibration_dependencies', {}).setdefault(dependency_key(dependency), dependency['content_hash'])
@@ -152,7 +152,7 @@ def update(state, raw, now):
 
 
 def probe_gate(state, attempt_scope, stage, evidence, now):
-    from mino_nexus.contract.agent_workflow import _time
+    from mino_nexus.contract.agent_workflow import _time, investigation_budget
     digest = key(attempt_scope)
     attempts = [a for a in state.get('attempts', []) if a.get('investigation_scope_hash') == digest and a['stage'] == stage]
     active = next((a for a in attempts if not a['outcome']), None)
@@ -160,7 +160,10 @@ def probe_gate(state, attempt_scope, stage, evidence, now):
         return {'allowed': False, 'reason': 'shared_investigation_in_progress',
                 'attempt_id': active['attempt_id'], 'next': 'read_existing_attempt'}
     used = sum(max(0, _time(a.get('finished_at') or now) - _time(a['started_at'])) for a in attempts)
-    if len(attempts) >= state['stage_budget'] or used >= state.get('stage_time_budget_sec', 1800):
+    stage_limit = investigation_budget(state, 'stage_budget')
+    if ((stage_limit is not None and len(attempts) >= stage_limit)
+            or (investigation_budget(state, 'time_budget_policy') == 'hard'
+                and used >= state.get('stage_time_budget_sec', 1800))):
         return {'allowed': False, 'reason': 'shared_investigation_budget_exhausted',
                 'scope_hash': digest, 'used_sec': used, 'next': 'report_gap_continue_independent_units'}
     failed = [a for a in attempts if a['outcome'] in {'blocked', 'failed'}]
@@ -288,8 +291,6 @@ def change(state, raw, now, actor):
     current = state.setdefault('calibration_dependencies', {}).get(key)
     if current is None or current != raw['expected_hash']:
         raise ValueError('calibration_change_revision_conflict')
-    if len(ledger) >= 1000:
-        raise ValueError('calibration_change_limit')
     impacted = sorted({u for row in state.get('calibrations', [])
                        if any(dependency_key(d) == key and d['content_hash'] != dependency['content_hash']
                               for d in row.get('dependencies', [])) for u in row['affected_units']})
@@ -350,8 +351,6 @@ def review(state, raw, now, actor):
                     raise ValueError('calibration_review_sample_duplicate')
     elif classification:
         raise ValueError('calibration_review_sample_invalid')
-    if len(reviews) >= 100:
-        raise ValueError('calibration_review_limit')
     reviews.append({'request_id': request, 'decision': decision, 'reason': reason,
                     'reviewed_revision': row['revision'], 'reviewed_content_hash': review_hash(row),
                     'reference': reference, 'evidence': evidence, 'expires_at': expires,

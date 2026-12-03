@@ -38,6 +38,10 @@ def main():
         assert select_job(state, stamp) is None
         update(state, dict(action='managed', request_id='enable', expected_revision=0, enabled=True, reference='user', note='run frozen plan'), stamp)
         assert recovery(state)['automatic_fixed_script_dispatch'] and not recovery(state)['automatic_agent_resume']
+        long_history = deepcopy(state)
+        long_history['testing_managed']['jobs'] = {str(i): {'status': 'completed'} for i in range(200)}
+        assert select_job(long_history, stamp) is not None
+        assert len(long_history['testing_managed']['jobs']) == 201
         pure = deepcopy(state)
         key, job = select_job(pure, stamp)
         assert job['run']['case_matrix']['A'][0]['inputs'] == {} and job['run']['coverage'] == 'once'

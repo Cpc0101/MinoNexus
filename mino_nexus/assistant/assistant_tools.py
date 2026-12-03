@@ -790,6 +790,11 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
         if not any(k in receipt_data for k in ("task_id", "run_id", "id")) and isinstance(payload, dict) and isinstance(payload.get("data"), dict):
             receipt_data = payload["data"]
         identifiers = {k: receipt_data[k] for k in ("task_id", "run_id", "id", "status") if isinstance(receipt_data.get(k), (str, int))}
+        if spec.get('id') == 'case.source.save' and ok:
+            identifiers.update({key: receipt_data[key] for key in ('source_id', 'project_id', 'requirement_id')
+                                if isinstance(receipt_data.get(key), str)})
+            if type(receipt_data.get('generation')) is int:
+                identifiers['generation'] = receipt_data['generation']
         if spec.get('id') == 'cli.execute' and ok:
             identifiers['dry_run'] = bool(receipt_data.get('dry_run'))
             identifiers.update({key: receipt_data[key] for key in ('file_token', 'file_url', 'name', 'mime_type', 'size', 'attachment_count')

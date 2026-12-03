@@ -62,12 +62,12 @@ def _storage_public(row):
             "max_file_bytes": row.max_file_bytes, "updated_at": row.updated_at}
 
 
-def _limits(value):
+def _limits(value, *, current_preparations=0):
     quota = _number(value.get("quota_bytes"), "quota_bytes")
     maximum = _number(value.get("max_file_bytes"), "max_file_bytes", DEFAULT_MAX_FILE_BYTES)
     if maximum > quota:
         raise AssetError("asset_file_limit_exceeds_quota", 422)
-    preparations = value.get("max_preparations_per_task", 0)
+    preparations = value.get("max_preparations_per_task", current_preparations)
     if type(preparations) is not int or not 0 <= preparations <= 100:
         raise AssetError("asset_preparation_budget_invalid", 422)
     return quota, maximum, preparations
@@ -91,12 +91,12 @@ def configure(project_id, sess, value):
     sid = _ident(value.get("storage_id") or LOCAL_STORAGE_ID, "storage_id")
     if sid != LOCAL_STORAGE_ID:
         raise AssetError("asset_storage_local_only", 422)
-    quota, maximum, preparations = _limits(value)
     now = int(time.time())
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         db.query(AssetStorage).filter_by(project_id=project_id).update({"active": 0})
         row = db.get(AssetStorage, (project_id, sid))
+        quota, maximum, preparations = _limits(value, current_preparations=row.max_preparations_per_task if row else 0)
         if row is None:
             row = AssetStorage(project_id=project_id, storage_id=sid)
             db.add(row)

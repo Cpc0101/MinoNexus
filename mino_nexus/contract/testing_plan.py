@@ -127,10 +127,10 @@ def normalize(raw, state):
             text(requirement['recipe_revision'], 'recipe_revision', 128)
         if len({r['recipe_id'] for r in requirements}) != len(requirements):
             raise ValueError('testing_preparation_requirements_duplicate')
-        max_runs = part.get('max_full_runs', 3)
-        if type(max_runs) is not int or not 1 <= max_runs <= 20:
+        max_runs = part.get('max_full_runs')
+        if 'max_full_runs' in part and (type(max_runs) is not int or not 1 <= max_runs <= 20):
             raise ValueError('testing_plan_retry_budget_invalid')
-        fixed = {**deepcopy(part), 'rows': rows, 'max_full_runs': max_runs, 'preparation_requirements': deepcopy(requirements)}
+        fixed = {**deepcopy(part), 'rows': rows, 'preparation_requirements': deepcopy(requirements)}
         fixed['manifest_hash'] = digest(fixed)
         parts.append(fixed)
     for scope in scopes:
@@ -183,6 +183,12 @@ def part_for(state, part_id):
     return part
 
 
+def run_budget_exhausted(state, part, contexts, *, full):
+    overrides = state.get('testing_control', {}).get('run_budgets', {})
+    limit = overrides.get(part['part_id'], part.get('max_full_runs'))
+    return full and limit is not None and sum(bool(c.get('full_manifest')) for c in contexts) >= limit
+
+
 def admission(state, task):
     """Validate every expanded input, including partial diagnostic executions."""
     part = part_for(state, (task.get('workflow_binding') or {}).get('plan_part_id', ''))
@@ -224,7 +230,7 @@ def admission(state, task):
     full = bool(actual) and set(actual) == expected
     if task.get('run_id') not in state.get('task_contexts', {}):
         contexts = [c for c in state.get('task_contexts', {}).values() if c.get('plan_part_id') == part['part_id'] and c.get('plan_hash') == state['testing_plan']['plan_hash']]
-        if len(contexts) >= 100 or full and sum(bool(c.get('full_manifest')) for c in contexts) >= part.get('max_full_runs', 3):
+        if run_budget_exhausted(state, part, contexts, full=full):
             raise ValueError('testing_plan_retry_budget_exhausted')
         if not ready:
             raise ValueError('testing_plan_part_not_ready')
@@ -300,7 +306,7 @@ def progress(state):
             continue
         if p['run_id'] and any(r.get('status') in {'pending', 'running', 'queued'} for r in p['receipts']):
             continue
-        if sum(bool(c.get('full_manifest')) for c in admissions.values() if c.get('plan_part_id') == p['part_id'] and c.get('plan_hash') == plan['plan_hash']) >= source.get('max_full_runs', 3):
+        if run_budget_exhausted(state, source, (c for c in admissions.values() if c.get('plan_part_id') == p['part_id'] and c.get('plan_hash') == plan['plan_hash']), full=True):
             continue
         ready.append({'part_id': p['part_id'], 'priority': p['priority'], 'action': 'run_full_manifest', 'run': run_recipe(state, source)})
     control = state.get('testing_control', {'status': 'running'})

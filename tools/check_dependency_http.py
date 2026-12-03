@@ -52,7 +52,10 @@ def main():
                 assert not any(r['final'] for r in row.state['reports'])
         tools={t['name']:t for t in _catalog_payload()}
         manifest=agent_guide()['knowledge_capabilities']
-        assert not manifest['missing'] and len(manifest['available']) == 7
+        expected_knowledge = {'quality_memory_list', 'quality_memory_propose', 'quality_memory_revise',
+            'quality_memory_decide', 'quality_memory_history', 'quality_context_build', 'quality_context_get',
+            'cli_capabilities', 'figma_read', 'quality_document_figma'}
+        assert not manifest['missing'] and set(manifest['available']) == expected_knowledge
         assert all(name in tools for name in manifest['available'])
         assert 'target_matrix' in tools['agent_workflow_init']['inputSchema']['required']
         assert 'agent_task_id' in tools['agent_workflow_dependency']['inputSchema']['required']

@@ -37,9 +37,6 @@ def select_job(state, now):
         key = digest({'workflow_id': state['workflow_id'], 'plan_hash': current['plan_hash'], 'part_id': action['part_id']})
         if key in jobs:
             continue
-        if len(jobs) >= 200:
-            manager['status'] = 'job_limit'
-            return None
         job = {'request_id': 'plan-' + key, 'part_id': action['part_id'], 'plan_hash': current['plan_hash'],
                'run': deepcopy(action['run']), 'status': 'dispatching', 'task_id': '', 'error': '', 'updated_at': now}
         job['run']['platform'] = part_for(state, action['part_id'])['target']['platform']

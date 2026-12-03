@@ -23,7 +23,8 @@ def _evidence(state, raw, *, preparation=False):
 
 def update(state, raw, now):
     from mino_nexus.contract.agent_workflow import _time
-    if not state.get('testing_plan'):
+    if not state.get('testing_plan') and not (isinstance(raw, dict) and raw.get('action') == 'adjust_budget'
+                                               and state.get('source_read_id')):
         raise ValueError('testing_plan_required')
     if not isinstance(raw, dict):
         raise ValueError('testing_lifecycle_invalid')
@@ -40,8 +41,6 @@ def update(state, raw, now):
         return
     if raw.get('expected_revision') != control['revision'] or type(raw.get('expected_revision')) is not int:
         raise ValueError('testing_lifecycle_revision_conflict')
-    if len(control['history']) >= 1000:
-        raise ValueError('testing_lifecycle_history_limit')
     if action in {'query', 'supplement', 'pause', 'resume', 'cancel', 'reprioritize'}:
         if set(raw) - {'action', 'request_id', 'expected_revision', 'note', 'priorities', 'reference'}:
             raise ValueError('testing_control_fields_invalid')
@@ -65,6 +64,32 @@ def update(state, raw, now):
             control['priorities'] = {**control.get('priorities', {}), **priorities}
         elif action == 'supplement':
             text(raw.get('reference'), 'supplement_reference')
+    elif action == 'adjust_budget':
+        meta = {'action', 'request_id', 'expected_revision', 'reference', 'note'}
+        fields = {'stage_budget', 'total_budget', 'time_budget_policy', 'part_id', 'max_full_runs'}
+        if not meta <= set(raw) or set(raw) - meta - fields or not set(raw) & fields:
+            raise ValueError('testing_budget_adjustment_invalid')
+        text(raw['reference'], 'budget_reference')
+        text(raw['note'], 'budget_note')
+        if ('part_id' in raw) != ('max_full_runs' in raw):
+            raise ValueError('testing_budget_adjustment_invalid')
+        if 'max_full_runs' in raw:
+            part_for(state, raw['part_id'])
+            limit = raw['max_full_runs']
+            if limit is not None and (type(limit) is not int or not 1 <= limit <= 10000):
+                raise ValueError('testing_plan_retry_budget_invalid')
+            control.setdefault('run_budgets', {})[raw['part_id']] = limit
+        overrides = control.setdefault('investigation_budgets', {})
+        for field in ('stage_budget', 'total_budget'):
+            if field in raw:
+                limit = raw[field]
+                if limit is not None and (type(limit) is not int or not 1 <= limit <= 10000):
+                    raise ValueError('testing_budget_adjustment_invalid')
+                overrides[field] = limit
+        if 'time_budget_policy' in raw:
+            if raw['time_budget_policy'] not in ('hard', 'advisory'):
+                raise ValueError('testing_budget_adjustment_invalid')
+            overrides['time_budget_policy'] = raw['time_budget_policy']
     elif action == 'notify':
         required = {'action', 'request_id', 'expected_revision', 'enabled', 'note'}
         if type(raw.get('enabled')) is not bool or set(raw) - {'destination'} != required:
@@ -97,8 +122,6 @@ def update(state, raw, now):
         if any(r.get('resource_isolated') or r.get('execution_started') == 'unknown' for rows in state.get('testing_run_receipts', {}).values() for r in rows):
             raise ValueError('testing_script_revision_requires_write_reconciliation')
         history = state.setdefault('testing_plan_history', [])
-        if len(history) >= 100:
-            raise ValueError('testing_plan_revision_limit')
         history.append(deepcopy(state['testing_plan']))
         part['script_commit'] = raw['script_commit']
         part.pop('manifest_hash', None)
@@ -171,8 +194,6 @@ def update(state, raw, now):
         entries = state.setdefault('testing_diagnoses', [])
         if any(d['diagnosis_id'] == diagnosis_id for d in entries):
             raise ValueError('testing_diagnosis_immutable')
-        if len(entries) >= 1000:
-            raise ValueError('testing_diagnosis_limit')
         entries.append({**deepcopy(raw), 'created_at': now, 'confirmation': 'hypothesis_not_product_verdict'})
     elif action == 'impact':
         required = {'action', 'request_id', 'expected_revision', 'change_id', 'reference', 'affected_units', 'unknown_units', 'reason'}
@@ -190,14 +211,12 @@ def update(state, raw, now):
         entries = state.setdefault('testing_impacts', [])
         if any(i['change_id'] == raw['change_id'] for i in entries):
             raise ValueError('testing_impact_immutable')
-        if len(entries) >= 1000:
-            raise ValueError('testing_impact_limit')
         entries.append({**deepcopy(raw), 'created_at': now, 'confirmation': 'recommended_not_execution_scope'})
     else:
         raise ValueError('testing_lifecycle_action_invalid')
     control['revision'] += 1
     control['history'].append({'request_id': request_id, 'request_hash': digest(raw), 'action': action, 'at': now, 'payload': deepcopy(raw)})
-    if action != 'query':
+    if action not in {'query', 'adjust_budget'}:
         state['delivery_status'] = 'in_progress'
 
 

@@ -42,6 +42,13 @@ def main():
             db.add(AgentTask(owner_user_id="owner", task_id="task-one", project_id="PRJ001",
                             state={"status": "running"}, updated_at="2026-11-27T00:00:00Z"))
         config = {"storage_id": "local", "quota_bytes": 5000, "max_file_bytes": 3000, "max_preparations_per_task": 2}
+        try:
+            prep.claim("PRJ001", sess, {"task_id": "task-one", "recipe_ref": "prepare.py",
+                "demand": {"kind": "portrait", "app_id": "APP003", "environment": "test"}})
+        except store.AssetError as exc:
+            assert exc.code == "asset_preparation_storage_not_configured"
+        else:
+            raise AssertionError("unconfigured storage accepted preparation")
         store.configure("PRJ001", sess, config)
         with database.session_scope() as db:
             row = db.get(AssetStorage, ("PRJ001", "local"))
@@ -96,6 +103,13 @@ def main():
         failed = prep.claim("PRJ001", sess, {"task_id": "task-one", "demand": demand2, "recipe_ref": "prepare.py"})
         prep.finish("PRJ001", sess, failed["preparation_id"], {"state": "failed", "evidence": {"reason": "generation_rejected"}})
         rejected(lambda: prep.claim("PRJ001", sess, {"task_id": "task-one", "demand": demand2, "recipe_ref": "prepare.py", "retry": True, "retry_evidence": {"result_known": True}}), "asset_preparation_budget_exhausted")
+        from mino_nexus.api.rAssets import StorageBody
+        without_preparation_limit = {k: v for k, v in config.items() if k != 'max_preparations_per_task'}
+        payload = StorageBody(**without_preparation_limit).model_dump(exclude_unset=True)
+        assert store.configure("PRJ001", sess, payload)["max_preparations_per_task"] == 2
+        store.configure("PRJ001", sess, {**payload, "max_preparations_per_task": 3})
+        assert prep.claim("PRJ001", sess, {"task_id": "task-one", "demand": demand2,
+            "recipe_ref": "prepare.py", "retry": True, "retry_evidence": {"result_known": True}})["claimed"]
         from mino_nexus.assistant import assistant_tools
         from mino_nexus.contract.agent_question_policy import internal_question
         assert internal_question("plugin") and internal_question("session_id、attempt_id") and not internal_question("project_id")

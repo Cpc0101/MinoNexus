@@ -47,7 +47,9 @@ def claim(project_id, sess, value):
         if row and (row.owner_user_id != sess["user_id"] or not retry_evidence):
             raise asset_store.AssetError("asset_preparation_retry_evidence_required")
         storage = db.query(AssetStorage).filter_by(project_id=project_id, active=1).one_or_none()
-        maximum = storage.max_preparations_per_task if storage else 0
+        if storage is None:
+            raise asset_store.AssetError("asset_preparation_storage_not_configured")
+        maximum = storage.max_preparations_per_task
         rows = db.query(AssetPreparation).filter_by(project_id=project_id).all()
         count = sum(1 for item in rows for attempt in item.attempts if attempt["task_id"] == task_id)
         if count >= maximum:

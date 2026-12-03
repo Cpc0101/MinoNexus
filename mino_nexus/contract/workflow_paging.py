@@ -54,7 +54,8 @@ def compact(view, *, preview_limit=20, maximum=PAGE_BYTES):
     if _size(result) > maximum:
         # Keep machine aggregate booleans/counters and identity, never claim the details were delivered.
         coverage = view.get('coverage', {})
-        result = {k: deepcopy(view[k]) for k in ('workflow_id', 'scope', 'revision', 'updated_at', 'delivery_status', 'source_status', 'continuation') if k in view}
+        result = {k: deepcopy(view[k]) for k in ('workflow_id', 'scope', 'revision', 'updated_at', 'delivery_status', 'source_status', 'continuation',
+            'budget_control', 'attempts_used', 'total_remaining', 'reference_total_remaining') if k in view}
         result.update({k: [] for k in ('units', 'attempts', 'help_requests', 'contexts', 'reports', 'expected_units', 'dependencies', 'draft_actions', 'findings', 'unresolved_writes', 'decisions')})
         if 'calibration_metrics' in view:
             result['calibration_metrics'] = deepcopy(view['calibration_metrics'])

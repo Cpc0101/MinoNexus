@@ -35,6 +35,7 @@ def main():
         from mino_nexus.casework.workflow_gate import register_task, require_run_scope
         from mino_nexus.models.agent_workflow import AgentWorkflow, WorkflowReport
         from mino_nexus.models.run import AppRegressionRun
+        from mino_nexus.api.rCaseRunner import router as case_router
         from mino_nexus.api.rAssistant import router, current_session
         from mino_nexus.api.rMcp import _catalog_payload
         from mino_nexus.contract.workflow_delivery import seal_report
@@ -52,11 +53,19 @@ def main():
         decisions = [{'case_id':cid,'status':'applicable','reason':'','reference':''} for cid in ['A','B']]
         raw = {'version':1,'review_ref':'fixture-user-scope','ordering':'priority', 'scopes':[{'target':target,'cases':decisions}],
             'parts':[{'part_id':'suite','title':'用例全量','kind':'case_suite','priority':10,'depends_on':[], 'target':target,
-                'script_commit':'a'*40,'dataset_ref':'fixture-source','rows':[{'id':cid,'case_id':cid,'inputs':{}} for cid in ['A','B']], 'case_wall_budget_sec':0}]}
+                'script_commit':'a'*40,'dataset_ref':'fixture-source','rows':[{'id':cid,'case_id':cid,'inputs':{}} for cid in ['A','B']], 'case_wall_budget_sec':0, 'max_full_runs':3}]}
         reuse={'ok':True,'env':'test','requirement':'REQ','scope':'environment','case_count':2,'cases':{cid:'tests/REQ/'+cid+'.py' for cid in ['A','B']},'selected':['A','B'],
             'source':{'content_sha256':'b'*64,'read_id':'fixture-read','expected_units':['A','B'],'requirement_id':'REQ'},'identity':[],'fixtures':[],'blockers':[],'questions':[],'next_action':'run'}
         args = {'scope':'offline plan','source_read_id':'fixture-read','target_matrix':[{**target,'case_ids':['A','B']}],'testing_plan':raw,'reuse_plan':reuse}
         state = transition(None,'init','fixture-workflow',{**args,**{'source':canonical['source'],'expected_units':['A','B'],'project_id':'fixture-project','requirement_id':'REQ','case_sources':canonical['case_sources']}},'2026-12-01T00:00:00Z')[0]
+        grown_plan = deepcopy(state)
+        grown_plan['testing_plan_history'] = [deepcopy(state['testing_plan']) for _ in range(100)]
+        revision_action = {'action': 'revise_script', 'request_id': 'fresh-after-100',
+            'expected_revision': 0, 'part_id': 'suite', 'script_commit': 'c' * 40,
+            'reference': 'fixture-source-preserving-repair', 'note': 'New proven script repair'}
+        update(grown_plan, revision_action, '2026-12-01T00:00:01Z')
+        check('100 prior repairs do not block a new audited repair', len(grown_plan['testing_plan_history']) == 101)
+        check('repair history preserves original manifest', grown_plan['testing_plan_history'][0] == state['testing_plan'])
         check('new manifest has no inferred pass', not progress(state)['all_verified'])
         check('full recipe covers all units', progress(state)['next_actions'][0]['run']['script_targets'][0]['case_ids'] == ['A','B'])
         incomplete = deepcopy(raw); incomplete['parts'][0]['rows'].pop()
@@ -377,6 +386,41 @@ def main():
             over_budget = client.get(base, params=[(k, 'operator-retest-3' if k == 'rerun_request_id' else v)
                                                   for k, v in rerun_query]).json()['data']['next_action']
             check('rerun projection obeys max_full_runs', over_budget['reason_code'] == 'testing_plan_retry_budget_exhausted')
+            check('rerun budget returns explicit recovery action', over_budget['required_action']['action'] == 'adjust_budget')
+            current = client.get(base).json()['data']
+            adjust = {'action': 'adjust_budget', 'request_id': 'approved-rerun-budget',
+                      'expected_revision': current.get('budget_control', {}).get('revision', 0),
+                      'part_id': 'suite', 'max_full_runs': None, 'reference': 'fixture-owner-review',
+                      'note': 'Resume without resetting the admitted history'}
+            changed = client.post(base+'/execution', json={'execution': adjust})
+            check('same-workflow budget adjustment succeeds', changed.status_code == 200)
+            check('budget adjustment is idempotent',
+                  client.post(base+'/execution', json={'execution': adjust}).status_code == 200)
+            check('stale budget adjustment rejected',
+                  client.post(base+'/execution', json={'execution': {**adjust, 'request_id': 'stale-adjustment'}}).status_code == 422)
+            check('budget override preserves the locked plan',
+                  changed.json()['data']['testing_plan']['plan_hash'] == current['testing_plan']['plan_hash'])
+            resumed = client.get(base, params=[(k, 'operator-retest-3' if k == 'rerun_request_id' else v)
+                                               for k, v in rerun_query]).json()['data']['next_action']
+            check('budget adjustment unblocks the exact retest', resumed['action'] == 'run_full_manifest')
+            from mino_nexus.api.deps import current_session as case_session
+            from mino_nexus.platform.identity import execution_user
+            lookup_app = FastAPI()
+            lookup_app.include_router(case_router)
+            lookup_app.dependency_overrides[case_session] = lambda: {'user_id': 'fixture-owner'}
+
+            @lookup_app.middleware('http')
+            async def fixture_principal(request, call_next):
+                with execution_user(request.headers['x-fixture-owner']):
+                    return await call_next(request)
+
+            with TestClient(lookup_app) as lookup:
+                route = '/case-runner/requests/' + retest['client_request_id']
+                found = lookup.get(route, headers={'x-fixture-owner': 'fixture-owner'})
+                check('original task admission recovered read-only', found.status_code == 200
+                      and found.json()['data']['run_id'] == 'authorized-rerun')
+                check('admission lookup is owner scoped',
+                      lookup.get(route, headers={'x-fixture-owner': 'unrelated-owner'}).status_code == 404)
             history = client.get(base, params={'section': 'reports', 'report_id': report['report_id']})
             check('rerun preserves sealed historical report', history.status_code == 200)
             get_schema = next(t['inputSchema'] for t in _catalog_payload() if t['name'] == 'agent_workflow_get')
@@ -461,6 +505,10 @@ def main():
             retry=deepcopy(snapshot)
             retry['task_contexts']['budget-third']={**retry['task_contexts']['full-failed'],'sequence':99}
             reject('full-run retry budget enforced',lambda:admission(retry,make_run('over-budget',['A','B'])),'retry_budget_exhausted')
+            unlimited = deepcopy(retry)
+            unlimited['testing_plan']['parts'][0].pop('max_full_runs')
+            check('omitted limit admits another full run',
+                  admission(unlimited, make_run('no-inferred-budget', ['A','B']))['full_manifest'])
             response=client.post(base+'/execution',json={'execution':{'action':'diagnosis','request_id':'bad-diag','expected_revision':3,'diagnosis_id':'d1','part_id':'suite','task_id':'full','evidence':['forged'],'category':'script','observation':'fixture','hypothesis':'fixture','repair_commit':'','changes_expectations':False,'review_ref':'','retest_run_id':''}})
             check('forged diagnosis rejected',response.status_code==422)
 
@@ -486,7 +534,7 @@ def main():
             check('undeclared preparation revision rejected',client.post(prebase+'/execution',json={'execution':{**preparation,'request_id':'wrong-version','expected_revision':1,'recipe_revision':'2'}}).status_code==422)
             check('cleanup cannot use ready evidence',client.post(prebase+'/execution',json={'execution':{**preparation,'request_id':'wrong-cleanup','expected_revision':1,'status':'cleaned'}}).status_code==422)
             sealed_hash=report['content_hash']
-            changed=client.post(base+'/execution',json={'execution':{'action':'revise_script','request_id':'repair','expected_revision':3,'part_id':'suite','script_commit':'c'*40,'reference':'fixture repair','note':'locator only'}})
+            changed=client.post(base+'/execution',json={'execution':{'action':'revise_script','request_id':'repair','expected_revision':adjust['expected_revision']+1,'part_id':'suite','script_commit':'c'*40,'reference':'fixture repair','note':'locator only'}})
             check('script revision creates fresh generation',changed.status_code==200)
             view=client.get(base).json()['data']
             check('old pass cannot close repaired generation',not view['coverage']['testing_closed'])
@@ -494,11 +542,12 @@ def main():
                 report_row=db.get(WorkflowReport,('fixture-owner','fixture-workflow',report['report_id']))
                 check('sealed report unchanged by repair',report_row.metadata_json['content_hash']==sealed_hash)
             check('unfinished revised plan cannot seal',client.post(base+'/report',json={'final':True}).status_code==422)
-            check('unknown action returns validation failure',client.post(base+'/execution',json={'execution':{'action':'typo','request_id':'typo','expected_revision':4}}).status_code==422)
+            check('unknown action returns validation failure',client.post(base+'/execution',json={'execution':{'action':'typo','request_id':'typo','expected_revision':adjust['expected_revision']+2}}).status_code==422)
             app.dependency_overrides[current_session]=lambda:{'user_id':'another-owner'}
             check('other owner cannot read workflow',client.get(base).status_code==404)
         tools={t['name']:t for t in _catalog_payload()}
         check('new operation registered with task binding','agent_task_id' in tools['agent_workflow_execution']['inputSchema']['required'])
+        check('admission lookup exposed in MCP catalog', tools['task_admission']['inputSchema']['required'] == ['request_id'])
         check('part id wired into case_run','plan_part_id' in tools['case_run']['inputSchema']['properties'])
         print('PASS:',len(checks),'offline checks (HTTP/SQL/admission/evidence/generation/compatibility); not product verification')
 

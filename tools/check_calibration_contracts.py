@@ -25,7 +25,7 @@ def main():
         source={'kind':'fixture','reference':'offline','content_hash':'b'*64},
         target_matrix=[dict(case_ids=['A','B'], app_id='app', platform='web',
                             environment='test', surface='domestic', build='b1')],
-        stage_time_budget_sec=10, total_time_budget_sec=30)
+        stage_time_budget_sec=10, total_time_budget_sec=30, time_budget_policy='hard')
     state, _ = transition(None, 'init', 'fixture', init, at(0))
     assert state['time_budget_policy'] == 'hard'
     args = dict(attempt_id='a1', unit='A', stage='authoring', action='find entry',
@@ -51,6 +51,21 @@ def main():
     _,result=transition(legacy,'start','fixture',dict(args,attempt_id='legacy',investigation_scope=None,evidence=['new']),at(12))
     assert result['allowed'] and result['time_budget']['policy']=='advisory'
     rejects(lambda: transition(state,'init','fixture',dict(init,time_budget_policy='advisory'),at(3)), 'policy differs')
+    advisory, _ = transition(None, 'init', 'fixture', {k: v for k, v in init.items() if k != 'time_budget_policy'}, at(0))
+    assert advisory['time_budget_policy'] == 'advisory'
+    advisory['attempts'] = deepcopy(spent['attempts'])
+    assert probe_gate(advisory, context, 'authoring', ['new'], at(12)) is None
+    for index in range(7):
+        advisory, result = transition(advisory, 'start', 'fixture',
+            dict(args, attempt_id=f'continued-{index}', evidence=[f'new-{index}']), at(12 + index))
+        assert result['allowed']
+        advisory['attempts'][-1].update(outcome='progress', finished_at=at(13 + index))
+    assert result['attempt_budget_warning'] == 'reference_attempt_count_exceeded'
+    adjusted, _ = transition(spent, 'execution', 'fixture', {'execution': {
+        'action': 'adjust_budget', 'expected_revision': 0, 'request_id': 'budget-audit',
+        'reference': 'fixture-approval', 'note': 'Allow scoped investigation', 'time_budget_policy': 'advisory'}}, at(12))
+    assert adjusted['attempts'] == spent['attempts'] and adjusted['source_read_id'] == spent['source_read_id']
+    assert probe_gate(adjusted, context, 'authoring', ['new'], at(12)) is None
     rejects(lambda: key(dict(context,role='unknown')), 'unverified')
     rejects(lambda: key({k:v for k,v in context.items() if k!='tenant'}), 'invalid')
     # Cross-component report normalization preserves candidate count, not PASS.
@@ -88,8 +103,19 @@ def main():
     superseded=deepcopy(state);superseded['execution_receipts']['A'][0]['script_commit']='d'*40
     assert project(superseded,at(3))[0]['revalidation_reason']=='receipt_or_script_superseded'
     rejects(lambda:update(state,dict(verify,request_id='req3',expected_revision=2),at(4)),'create_new_revision')
+    grown = deepcopy(state)
+    grown['calibrations'][0]['history'] = [deepcopy(grown['calibrations'][0]['history'][0]) for _ in range(100)]
+    invalid_grown = dict(verify, request_id='fresh-after-100', expected_revision=2, status='invalidated')
+    assert update(grown, invalid_grown, at(4))['status'] == 'invalidated'
+    assert len(grown['calibrations'][0]['history']) == 101
     invalid=dict(verify,request_id='req3',expected_revision=2,status='invalidated')
     assert update(state,invalid,at(4))['status']=='invalidated'
+    from mino_nexus.contract.workflow_calibration import review
+    reviewed_history = deepcopy(state)
+    reviewed_history['calibrations'][0]['reviews'] = [{'request_id': str(i)} for i in range(100)]
+    audit = dict(calibration_id='c1', request_id='fresh-review', expected_revision=3,
+        decision='revoke', reason='Fixture review', reference='fixture-review', evidence=['fixture-proof'])
+    assert len(review(reviewed_history, audit, at(5), 'fixture-owner')['reviews']) == 101
     view=summary(state,at(4))
     paged=page(view,section='calibrations',identity={'workflow_id':'fixture'},limit=1)
     assert paged['complete'] and paged['items'][0]['status']=='invalidated'

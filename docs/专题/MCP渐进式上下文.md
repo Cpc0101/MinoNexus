@@ -59,6 +59,9 @@
 
 已 settled 的唯一分项可返回 `next_action.action=run_full_manifest` 及 `run`：固定 plan_part_id/revision/case_matrix、质量绑定、预算和新 client_request_id；复测不能因为旧 disposition=bug 被挡死。请求必须明确覆盖分项全部 case IDs，不隐式扩大到未授权用例；物理逐例排序不能绕过既有 case-serial 限制。尚未 settled、原 part 任一在途或未知写、准备/依赖缺口及 max_full_runs 用尽仍 wait/reconcile/blocked。
 
+新计划省略 `max_full_runs` 时不累计封顶；历史计划中已持久化的限额仍有效。遇到旧限额或显式限额时，按原工作流调用 `agent_workflow_execution(execution.action=adjust_budget)`，携带审批引用、说明、幂等 request_id 和最新 control revision。分项可提高 `max_full_runs` 或以 null 移除该限额；调查预算可调整 `stage_budget`、`total_budget` 或将 `time_budget_policy` 改为 advisory。调整只更新控制记录，不改源、计划哈希、脚本提交或已准入任务。未知派单先按原 `client_request_id` 调用只读 `task_admission`；未找到不是重跑依据。
+
+
 client_request_id 由 workflow/source/plan/part/target/SHA 和 rerun_request_id 固定计算，**不含不断增长的 previous_tasks**；同次查询保持一致，另一次复测要新 ID。实际调用既有 `case_run` 后，同 ID 查询核对原 RunAdmission：在途等待，未知仍核对；完整 manifest 已结束但尚未逐行 judged/executed/evidence_bound/receipt_id 或 SHA/目标不匹配时仍 review_formal 与原 task_id。完整当前回执判定后不再重复 review_formal：表格源返回新回执的 writeback_candidates，next_action=writeback；writing/unknown 持久回执（包括同一源行的旧未知写）返回 reconcile_writeback 与原 writeback_id，调用 case_sheet_reconcile 只读核对。全部对应回写 confirmed 后确定转 report；非表格源完整判定直接 report。若旧复测 admission 已被更新完整 run 取代或其他锁定目标未闭合，required_action 明确返回移除 rerun_case_ids/rerun_request_id 的正常 execution 查询；不从旧回执猜结论、不重复派单。调用者保持本次配方及 case_run 的其他目标/资源参数，不能改变内容重用写 ID。旧回执和封存报告保留，最新完整 run 仍按既有规则决定当前结论。
 
 `pending` 是本次全部请求 ID 中尚需 run/wait/review/recovery 的 ID 与 unresolved/unconfirmed 回写 ID 的并集计数，预览截断前计算；不会因历史 closed 而在复测开始时误报 0，完整持久回写确认后才为 0。items/writeback_candidates 仍有界并优先未完成项；233 条完整 manifest 不被 max100 或 limit=1 缩小，前页已确认时继续给后续未确认行。

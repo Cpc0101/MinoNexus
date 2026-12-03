@@ -68,6 +68,21 @@ def _time(value: str) -> float:
         raise ValueError("Invalid investigation timestamp") from exc
 
 
+def investigation_budget(state, field):
+    overrides = state.get("testing_control", {}).get("investigation_budgets", {})
+    if field in overrides:
+        return overrides[field]
+    if field == "time_budget_policy":
+        return state.get(field, "advisory")
+    hard_fields = state.get("hard_attempt_budget_fields", ("stage_budget", "total_budget"))
+    return state[field] if field in hard_fields else None
+
+
+def investigation_remaining(state, field, used):
+    limit = investigation_budget(state, field)
+    return None if limit is None else max(0, limit - used)
+
+
 def time_budget(state: dict, now: str) -> dict:
     _time(now)
     spent, per_stage, overdue = 0.0, {}, []
@@ -88,8 +103,8 @@ def time_budget(state: dict, now: str) -> dict:
                         "remaining_sec": round(max(0.0, stage_limit - used), 3)}
                        for (unit, stage), used in sorted(per_stage.items())],
             "overdue_attempts": overdue, "exhausted": spent >= total_limit,
-            "policy": state.get("time_budget_policy", "advisory"), "decision_owner": "agent",
-            "guidance": ("Elapsed investigation time denies new starts; read, reconcile and finish existing attempts remain available." if state.get("time_budget_policy") == "hard" else "Review progress and new evidence before continuing; elapsed time alone does not deny execution. Active attempts, unknown writes, attempt limits and repeated blockers remain guarded."),
+            "policy": investigation_budget(state, "time_budget_policy"), "decision_owner": "agent",
+            "guidance": ("Elapsed investigation time denies new starts; read, reconcile and finish existing attempts remain available." if investigation_budget(state, "time_budget_policy") == "hard" else "Review progress and new evidence before continuing; elapsed time alone does not deny execution. Active attempts, unknown writes, attempt limits and repeated blockers remain guarded."),
             "measured_at": now, "scope": "summed_investigation_elapsed_including_waits"}
 
 
@@ -627,7 +642,8 @@ def summary(state: dict, now: str | None = None) -> dict:
             history = [a for a in attempts if a["unit"] == unit and a["stage"] == stage]
             latest = history[-1] if history else None
             status = (latest["outcome"] or "in_progress") if latest else "pending"
-            progress[stage] = {"status": status, "attempts": len(history), "remaining": max(0, state["stage_budget"] - len(history)),
+            progress[stage] = {"status": status, "attempts": len(history), "remaining": investigation_remaining(state, "stage_budget", len(history)),
+                               "reference_remaining": max(0, state["stage_budget"] - len(history)),
                                "task_id": latest["task_id"] if latest else "", "blocker": latest["blocker"] if latest else ""}
             stages[stage][status] += 1
         rows.append({"unit": unit, "declared": unit in declared, "status": _unit_status(attempts, unit), "stages": progress})
@@ -673,10 +689,17 @@ def summary(state: dict, now: str | None = None) -> dict:
             **({"time_budget": time_budget(state, now)} if now else {}),
             "source_read_id": state.get("source_read_id", ""), "project_id": state.get("project_id", ""),
             "expected_units": expected, "coverage": progress, "stages": stages, "units": rows,
-            "attempts_used": len(attempts), "total_remaining": max(0, state["total_budget"] - len(attempts)),
+            "attempts_used": len(attempts), "total_remaining": investigation_remaining(state, "total_budget", len(attempts)),
+            "reference_total_remaining": max(0, state["total_budget"] - len(attempts)),
             "unresolved_writes": unknown, "independent_units": [r["unit"] for r in progress["next_actions"] if not r["dependencies"] and not r["dependency_records"]],
             "attempts": deepcopy(attempts), "resolutions": deepcopy(state["resolutions"]), "verification_note": VERIFICATION_NOTE,
             "continuation": continuation(state, progress, requests)}
+    if "testing_control" in state:
+        control = state["testing_control"]
+        result["budget_control"] = {"revision": control.get("revision", 0),
+            "investigation": {field: investigation_budget(state, field)
+                              for field in ("stage_budget", "total_budget", "time_budget_policy")},
+            "run_overrides": deepcopy(control.get("run_budgets", {}))}
     if state.get('testing_plan'):
         from mino_nexus.contract.testing_lifecycle import recovery
         result.update(testing_notification={'enabled': bool(state.get('testing_notification', {}).get('enabled'))}, testing_plan=deepcopy(state['testing_plan']), testing_plan_history=deepcopy(state.get('testing_plan_history', [])), recovery=recovery(state),
@@ -942,7 +965,7 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             if state and key in args and value != state.get(key, default):
                 raise ValueError("Existing workflow time budget differs")
             time_limits[key] = value
-        policy = args.get("time_budget_policy", state.get("time_budget_policy", "advisory") if state else "hard")
+        policy = args.get("time_budget_policy", (state or {}).get("time_budget_policy", "advisory"))
         if policy not in {"hard", "advisory"} or state and policy != state.get("time_budget_policy", "advisory"):
             raise ValueError("Existing workflow time budget policy differs")
         time_limits["time_budget_policy"] = policy
@@ -1000,6 +1023,8 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                      "resolutions": {}, "created_at": now}
             if requirement_id:
                 state["requirement_id"] = requirement_id
+        if not old or not old.get("source_read_id"):
+            state["hard_attempt_budget_fields"] = [k for k in ("stage_budget", "total_budget") if k in args]
         project_id = text(args.get("project_id", ""), "project_id", 128, required=False)
         if project_id:
             if state.get("project_id") and state["project_id"] != project_id:
@@ -1236,7 +1261,7 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         timing = time_budget(state, now)
         stage_spent = next((row["used_sec"] for row in timing["stages"] if row["unit"] == unit and row["stage"] == stage), 0)
         over_reference = timing["exhausted"] or stage_spent >= timing["stage_limit_sec"]
-        if over_reference and state.get("time_budget_policy", "advisory") == "hard":
+        if over_reference and investigation_budget(state, "time_budget_policy") == "hard":
             return state, {"allowed": False, "reason": "investigation_time_budget_exhausted", "time_budget": timing, "next": "report_gap_continue_independent_units"}
         if investigation_scope is not None:
             from mino_nexus.contract.workflow_calibration import probe_gate
@@ -1245,10 +1270,15 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                 return state, denied
         used = len(state["attempts"])
         stage_used = sum(a["unit"] == unit and a["stage"] == stage for a in state["attempts"])
-        if used >= state["total_budget"] or stage_used >= state["stage_budget"]:
+        over_total = used >= state["total_budget"]
+        over_stage = stage_used >= state["stage_budget"]
+        hard_total = investigation_budget(state, "total_budget")
+        hard_stage = investigation_budget(state, "stage_budget")
+        hit_total = hard_total is not None and used >= hard_total
+        if hit_total or (hard_stage is not None and stage_used >= hard_stage):
             return state, {"allowed": False, "reason": "budget_exhausted", "used": used, "stage_used": stage_used,
                            "coverage": coverage(state),
-                           "next": "report_coverage_gap_not_complete" if used >= state["total_budget"] else "deliver_phase_and_continue_independent_units"}
+                           "next": "report_coverage_gap_not_complete" if hit_total else "deliver_phase_and_continue_independent_units"}
         for prior in reversed(state["attempts"]):
             if (prior["unit"] == unit and prior["stage"] == stage and prior["outcome"] in {"blocked", "failed"}
                     and prior["action"] == action and (not blocker or prior["blocker"] == blocker)
@@ -1264,10 +1294,13 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                                   **({"investigation_scope": investigation_scope, "investigation_scope_hash": scope_hash} if investigation_scope else {}),
                                   "blocker": blocker, "evidence": evidence, "task_id": "", "outcome": "", "write_outcome": "known",
                                   "disposition": "", "note": "", "started_at": now, "finished_at": ""})
-        return state, {"allowed": True, "attempt_id": attempt_id, "stage_remaining": state["stage_budget"] - stage_used - 1,
-                       "total_remaining": state["total_budget"] - used - 1, "coverage": coverage(state),
+        return state, {"allowed": True, "attempt_id": attempt_id, "stage_remaining": investigation_remaining(state, "stage_budget", stage_used + 1),
+                       "total_remaining": investigation_remaining(state, "total_budget", used + 1),
+                       "reference_stage_remaining": max(0, state["stage_budget"] - stage_used - 1),
+                       "reference_total_remaining": max(0, state["total_budget"] - used - 1), "coverage": coverage(state),
                        "time_budget": time_budget(state, now), "budget_warning": "reference_time_exceeded" if over_reference else "",
-                       "next": "review_progress_then_perform_declared_investigation" if over_reference else "perform_declared_investigation"}
+                       "attempt_budget_warning": "reference_attempt_count_exceeded" if over_total or over_stage else "",
+                       "next": "review_progress_then_perform_declared_investigation" if over_reference or over_total or over_stage else "perform_declared_investigation"}
     if not attempt:
         raise ValueError("Unknown attempt")
     if operation == "finish":

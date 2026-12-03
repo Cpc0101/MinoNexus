@@ -319,15 +319,15 @@ def main():
                   not result['allowed'] and result['reason'] == 'write_outcome_unknown')
             _, result = start(active, continuation)
             check('repair continuation ' + repr(flag) + ' guards active attempt', result['reason'] == 'attempt_in_progress')
-            exhausted = deepcopy(failed); exhausted['stage_budget'] = 2
+            exhausted = deepcopy(failed); exhausted['stage_budget'] = 2; exhausted['hard_attempt_budget_fields'] = ['stage_budget']
             _, result = start(exhausted, continuation)
             check('repair continuation ' + repr(flag) + ' preserves stage budget', result['reason'] == 'budget_exhausted')
-            exhausted = deepcopy(failed); exhausted['total_budget'] = len(failed['attempts'])
+            exhausted = deepcopy(failed); exhausted['total_budget'] = len(failed['attempts']); exhausted['hard_attempt_budget_fields'] = ['total_budget']
             _, result = start(exhausted, continuation)
             check('repair continuation ' + repr(flag) + ' preserves total budget', result['reason'] == 'budget_exhausted')
 
         for field, limit in (('stage_budget', 1), ('total_budget', len(state['attempts']))):
-            exhausted = deepcopy(state); exhausted[field] = limit
+            exhausted = deepcopy(state); exhausted[field] = limit; exhausted['hard_attempt_budget_fields'] = [field]
             _, result = start(exhausted)
             check(field + ' remains enforced', result['reason'] == 'budget_exhausted')
 

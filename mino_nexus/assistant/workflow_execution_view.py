@@ -331,8 +331,11 @@ def _rerun(state, item, requested, request, part_progress, receipts, *, owner, d
     if not part_progress.get(part['part_id'], {}).get('testing_closed'):
         return {'action': 'blocked', 'reason_code': 'workflow_rerun_part_not_settled'}
     full_contexts = [c for c in contexts.values() if c.get('plan_hash') == state['testing_plan']['plan_hash']]
-    if len(full_contexts) >= 100 or sum(bool(c.get('full_manifest')) for c in full_contexts) >= part.get('max_full_runs', 3):
-        return {'action': 'blocked', 'reason_code': 'testing_plan_retry_budget_exhausted'}
+    from mino_nexus.contract.testing_plan import run_budget_exhausted
+    if run_budget_exhausted(state, part, full_contexts, full=True):
+        return {'action': 'blocked', 'reason_code': 'testing_plan_retry_budget_exhausted',
+                'required_action': {'action': 'adjust_budget', 'part_id': part['part_id'],
+                                    'expected_revision': state.get('testing_control', {}).get('revision', 0)}}
     from mino_nexus.contract.testing_plan import preparation_blocked, run_recipe
     if preparation_blocked(state, part) or any(d['unit'] in part_units and d['status'] in {'waiting', 'failed', 'unknown'}
                                              for d in state.get('dependencies', [])):

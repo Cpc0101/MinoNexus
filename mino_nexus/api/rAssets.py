@@ -49,7 +49,7 @@ def storage_get(project_id: str, sess: dict = Depends(current_session)):
 
 @router.put("/storage")
 def storage_set(project_id: str, body: StorageBody, sess: dict = Depends(current_session)):
-    return _invoke(store.configure, project_id, sess, body.model_dump())
+    return _invoke(store.configure, project_id, sess, body.model_dump(exclude_unset=True))
 
 
 @router.get("")

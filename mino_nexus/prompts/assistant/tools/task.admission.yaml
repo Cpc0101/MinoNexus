@@ -1,0 +1,23 @@
+id: task.admission
+title: 查询正式派单准入回执
+description: 按原 client_request_id 只读查询当前用户的正式准入回执，再用 task_snapshot 读取原任务。查不到不代表原写入未执行，不得据此重放。
+route: GET /case-runner/requests/{request_id}
+risk: read
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    request_id:
+      type: string
+      minLength: 1
+      maxLength: 160
+  required:
+  - request_id
+param_resolvers: {}
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true
