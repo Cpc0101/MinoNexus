@@ -9,7 +9,7 @@ def _record(**overrides):
         "execution_stopped": True, "browser_closed": True,
         "resource_isolated": True, "state": "completed",
         "reason_code": "debug_session_closed", "scout_process_generation": "gen-1",
-        "summary_version": 7, "platform": "web",
+        "summary_version": 7, "last_event_seq": 3, "platform": "web",
     }
     summary.update(overrides)
     return {
@@ -28,6 +28,10 @@ def _proof(record):
         "status": record["status"], "sealed": True, "execution_stopped": True,
         "browser_closed": True, "resource_isolated": False,
         "summary_version": 7, "scout_process_generation": "gen-1",
+        "retirement_write_audit": {
+            "contract": "sealed_write_audit.v1", "summary_version": 7,
+            "last_event_seq": 3, "open_write_actions": 0,
+        },
         "resource_stop": {
             "contract": "script_resource_stop.v1", "stop_confirmed": True,
             "worker_active": False, "browser_closed": True,
@@ -42,6 +46,8 @@ def test_isolation_alone_does_not_deny_stop_evidence():
     record["context"] = {"resource_stop": _proof(record)}
 
     assert records.stop_evidence_confirmed(record) is True
+    assert records.release_evidence_confirmed(record) is False
+    record["context"]["resource_resolution"] = {"state": "released"}
     assert records.release_evidence_confirmed(record) is True
 
 
@@ -59,11 +65,14 @@ def test_cancelled_isolated_web_record_is_recoverable():
 
     assert records.web_stop_recovery_candidate(record) is True
     record["context"] = {"resource_stop": _proof(record)}
+    assert records.stop_evidence_confirmed(record) is True
+    assert records.release_evidence_confirmed(record) is False
+    record["context"]["resource_resolution"] = {"state": "released"}
     assert records.release_evidence_confirmed(record) is True
 
 
-def test_interrupted_record_is_not_a_recovery_candidate():
+def test_interrupted_record_requires_write_recovery():
     record = _record(state="interrupted")
     record["cancel_requested"] = True
 
-    assert records.web_stop_recovery_candidate(record) is False
+    assert records.web_stop_recovery_candidate(record) is True
