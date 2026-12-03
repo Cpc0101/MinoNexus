@@ -1,6 +1,7 @@
 """Observe execution, not model thoughts or Scout test verdicts."""
 from mino_nexus.contract.agent_question_policy import internal_question
 from copy import deepcopy
+import json
 from datetime import datetime, timezone
 from sqlalchemy import text as sql, case as sql_case
 from mino_nexus.contract.agent_workflow import text, facts
@@ -65,10 +66,17 @@ def view(row, db=None):
     actionable = [q for q in state["questions"] if q["actionable"]]
     if status == "waiting_user" and not any(q["status"] == "open" for q in actionable):
         status = "waiting_agent" if any(q["status"] == "answered" for q in actionable) else "waiting_agent" if any(internal_question(q.get("missing")) and q["status"] != "acknowledged" for q in state["questions"]) else "paused"
+    from mino_nexus.contract.agent_startup import startup_protocol
+    requires_startup = state['source'] != 'tool_call' and not state.get('startup_delivered', False)
     return {**state, "presentation": presentation, "task_id": row.task_id, "project_id": row.project_id, "revision": row.revision,
             "board_url": board_url, "board_url_source": config['source'],
             "startup_message": f"已开始：{state['title']}\n实时任务看板：{board_url or '入口未配置'}\n测试范围：{presentation.get('scope') or state['title']}\n环境：{presentation.get('environment') or '尚未上报'}\n当前阶段：{presentation.get('phase_label') or '尚未上报'}\n当前动作：{presentation.get('action') or '尚未上报'}\n下一步：{presentation.get('next_action') or '尚未上报'}\n任务 ID：{row.task_id}",
-            "requires_visible_startup": state['source'] != 'tool_call' and not state.get('startup_delivered', False),
+            "requires_visible_startup": requires_startup,
+            "startup_protocol": startup_protocol(row.task_id, board_url, requires_startup,
+                                                  active=state["status"] in ACTIVE and state['source'] == 'external_agent',
+                                                  phase=state.get('phase', ''),
+                                                  workflow_ids=[v['workflow_id'] for v in presentation.get('workflows', [])],
+                                                  progress=state.get('startup_progress'), next_action=state.get('next_action', '')),
             "updated_at": row.updated_at, "reported_status": state["status"],
             "status": status, "liveness": liveness, "heartbeat_state": liveness,
             "heartbeat_grace_sec": grace or 0,
@@ -232,7 +240,9 @@ def get(owner, task_id):
         return view(_row(db, owner, task_id), db)
 
 
-def listing(owner, project_id="", limit=50, offset=0, view_kind="tasks"):
+def listing(owner, project_id="", limit=50, offset=0, view_kind="tasks", detail='full'):
+    if detail not in {'full', 'summary'}:
+        raise ValueError('Invalid agent task detail')
     with session_scope() as db:
         query = db.query(AgentTask).filter(AgentTask.owner_user_id == owner)
         if project_id:
@@ -245,11 +255,22 @@ def listing(owner, project_id="", limit=50, offset=0, view_kind="tasks"):
         rows = query.order_by(sql_case((AgentTask.state["status"].as_string().in_(TERMINAL), 1), else_=0), AgentTask.updated_at.desc(), AgentTask.task_id).offset(offset).limit(limit).all()
         items = []
         for row in rows:
+            if detail == 'summary':
+                item = view(row)
+                item = {k: item[k] for k in ('task_id', 'project_id', 'title', 'status', 'reported_status',
+                    'phase', 'intent', 'updated_at', 'liveness', 'requires_visible_startup')}
+                item['title'] = item['title'][:300]
+                item.update(detail_required=True, detail_tool='agent_task_get')
+                if items and len(json.dumps(items + [item], ensure_ascii=False).encode()) > 40000:
+                    break
+                items.append(item)
+                continue
             item = view(row, db)
             item["pending_questions"] = sum(q["status"] == "open" and q["actionable"] for q in item.pop("questions")) + (0 if item["status"] in TERMINAL else sum(not q.get("answer") for flow in item["presentation"].get("workflows", []) for q in flow["help_requests"]))
             item.pop("active_calls")
             items.append(item)
-        return {"items": items, "total": total}
+        return {"items": items, "total": total, 'detail': detail, 'offset': offset,
+                'next_offset': offset + len(items), 'has_more': offset + len(items) < total}
 
 
 def events(owner, task_id, before_seq=0, limit=100, after_seq=None):
@@ -339,6 +360,15 @@ def mutate(owner, task_id, operation, args):
                 event_progress = activity_event(graph, event_progress, extra.get("phase"), extra["activity_status"])
             if status == "completed" and graph is not None and any(event_progress.get(p) != "completed" for p in graph):
                 raise ValueError("Activity plan is not completed")
+            if status == 'completed' and state['source'] == 'external_agent' and plan and len(plan) > 1:
+                if not state.get('startup_delivered') or not state.get('phase') or not state.get('next_action'):
+                    raise ValueError('agent_startup_incomplete: declaration, actual phase and next_action required before completion')
+            if (status == 'completed' and state['source'] == 'external_agent' and plan and len(plan) > 1
+                    and set(plan) & {'preparation', 'authoring', 'verification', 'exploration'}):
+                current = view(row, db)['startup_protocol']
+                if not current['startup_ready']:
+                    raise ValueError('agent_startup_incomplete: startup declaration, actual phase, owned workflow '
+                                     'and accepted progression must precede task completion; stage=' + current['stage'])
             if status == "completed" and state["source"] == "external_agent" and plan:
                 if set(plan) & {"analysis", "case_design"} and not set(plan) & {"verification", "exploration"}:
                     if not any(link["kind"] == "design_baseline" and link.get("relation", "scope") == "scope"
@@ -653,7 +683,7 @@ def tool_begin(owner, task_id, call_id, name, label, *, allow_paused=False):
         row.state = state
 
 
-def tool_end(owner, task_id, call_id, name, ok, elapsed_ms, status_code=0, reason_code=""):
+def tool_end(owner, task_id, call_id, name, ok, elapsed_ms, status_code=0, reason_code="", *, progress=False):
     timestamp = now()
     with session_scope() as db:
         db.execute(sql("BEGIN IMMEDIATE"))
@@ -671,6 +701,9 @@ def tool_end(owner, task_id, call_id, name, ok, elapsed_ms, status_code=0, reaso
         if state["active_calls"][call_id]["tool"] != name:
             raise ValueError("agent_tool_call_identity_mismatch")
         _append(db, row, call_id + ":end", payload, timestamp)
+        if ok and isinstance(progress, dict) and progress.get('workflow_id'):
+            state['startup_progress'] = {'tool': name, 'call_id': call_id, 'finished_at': timestamp,
+                                         'workflow_id': progress['workflow_id']}
         finished = state["active_calls"].pop(call_id)
         awaiting = any(q["status"] == "open" for q in state["questions"])
         paused = state["status"] == "paused" or finished.get("return_status") == "paused"

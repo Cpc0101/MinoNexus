@@ -110,8 +110,18 @@ def tracked_tool(call, spec, args, *, owner):
         raise
     try:
         data = outcome.data if isinstance(outcome.data, dict) else {}
+        from mino_nexus.contract.agent_startup import progress_action
+        startup_progress = None
+        if not outcome.ask and progress_action(name, outcome.args or args):
+            known = tasks.get(owner, task_id)['startup_protocol']['workflow_ids']
+            workflow = (outcome.args or args).get('workflow_id') or data.get('workflow_id')
+            if not workflow and len(known) == 1:
+                workflow = known[0]
+            if workflow:
+                startup_progress = {'workflow_id': str(workflow)}
         tasks.tool_end(owner, task_id, call_id, name, bool(outcome.ok), round((monotonic() - started) * 1000),
-                       int(outcome.status or 0), str(data.get("reason_code") or data.get("code") or ""))
+                       int(outcome.status or 0), str(data.get("reason_code") or data.get("code") or ""),
+                       progress=startup_progress)
         observe_links(owner, task_id, outcome.args or args, outcome)
         if outcome.ask and not internal_question(outcome.field) and tasks.get(owner, task_id)["source"] != "nexus_agent":
             tasks.mutate(owner, task_id, "question", {"event_id": call_id + ":question", "question_id": call_id,
@@ -144,7 +154,7 @@ def tracked_mcp(fn):
         supplied = args.pop("agent_task_id", "")
         def rejected(code, message, state=None):
             payload = {"reason_code": code, "message": message,
-                       "required_action": "agent_task_start → 可见输出 startup_message → agent_task_event(startup_delivered=true, summary 含 board_url) → 原 task_id 继续调用"}
+                       "required_action": "agent_task_start → commentary startup_message（不能final）→ 同轮agent_task_event(startup_delivered=true, summary 含 board_url, phase, next_action) → 核验当前workflow绑定并推进；不得只登记/查询后结束"}
             if state:
                 payload.update({key: state[key] for key in ("task_id", "board_url", "startup_message", "requires_visible_startup")})
             return {"isError": True, "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
@@ -200,7 +210,7 @@ def tracked_mcp(fn):
                     payload["agent_task_id"] = task_id
                     try:
                         state = tasks.get(uid, task_id)
-                        payload.update({key: state[key] for key in ("board_url", "startup_message", "requires_visible_startup")})
+                        payload.update({key: state[key] for key in ("board_url", "startup_message", "requires_visible_startup", "startup_protocol")})
                     except Exception:
                         payload["agent_board_sync_failed"] = True
                         logging.getLogger(__name__).exception("MCP task reference recording failed: %s", task_id)

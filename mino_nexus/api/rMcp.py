@@ -275,7 +275,7 @@ def _oversized_result(body: dict[str, Any], *, write: bool, budget: int = RESPON
                "operation_ok": bool(body.get("ok")), "response_omitted": True, "data": refs,
                "summary": f"响应超过 {budget // 1024}KB；操作回执引用已保留，正文未返回。",
                "hint": ("先按原任务/原请求引用查询结果，不要重复执行写操作" if write
-                        else "缩小查询范围或分页读取（session_events 用 from_seq，agent_workflow_get 用 section/cursor），不要重复相同大查询")}
+                        else "缩小查询范围或分页读取（session_events 用 from_seq，agent_workflow_get 用 section/cursor，agent_task_list 用 detail=summary/limit=10/offset），不要重复相同大查询")}
     return {"isError": True, "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
 
 
@@ -317,6 +317,8 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     spec = tool_by_function_name(name)
     if spec is None or "mcp" not in (spec.get("surfaces") or ["mcp"]):
         return {"isError": True, "content": [{"type": "text", "text": f"没有这个工具：{name}"}]}
+    if spec['id'] == 'agent.task.list':
+        args = {**(args if isinstance(args, dict) else {}), 'detail': (args or {}).get('detail', 'summary')}
     if spec["id"] == "session.events":
         # Scout moves a larger event payload into an artifact that session_artifact
         # can page, so keep each page well inside the MCP response budget.
@@ -330,6 +332,9 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
         body["code"] = code
         body["retryable"] = code in {"conflict", "rate_limited"} or (code == "result_uncertain" and spec.get("risk") == "read")
         body["hint"] = _error_hint(code)
+    if code == 'not_found' and spec['id'] == 'agent.task.get':
+        body['hint'] = ('该候选任务未找到：无关旧候选只记录/淘汰，不阻断已成功登记的新任务；'
+                        '若缺的是当前必需task_id，按原登记回执核验绑定，不猜ID、重启旧任务或重复相同查询。')
     if out.ask:
         body["ask"] = out.ask
         body["options"] = out.options

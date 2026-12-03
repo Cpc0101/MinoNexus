@@ -1,6 +1,6 @@
 id: agent.task.start
 title: 登记 Agent 任务
-description: 新任务才登记；继续同一任务先 agent_task_get 复用原 task/workflow/source，不再次登记。若需重读登记收据，传 resume_task_id=原 task_id，服务端只读复用原记录并拒绝改ID、范围、计划或已结束任务。登记与项目绑定不证明正式派发、封存断言或回写。开始多步任务前登记，立即在可见对话输出返回的 startup_message 和 board_url，通过 agent_task_event(startup_delivered=true,summary 含 board_url) 声明发送后再开展业务动作；地址为空明确提示入口未配置，不自行拼接。后续每次 Mino 工具调用传 agent_task_id=本 task_id；本地文件、分析等不可见动作显式 event，上报问题用 question。
+description: 新任务才登记；继续同一任务先 agent_task_get 复用原 task/workflow/source，不再次登记。若需重读登记收据，传 resume_task_id=原 task_id，服务端只读复用原记录并拒绝改ID、范围、计划或已结束任务。登记与项目绑定不证明正式派发、封存断言或回写。开始多步任务前登记，立即以 commentary 过程消息（不能 final_answer 终结回复）输出返回的 startup_message 和 board_url，在同一轮继续调用 agent_task_event(startup_delivered=true,summary 含 board_url) 声明发送并上报真实phase/next_action后，核验当前归属工作流并执行已授权准备/编写/调试/正式下一步；只get/list/link/心跳不算推进，首个动作不完成长任务，继续跟随当前范围权威动作直到收尾或事实非最终检查点；codex exec 不能发完启动说明就停手或等下一用户轮次，兼容传输应让过程文字与下一 tool call 同响应；地址为空明确提示入口未配置，不自行拼接。后续每次 Mino 工具调用传 agent_task_id=本 task_id；本地文件、分析等不可见动作显式 event，上报问题用 question。
 route: POST /assistant/agent-tasks/{task_id}/start
 risk: write
 async: false

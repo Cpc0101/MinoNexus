@@ -56,8 +56,8 @@ def _call(fn, *args):
 
 @router.get("")
 def list_agent_tasks(project_id: str = "", limit: int = Query(50, ge=1, le=100),
-                     offset: int = Query(0, ge=0), view: str = "tasks", sess: dict = Depends(current_session)):
-    return _call(agent_tasks.listing, _owner(sess), project_id, limit, offset, view)
+                     offset: int = Query(0, ge=0), view: str = "tasks", detail: str = "full", sess: dict = Depends(current_session)):
+    return _call(agent_tasks.listing, _owner(sess), project_id, limit, offset, view, detail)
 
 
 @router.get("/requirements/progress")

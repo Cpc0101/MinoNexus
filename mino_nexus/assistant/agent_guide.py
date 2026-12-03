@@ -50,7 +50,7 @@ def _full_guide() -> dict[str, Any]:
         "agent_execution": {
             "tools": ["agent_task_start", "agent_task_event", "agent_task_heartbeat", "agent_task_question",
                       "agent_task_answer", "agent_task_acknowledge", "agent_task_reconfigure", "agent_task_unlink", "agent_task_link", "agent_task_target", "agent_task_get", "agent_task_events", "agent_task_list"],
-            "contract": "仅用户明确要求的多步测试/QA任务开始先 agent_task_start，立即在可见对话展示 startup_message/board_url，通过 agent_task_event(startup_delivered=true,summary 含 board_url) 声明发送后再执行业务；该声明不证明用户已读。上报 phase/summary/next_action/scope/environment（明确应用、端与环境）。已有真实需求 ID 时用 agent_task_target 挂载应用/端/环境节点；同节点可挂多个任务，禁止猜测归属。空地址报告入口未配置。后续 Mino 工具调用带 agent_task_id；Nexus 自动记录真实调用起止、耗时与引用。用例来源与已实现脚本固定版本均已确认、只要求执行时传 agent_task_start(intent='execute_only')，activity_plan 只列 execution 阶段；服务端拒绝 analysis/case_design/authoring，需求变化先走 impact。客户端本地分析、写文件与其他工具不可见，必须显式 event 和实际心跳。测试和工作流入口缺少业务 task_id 则拒绝；只读独立调用归入技术诊断，不推断 Agent 运行。",
+            "contract": "仅用户明确要求的多步测试/QA任务开始先 agent_task_start，立即以 commentary 过程消息（绝非终结 final_answer）展示 startup_message/board_url，并在同一轮继续 agent_task_event(startup_delivered=true,summary 含 board_url) 声明发送后再执行业务；该声明不证明用户已读。上报 phase/summary/next_action/scope/environment（明确应用、端与环境）。已有真实需求 ID 时用 agent_task_target 挂载应用/端/环境节点；同节点可挂多个任务，禁止猜测归属。空地址报告入口未配置。后续 Mino 工具调用带 agent_task_id；Nexus 自动记录真实调用起止、耗时与引用。用例来源与已实现脚本固定版本均已确认、只要求执行时传 agent_task_start(intent='execute_only')，activity_plan 只列 execution 阶段；服务端拒绝 analysis/case_design/authoring，需求变化先走 impact。客户端本地分析、写文件与其他工具不可见，必须显式 event 和实际心跳。测试和工作流入口缺少业务 task_id 则拒绝；只读独立调用归入技术诊断，不推断 Agent 运行。",
             "help": "question 立即登记问题；get 读取 answers 后 acknowledge，答案已读取不等于问题解决。Nexus 内置助手问题走原 request/revision 续接；外部 Agent 不可由服务端擅自唤醒。",
             "liveness": "心跳只表示 Agent 仍在本地推进，不证明设备动作或测试通过。状态 running 的宽限 600 秒、waiting_tool 的宽限 90 秒，超过后才记为 liveness=stale / status=unknown 并保留 reported_status；短暂本地推理或长工具调用不应被判失联。暂停只能由执行方确认，不用UI点击伪造停止。",
         },
@@ -216,10 +216,10 @@ BRIEF_WORKFLOW_CONTRACT = (
     "testing_closed=true 才允许 final=true 或结束为 completed。结论来自原 Scout task_id 的封存断言，不是工具成功。"
 )
 BRIEF_EXECUTION_CONTRACT = (
-    "明确测试/QA 的多步任务先 agent_task_start，立即在可见对话展示 startup_message/board_url，再用 "
-    "agent_task_event(startup_delivered=true, summary 含 board_url) 声明已发送；声明不等于用户已读。之后每次 Mino 调用带 "
+    "明确测试/QA 的多步任务先 agent_task_start，立即以 commentary 过程消息展示 startup_message/board_url，不能作为终结回复；同一轮继续工具调用，再用 "
+    "agent_task_event(startup_delivered=true, summary 含 board_url) 声明已发送；声明不等于用户已读。同轮核验当前工作流绑定并推进已授权下一步；之后每次 Mino 调用带 "
     "agent_task_id，并上报 phase/summary/next_action/scope/environment。本地分析、写文件与其他工具 Nexus 看不见，必须显式 event "
-    "加真实心跳；运行中 600 秒、等待工具 90 秒内不判 unknown（liveness 只表示存活，不等于进度或通过）。"
+    "加真实心跳；阶段/归属明确的当前workflow/实际接受的推进缺一不可，get/list/link/heartbeat不算推进；首个动作不代表完成，持续按当前范围权威next_action推进，收尾或事实非最终检查点才结束。运行中 600 秒、等待工具 90 秒内不判 unknown（liveness 只表示存活，不等于进度或通过）。"
 )
 BRIEF_BOUNDARIES = [
     "读取飞书需求正文或用例表格必须调用 Mino MCP cli_query(plugin=feishu)：wiki +node-get → sheets +sheet-list → sheets +cells-get；不得用 Computer Use、浏览器截图或手工抄录代替。读不完整就停下说明缺口，不能猜全集。",
@@ -273,7 +273,8 @@ def _brief(full: dict[str, Any]) -> dict[str, Any]:
             "canonical_endpoint": "https://nexus.minocc.top/mcp",
             "scope": "Nexus是云端；不读本地Nexus、Codex鉴权/历史、密钥或浏览器状态，不探测私网/开发端口。401走onboarding修OAuth，不替换数据源。"},
         "usage_contract": contract,
-        "startup_preflight": "首个明确QA任务先check_updates.py和路由检查，安装/更新要确认；然后本guide。多步任务agent_task_start → 可见startup_message/board_url → event(startup_delivered=true)，后续调用带原agent_task_id。",
+        "startup_preflight": "新明确QA且hooks当前/已信任时先显式--activate-startup-session保护预检空窗，不绑定/恢复工作流，核验当前task/workflow后显式--activate-session提升；无真实ID/可信hooks只作行为引导和可选exec审计。首个明确QA任务先check_updates.py和路由检查，安装/更新要确认；然后本guide。多步任务agent_task_start → commentary startup_message/board_url（不能final）→ 同轮event(startup_delivered=true) → 核验当前workflow绑定并执行已授权下一步；exec不可等下一用户轮次，兼容传输让过程文字与下一tool call同响应；后续带原agent_task_id。",
+        "long_task_startup": "送达后必须上报真实phase/next_action、核验当前归属工作流并完成接受的推进；只get/list/link/心跳不能结束。stage/startup_ready仅是启动交接，不是PASS；持续按当前范围权威动作推进，收尾或事实非最终检查点才结束。可选更新拒绝后保留版本继续核验必需依赖；旧候选not_found不阻断新任务。已知ID优先agent_task_get，agent_task_list用实际schema支持的detail=summary和next_offset/has_more；大查询缩小、429退避、未知写回读不重放。",
         "agent_workflow": {"contract": BRIEF_WORKFLOW_CONTRACT},
         "visible_receipts": {"per_case": "testing_plan逐条证据留Workbench，对话发批次摘要、异常和报告链接；legacy按receipt_id去重发完整回执。接单/动作/静态检查不是PASS。未知证据保留未知。"},
         "knowledge_capabilities": {key: knowledge.get(key) for key in ("available", "missing")},
