@@ -165,6 +165,15 @@ def main():
             else:
                 raise AssertionError('Missing old candidate unexpectedly found')
             assert tasks.get('fixture-owner', task['task_id'])['reported_status'] == 'running'
+            design = tasks.create('fixture-owner', 'fixture-design', 'Design only closeout',
+                activity_plan=['analysis', 'case_design'])
+            try:
+                tasks.mutate('fixture-owner', design['task_id'], 'event', {
+                    'event_id': 'design-no-baseline', 'status': 'completed', 'summary': 'Design complete'})
+            except ValueError as error:
+                assert str(error) == 'Published design baseline required before completing design task', error
+            else:
+                raise AssertionError('Design-only completion skipped the published baseline contract')
             internal = tasks.create('fixture-owner', 'fixture-diagnostic', 'Diagnostic call', source='tool_call')
             assert not internal['startup_protocol']['required']
             assert not internal['startup_protocol']['continue_in_same_turn']

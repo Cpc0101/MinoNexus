@@ -360,7 +360,8 @@ def mutate(owner, task_id, operation, args):
                 event_progress = activity_event(graph, event_progress, extra.get("phase"), extra["activity_status"])
             if status == "completed" and graph is not None and any(event_progress.get(p) != "completed" for p in graph):
                 raise ValueError("Activity plan is not completed")
-            if status == 'completed' and state['source'] == 'external_agent' and plan and len(plan) > 1:
+            if (status == 'completed' and state['source'] == 'external_agent' and plan and len(plan) > 1
+                    and set(plan) & {'preparation', 'authoring', 'verification', 'exploration'}):
                 if not state.get('startup_delivered') or not state.get('phase') or not state.get('next_action'):
                     raise ValueError('agent_startup_incomplete: declaration, actual phase and next_action required before completion')
             if (status == 'completed' and state['source'] == 'external_agent' and plan and len(plan) > 1
