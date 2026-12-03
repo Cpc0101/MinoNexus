@@ -52,6 +52,28 @@ def main():
         empty = {'summary': {'sealed': True, 'last_event_seq': 0}, 'summary_version': 1}
         with patch.object(evidence, '_request', side_effect=AssertionError('empty sealed log must not fetch events')):
             assert evidence.audit_writes(empty)['open_write_actions'] == 0
+        audit_row = {'summary_version': 1, 'summary': {'sealed': True, 'last_event_seq': 9}}
+        audit_page = {'types': ['tool/call', 'tool/result'], 'sealed': True,
+            'high_watermark': 9, 'has_more': False, 'next_seq': 7, 'items': [
+                {'seq': 3, 'type': 'tool/call', 'payload': {'effect_class': 'write', 'action_seq': 1}},
+                {'seq': 7, 'type': 'tool/result', 'payload': {'action_seq': 1, 'status': 'pass', 'data': {}}}]}
+        with patch.object(evidence, '_request', return_value=audit_page):
+            assert evidence.audit_writes(audit_row)['open_write_actions'] == 0
+        unacknowledged = deepcopy(audit_page); unacknowledged.pop('types')
+        with patch.object(evidence, '_request', return_value=unacknowledged):
+            try:
+                evidence.audit_writes(audit_row)
+            except ValueError as exc:
+                assert str(exc) == 'recovery_write_evidence_incomplete'
+            else:
+                raise AssertionError('unacknowledged missing events accepted')
+        mixed = {'sealed': True, 'high_watermark': 3, 'next_seq': 3, 'has_more': False,
+            'items': [{'seq': 1, 'type': 'script/note', 'payload': {}},
+                      {'seq': 2, 'type': 'run/snapshot', 'payload': {}},
+                      {'seq': 3, 'type': 'script/note', 'payload': {}}]}
+        with patch.object(evidence, '_request', return_value=mixed):
+            assert evidence.audit_writes({'summary_version': 1, 'summary': {'sealed': True, 'last_event_seq': 3}})['open_write_actions'] == 0
+        print('PASS: acknowledged filtered gaps, trailing non-tool events, legacy mixed stream and missing-event rejection')
         print('PASS: HTTP review schemas; exclusive execution counters; successful oversized write is truncated, failed writes remain errors')
 
         for name, healthy, unknown in [('timeout', False, False), ('healthy', True, False), ('review', False, True), ('formal', False, False)]:
@@ -187,6 +209,55 @@ def main():
                         else:
                             raise AssertionError('artifact digest mismatch accepted')
             print(f'PASS: {name}: account free, one atomic lease_release, repeated close idempotent, foreign owner denied, oversized audit and zero-action wait supported')
+        from mino_nexus.loop import lease_reaper
+        from mino_nexus.casework import run_store
+        from datetime import datetime, timezone
+        now = 1800000000.0
+        expired = datetime.fromtimestamp(now - 600, timezone.utc).isoformat()
+        renewed = datetime.fromtimestamp(now + 600, timezone.utc).isoformat()
+        for name, live, safe, expiry in [('reap-safe', False, True, expired),
+                ('reap-live', True, True, expired), ('reap-unproven', False, False, expired),
+                ('reap-renewed', False, True, renewed)]:
+            payload = {'run_id': name, 'task_id': name, 'owner_user_id': 'owner',
+                'project_id': 'project', 'status': 'running' if live else 'done', 'cases': [],
+                **({} if live else {'finished_at': '2026-12-03T08:00:00Z'})}
+            summary = {'status': 'cancelled', 'sealed': True, 'summary_version': 1,
+                'execution_started': 'no' if safe else 'yes', 'last_event_seq': 0}
+            with session_scope() as db:
+                db.add(AppRegressionRun(run_id=name, owner_user_id='owner', status=payload['status'],
+                    finished_at=payload.get('finished_at', ''), payload=payload))
+                db.add(ScoutRecord(session_id=name + '-session', attempt_id=name + '-attempt',
+                    task_id=name, owner_user_id='owner', node_id='node', sn='fixture', case_id='fixture',
+                    status='cancelled', summary_version=1, summary=summary, payload={'platform': 'android'},
+                    context={'project_id': 'project'}, updated_at='2026-12-03T08:00:00Z'))
+                db.add(PoolAccount(id=name + '-account', project_id='project', env='test',
+                    lease={'run_id': name, 'expires_at': expiry}))
+        with session_scope() as db:
+            db.add(PoolAccount(id='reap-orphan-account', project_id='project', env='test',
+                lease={'run_id': 'missing-run', 'expires_at': expired}))
+        with execution_user('owner'):
+            for name, actor, code, cutoff in [('reap-safe', 'foreign', 'task_not_found', None),
+                    ('reap-live', 'owner', 'task_still_running', None),
+                    ('reap-unproven', 'owner', 'stop_evidence_required', None),
+                    ('reap-renewed', 'owner', 'lease_renewed', now - 300)]:
+                try:
+                    lease_reaper.force_release_task_resources(name, actor=actor, reason='fixture release',
+                        expected_expiry_cutoff=cutoff)
+                except ValueError as exc:
+                    assert str(exc) == code, (name, str(exc))
+                else:
+                    raise AssertionError((name, 'unexpected release'))
+            result = lease_reaper.reap_expired_account_leases(now=now)
+            assert [item['task_id'] for item in result] == ['reap-safe'], result
+            assert not accounts.get_account('project', 'reap-safe-account')['lease']
+            for name in ['reap-live', 'reap-unproven', 'reap-renewed', 'reap-orphan']:
+                assert accounts.get_account('project', name + '-account')['lease'], name
+            assert not lease_reaper.reap_expired_account_leases(now=now)
+            again = lease_reaper.force_release_task_resources('reap-safe', actor='owner', reason='fixture repeat')
+            assert again['already_released']
+            with session_scope() as db:
+                assert db.query(ResourceAllocationLog).filter_by(run_id='reap-safe', action='lease_release').count() == 1
+        print('PASS: expiry reaper preserves live/unproven/orphan/renewed holders; owner and transactional expiry gates; one idempotent release')
         print('Offline Nexus/Scout stub only; no production deployment or business-test PASS claim.')
 
 

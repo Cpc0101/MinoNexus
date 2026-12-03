@@ -14,7 +14,13 @@ def fetch_stop_evidence(row, *, review_unknown=False):
     proof = _request(current, 'record.resource_status', timeout=5)
     if not isinstance(proof, dict):
         raise ValueError('stop_evidence_required')
-    if review_unknown or records.execution_outcome_unknown(current) or records.resource_isolated(current) or current['summary'].get('execution_stopped') is not True or current['summary'].get('browser_closed') is not True:
+    # A historical isolation or missing lifetime flag still requires the sealed
+    # write audit; the fresh stop receipt alone cannot settle unknown actions.
+    summary = current.get('summary') or {}
+    uncertain = (records.execution_outcome_unknown(current) or records.resource_isolated(current)
+                 or summary.get('execution_stopped') is not True
+                 or summary.get('browser_closed') is not True)
+    if review_unknown or uncertain:
         proof['retirement_write_audit'] = audit_writes(current, review_unknown=review_unknown)
     return current, proof
 
@@ -24,22 +30,38 @@ def audit_writes(row, *, review_unknown=False):
     watermark = summary.get('last_event_seq')
     if summary.get('sealed') is not True or type(watermark) is not int or watermark < 0:
         raise ValueError('recovery_write_evidence_required')
-    cursor, active, seen, writes, unknown, local_waits, deadline = 0, set(), set(), set(), set(), set(), monotonic() + 20
-    while cursor < watermark:
+    if watermark == 0:
+        return _audit_result(row, active=0, unknown=0, review_unknown=review_unknown)
+    cursor, active, seen, writes, unknown, local_waits, deadline = 0, set(), set(), set(), set(), set(), monotonic() + 30
+    while True:
         if monotonic() >= deadline:
             raise ValueError('recovery_write_evidence_timeout')
-        page = _request(row, 'record.events', {'after_seq': cursor, 'limit': 200, 'max_bytes': 524288}, timeout=5)
+        page = _request(row, 'record.events', {
+            'after_seq': cursor, 'types': ['tool/call', 'tool/result'],
+            'limit': 2000, 'max_bytes': 1048576,
+        }, timeout=5)
         if not isinstance(page, dict) or page.get('sealed') is not True or type(page.get('high_watermark')) is not int or page['high_watermark'] != watermark:
             raise ValueError('recovery_write_evidence_changed')
-        items = page.get('items')
-        if not isinstance(items, list) or not items or len(items) > 200:
+        filtered = 'types' in page
+        if filtered and page['types'] != ['tool/call', 'tool/result']:
             raise ValueError('recovery_write_evidence_incomplete')
+        items = page.get('items')
+        if not isinstance(items, list) or len(items) > 2000 or type(page.get('has_more')) is not bool:
+            raise ValueError('recovery_write_evidence_incomplete')
+        page_start = cursor
+        previous = cursor
         for event in items:
-            if not isinstance(event, dict) or type(event.get('seq')) is not int or event['seq'] != cursor + 1 or event['seq'] > watermark:
+            if (not isinstance(event, dict) or type(event.get('seq')) is not int
+                    or event['seq'] <= previous or event['seq'] > watermark
+                    or (not filtered and event['seq'] != previous + 1)):
                 raise ValueError('recovery_write_evidence_incomplete')
             if not isinstance(event.get('type'), str) or not event['type']:
                 _invalid_event(row, event, 'invalid_event_type')
-            cursor += 1
+            previous = event['seq']
+            # Older Scouts ignore the optional ``types`` filter. Tolerate the
+            # mixed stream while still binding every inspected write to its seq.
+            if event['type'] not in ('tool/call', 'tool/result'):
+                continue
             data = event.get('payload')
             if not isinstance(data, dict):
                 raise ValueError('recovery_write_evidence_required')
@@ -89,18 +111,34 @@ def audit_writes(row, *, review_unknown=False):
                         raise ValueError('recovery_write_outcome_unknown')
                     unknown.add(data['action_seq'])
                 active.discard(data['action_seq'])
-        if type(page.get('next_seq')) is not int or page['next_seq'] != cursor or type(page.get('has_more')) is not bool or page['has_more'] != (cursor < watermark):
+        next_seq = page.get('next_seq')
+        expected_next = previous if items else page_start
+        if type(next_seq) is not int or next_seq != expected_next or next_seq > watermark:
             raise ValueError('recovery_write_evidence_incomplete')
+        if not filtered and page['has_more'] != (next_seq < watermark):
+            raise ValueError('recovery_write_evidence_incomplete')
+        if page['has_more']:
+            if not items or next_seq <= page_start:
+                raise ValueError('recovery_write_evidence_incomplete')
+            cursor = next_seq
+            continue
+        break
     if monotonic() >= deadline:
         raise ValueError('recovery_write_evidence_timeout')
     if active and not review_unknown:
         raise ValueError('recovery_write_outcome_unknown')
+    return _audit_result(row, active=len(active), unknown=len(unknown | active),
+                         review_unknown=review_unknown)
+
+
+def _audit_result(row, *, active, unknown, review_unknown):
     audit = {'contract': 'sealed_write_audit.v1', 'summary_version': row['summary_version'],
-             'last_event_seq': watermark, 'open_write_actions': len(active)}
+             'last_event_seq': int((row.get('summary') or {}).get('last_event_seq') or 0),
+             'open_write_actions': active}
     if review_unknown:
         from mino_nexus.platform.identity import require_user_id
         audit.update(contract='retired_write_review.v1', reviewed_by=require_user_id(),
-                     historical_outcome_preserved=True, unknown_write_actions=len(unknown | active))
+                     historical_outcome_preserved=True, unknown_write_actions=unknown)
     return audit
 
 

@@ -138,7 +138,9 @@ def main():
             wait_page = deepcopy(page); wait_page.update(high_watermark=3, next_seq=3)
             wait_page['items'].append({'seq': 3, 'type': 'tool/result', 'payload': wait_payload})
             def paged_request(row, capability, params=None, **kwargs):
-                assert params['max_bytes'] == 524288
+                assert params['max_bytes'] == 1048576
+                assert params['types'] == ['tool/call', 'tool/result']
+                assert params['limit'] == 2000
                 cursor = params['after_seq']
                 items = wait_page['items'][cursor:cursor + 1]
                 return {**wait_page, 'items': deepcopy(items), 'next_seq': cursor + 1, 'has_more': cursor + 1 < 3}

@@ -638,6 +638,29 @@ class ResourceReconcileRequest(BaseModel):
     review_unknown: bool = Field(default=False, strict=True)
 
 
+class ResourceForceReleaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=3, max_length=500)
+    request_id: str = Field(default="", max_length=160)
+
+
+@router.post("/tasks/{task_id}/resources/force-release")
+def force_release_task_resources(task_id: str, body: ResourceForceReleaseRequest,
+                                 _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.lease_reaper import force_release_task_resources as release
+    from mino_nexus.platform.identity import require_user_id
+    try:
+        result = release(task_id, reason=body.reason, actor=require_user_id(),
+                         request_id=body.request_id)
+        message = "任务资源已释放" if not result.get("already_released") else "任务资源此前已释放"
+        return ok(result, msg=message)
+    except ValueError as exc:
+        code = str(exc)
+        if code == "task_not_found":
+            raise HTTPException(status_code=404, detail={"reason_code": code}) from exc
+        raise HTTPException(status_code=409, detail={"reason_code": code}) from exc
+
+
 @router.post("/tasks/{task_id}/resources/reconcile")
 def reconcile_task_resources(task_id: str, body: ResourceReconcileRequest | None = None, _sess: dict = Depends(current_session)):
     from mino_nexus.loop.scout_resource_resolution import reconcile_task_resources as reconcile

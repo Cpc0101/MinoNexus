@@ -227,6 +227,13 @@ def release_evidence_confirmed(record: dict[str, Any]) -> bool:
     resolution = (record.get("context") or {}).get("resource_resolution") or {}
     if resolution.get("state") == "released":
         return True
+    # A validated Web stop receipt proves the worker and browser are gone. The
+    # business write outcome is a separate, preserved verdict: it may remain
+    # unknown/isolated while the account and device are safely released.
+    if (record.get("payload") or {}).get("platform") == "web":
+        proof = (record.get("context") or {}).get("resource_stop")
+        if web_stop_proof_valid(record, proof):
+            return True
     if execution_outcome_unknown(record) or resource_isolated(record):
         return False
     if summary.get("execution_started") == "no":

@@ -135,10 +135,14 @@ async def lifespan(app: FastAPI):
                 daemon=True, name="recovered-" + rid).start()
     async def execution_policy_worker():
         from mino_nexus.casework.execution_policy import expire_runs
+        from mino_nexus.loop.lease_reaper import reap_expired_account_leases
         from mino_nexus.loop.scout_resource_resolution import repair_terminal_resources
         while True:
             try:
                 await asyncio.to_thread(expire_runs)
+                # Reclaim expired terminal holdings with persisted stop proofs
+                # before fetching slower missing evidence from Scout.
+                await asyncio.to_thread(reap_expired_account_leases)
                 await asyncio.to_thread(repair_terminal_resources)
                 from mino_nexus.loop.workflow_wakes import tick
                 await asyncio.to_thread(tick)

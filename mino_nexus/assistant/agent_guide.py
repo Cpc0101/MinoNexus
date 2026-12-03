@@ -178,8 +178,8 @@ def _full_guide() -> dict[str, Any]:
             },
             {
                 "name": "恢复已结束 Web 任务的隔离资源",
-                "tools": ["task_get", "device_list", "task_resource_reconcile", "task_write_safety_baseline"],
-                "then": "正常任务结束后自动结算资源。用户要求恢复历史隔离时调用 task_resource_reconcile(task_id)，由原 Scout 核验进程及浏览器停止，再原子释放槽位和账号；历史写结果未知时，不重复尝试 reconcile 或换节点绕过。用户明确要求复核并恢复该资源时调用 task_write_safety_baseline：Web 必须由原 Scout 证明旧代际已退役，或提供同代际 terminated_attempt 的准确执行进程树停止证明；均须无活动 worker、浏览器已关闭，并完整审计封存记录；复核只释放执行资源，保留历史未知结论，不核验业务复位、不自动重放原写动作。停止或身份证据不足继续隔离，租约到期不代表自动恢复。无需登录 Workbench。",
+                "tools": ["task_get", "device_list", "task_resource_reconcile", "task_resource_force_release", "task_write_safety_baseline"],
+                "then": "正常任务结束后自动结算资源。账号租约超过 expires_at 及宽限期后，仅在任务已结束且持久停止证据有效时自动回收并写 lease_release；过期不证明停止。用户要求恢复历史隔离时调用 task_resource_reconcile(task_id)，由原 Scout 核验进程及浏览器停止，再原子释放槽位和账号；历史写结果未知时，不重复尝试 reconcile 或换节点绕过。用户明确要求复核并恢复该资源时调用 task_write_safety_baseline：Web 必须由原 Scout 证明旧代际已退役，或提供同代际 terminated_attempt 的准确执行进程树停止证明；均须无活动 worker、浏览器已关闭，并完整审计封存记录；复核只释放执行资源，保留历史未知结论，不核验业务复位、不自动重放原写动作。仅当本人已结束任务的 run/debug 租约残留、且 reconcile 无法覆盖时调用 task_resource_force_release(task_id, reason)，需说明原因且已具备停止证据；重复调用幂等，跨用户返回 task_not_found。强制或过期回收只解除资源租约，不解除业务写隔离、不改变原结论。无需登录 Workbench。",
             },
         ],
     }

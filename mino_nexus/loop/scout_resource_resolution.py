@@ -204,7 +204,8 @@ def _never_dispatched_proof(resource) -> dict:
             "verification_kind": "never_dispatched", "reason": "no_scout_record_and_case_untouched"}
 
 
-def _release_auxiliary(db, task_id, doc, indexed) -> list[str]:
+def _release_auxiliary(db, task_id, doc, indexed, *, actor: str | None = None,
+                       reason: str = "verified_terminal_stop", message: str = "停止证明核验后释放账号") -> list[str]:
     from mino_nexus.models.pool_account import PoolAccount
     from mino_nexus.models.resource_ops import DeviceResourceLease, ResourceAllocationLog
     from mino_nexus.models.device_reservation import DeviceReservation
@@ -216,12 +217,19 @@ def _release_auxiliary(db, task_id, doc, indexed) -> list[str]:
     for account in db.query(PoolAccount).filter(PoolAccount.project_id.in_(projects)).all():
         if str((account.lease or {}).get("run_id") or "") in aliases:
             lease = dict(account.lease or {})
-            db.add(ResourceAllocationLog(project_id=account.project_id, account_id=account.id,
-                run_id=task_id, case_id=str(lease.get("case_id") or ""), sn=str(lease.get("sn") or ""),
-                env=str(lease.get("env") or account.env or ""), action="lease_release",
-                created_at=datetime.now(timezone.utc).isoformat(),
-                message="停止证明核验后释放账号", detail_json={"reason": "verified_terminal_stop",
-                    "actor": require_user_id(), "lease_run_id": str(lease.get("run_id") or "")}))
+            lease_run_id = str(lease.get("run_id") or "")
+            existing = (db.query(ResourceAllocationLog)
+                        .filter_by(action="lease_release", account_id=account.id, run_id=task_id)
+                        .order_by(ResourceAllocationLog.id.desc()).all())
+            if not any(str((row.detail_json or {}).get("lease_run_id") or "") == lease_run_id
+                       for row in existing):
+                db.add(ResourceAllocationLog(project_id=account.project_id, account_id=account.id,
+                    run_id=task_id, case_id=str(lease.get("case_id") or "")[:80], sn=str(lease.get("sn") or "")[:64],
+                    env=str(lease.get("env") or account.env or "")[:32], action="lease_release",
+                    created_at=datetime.now(timezone.utc).isoformat(),
+                    message=message[:500], detail_json={"reason": reason,
+                        "actor": actor or require_user_id(), "lease_run_id": lease_run_id,
+                        "historical_outcome_preserved": True, "automatic_replay_allowed": False}))
             account.lease, account.updated_at = {}, int(time.time())
             accounts.append(account.id)
     db.query(DeviceResourceLease).filter(DeviceResourceLease.run_id.in_(aliases),
@@ -245,7 +253,7 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
             return
         doc = run.payload or {}
         indexed = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=owner).all()
-        if not indexed or unresolved(doc):
+        if not indexed:
             return
         for record in indexed:
             if not records.release_evidence_confirmed(records.view(record)):
@@ -254,11 +262,30 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
         if any(resource.state != "released" and not _owns_epoch(resource, indexed)
                and not _never_dispatched(resource, indexed, doc) for resource in holdings):
             return
+        resolved = []
         for resource in holdings:
             if resource.state != "released":
                 resource.epoch += 1
                 resource.state, resource.expires_at = "released", 0
-        _release_auxiliary(db, task_id, doc, indexed)
+            resolved.append(resource.resource_key)
+        accounts = _release_auxiliary(db, task_id, doc, indexed, actor=owner)
+        write_isolation = bool(unresolved(doc))
+        resolution = {"state": "released", "verification_kind": "verified_terminal_stop",
+                      "actor": owner, "historical_outcome_preserved": True,
+                      "automatic_replay_allowed": False, "business_result_unchanged": True,
+                      "write_isolation_preserved": write_isolation,
+                      "resolved_at": datetime.now(timezone.utc).isoformat(),
+                      "device_resources_released": resolved, "account_leases_released": accounts}
+        for record in indexed:
+            record.context = {**record.context, "resource_resolution": resolution}
+        doc.update(resource_resolution=resolution)
+        if not write_isolation:
+            for case in doc.get("cases") or []:
+                if isinstance(case, dict):
+                    case["resource_isolated"] = False
+            doc["resource_isolated"] = False
+        run.payload = doc
+        db.flush()
 
 
 def repair_terminal_resources() -> None:
@@ -292,7 +319,7 @@ def repair_terminal_resources() -> None:
                     continue
                 current = records.save_resource_stop(row["session_id"], proof)
                 project(current)
-                reconcile_task_resources(row["task_id"])
+                settle_terminal_task(row["task_id"], row["owner_user_id"])
             except Exception as exc:
                 reason = str(getattr(exc, "reason_code", "") or str(exc) or type(exc).__name__)
                 SLog.w("ScoutResources", f"web stop recovery pending session={row['session_id']} reason={reason}")
