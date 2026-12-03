@@ -1,6 +1,6 @@
 id: resource.log.list
-title: 测试资源日志
-description: 分页读取租号、释放、facet 变更等资源日志。账号标识默认掩码，detail 里的凭证键会被丢弃。用户问“这个号谁租的/什么时候释放/为什么没号”时用。
+title: "Read testing resource logs"
+description: "Paginate account leases/releases/facet changes and other resource logs. Account identifiers are masked by default and credential keys in detail are removed. Use to investigate lease holders, release times, or account shortages."
 route: GET /project/{project_id}/resources/logs
 risk: read
 async: false
@@ -10,25 +10,25 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     action:
       type: string
-      description: 动作精确匹配，例如 lease_claim/lease_release/facet_update
+      description: "Exact action match, such as lease_claim/lease_release/facet_update."
     env:
       type: string
-      description: 环境 key
+      description: "Environment key."
     run_id:
       type: string
-      description: run id 片段
+      description: "Run ID substring."
     case_id:
       type: string
-      description: 用例 id 片段
+      description: "Case ID substring."
     account_ident:
       type: string
-      description: 账号标识片段；服务端会掩码输出
+      description: "Account identifier substring; server output is masked."
     sn:
       type: string
-      description: 设备序列号片段
+      description: "Device serial-number substring."
     page:
       type: integer
       default: 1

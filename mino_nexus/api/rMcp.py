@@ -17,6 +17,7 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
 
 from mino_nexus.core.http_util import bearer
+from mino_nexus.contract.retry import retry_hint
 from mino_nexus.core.bounded_workers import BoundedWorkers, WorkerDeadline, WorkerOverloaded
 from mino_nexus.assistant import store as assistant_store
 from mino_nexus.assistant.assistant_tools import all_tools, run_tool, tool_by_function_name
@@ -67,6 +68,9 @@ def _worker_error(rid, exc):
         "pool": str(exc), "operation_started": unknown, "retryable": not unknown,
         "required_action": "读取原任务回执；禁止自动重放写操作" if unknown else "稍后重试；本次未派发",
     }
+    if not unknown:
+        result['error']['data'].update(status=429, retry_after=2,
+            wait_hint={'seconds': 2, 'action': 'wait_then_retry_if_safe'}, automatic_replay_allowed=False)
     return result
 
 
@@ -153,7 +157,7 @@ def _task_schema(spec):
     if not str(spec.get("id") or "").startswith("agent.task."):
         schema.setdefault("properties", {})["agent_task_id"] = {
             "type": "string",
-            "description": "明确测试/QA工作流必填：传 agent_task_start 返回的 task_id；普通研发、运维和只读诊断可省略。"}
+            "description": "Required for explicit testing/QA workflows: use task_id from agent_task_start. Optional for ordinary development, operations, and read-only diagnostics."}
         from mino_nexus.contract.agent_task_policy import requires_task
         if requires_task(str(spec.get("id") or "")):
             required = schema.setdefault("required", [])
@@ -234,6 +238,8 @@ def _call_forward(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
         body["code"] = code
         body["retryable"] = code in {"conflict", "rate_limited"} or (code == "result_uncertain" and name == "nexus_resolve")
         body["hint"] = _error_hint(code)
+    if code == 'rate_limited':
+        _rate_hint(body, out.data)
     # 离线/拒绝时 Scout 给的原始 code 优先透出，别被通用 code 盖掉。
     if not out.ok and isinstance(out.data, dict) and out.data.get("code"):
         body["code"] = str(out.data["code"])
@@ -306,6 +312,12 @@ def _error_hint(code: str) -> str:
     }.get(code, "先读取最新状态，再决定是否重试")
 
 
+def _rate_hint(body, data):
+    delay = retry_hint(data)
+    body.update(status=429, retry_after=delay, automatic_replay_allowed=False,
+                wait_hint={'seconds': delay, 'action': 'wait_then_retry_if_safe'})
+
+
 from mino_nexus.assistant.agent_task_runtime import tracked_mcp
 
 
@@ -334,6 +346,11 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
         body["code"] = code
         body["retryable"] = code in {"conflict", "rate_limited"} or (code == "result_uncertain" and spec.get("risk") == "read")
         body["hint"] = _error_hint(code)
+    if code == 'rate_limited':
+        _rate_hint(body, out.data)
+    if code == 'not_found' and spec['id'] in {'task.snapshot', 'task.wait'}:
+        body['hint'] = ('task_id 是 Scout 执行任务 ID。Agent 看板 ID 请用 agent_task_get(task_id=<原 agent_task_id>)；'
+                        'agent_task_id 字段只绑定所属看板，不替代 task_id。先查原派发回执，不猜 ID 或重派。')
     if code == 'not_found' and spec['id'] == 'agent.task.get':
         body['hint'] = ('该候选任务未找到：无关旧候选只记录/淘汰，不阻断已成功登记的新任务；'
                         '若缺的是当前必需task_id，按原登记回执核验绑定，不猜ID、重启旧任务或重复相同查询。')

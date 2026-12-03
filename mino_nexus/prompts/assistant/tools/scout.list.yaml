@@ -1,6 +1,6 @@
 id: scout.list
-title: 查询 Scout 节点
-description: 列出当前账号可见的 Scout 节点，含 node_id、在线状态、上报版本和更新进度。更新前先据此选择准确节点。
+title: "List Scout nodes"
+description: "List current-account-visible Scout nodes with node_id, online status, reported version, and update progress. Select the exact node here before updating."
 route: GET /runtime/nodes
 risk: read
 params_schema:

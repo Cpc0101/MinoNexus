@@ -1,6 +1,6 @@
 id: quality.feature.list
-title: 功能列表
-description: 查询项目的长期业务功能。
+title: "List features"
+description: "Query long-lived business features in the project."
 route: GET /project/{project_id}/quality/features
 risk: read
 async: false

@@ -1,6 +1,6 @@
 id: quality.requirement.document.unlink
-title: 退出当前资料关系
-description: 停用当前需求的资料关系，不删除旧文档、已发布基线或历史记录。
+title: "Deactivate the current material relation"
+description: "Deactivate a requirement's current material relation without deleting old documents, published baselines, or history."
 route: POST /project/{project_id}/quality/requirements/{requirement_id}/documents/{link_id}/unlink
 risk: write
 async: false

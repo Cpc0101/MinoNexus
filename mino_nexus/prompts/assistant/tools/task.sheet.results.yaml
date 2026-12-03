@@ -1,0 +1,18 @@
+id: task.sheet.results
+title: Read task sheet results
+description: Read automatic per-task spreadsheet column and result receipts. The header is the execution task ID, not the Agent board ID. Debug columns carry a debug marker in the header only; repeated commands reuse the column. Unbound, blocked, and unknown writes are explicit; this does not prove a business test passed.
+route: GET /case-runner/tasks/{task_id}/sheet-results
+risk: read
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    task_id:
+      type: string
+  required: [task_id]
+param_resolvers: {}
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

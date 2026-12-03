@@ -1,6 +1,6 @@
 id: task.get
-title: 任务详情
-description: 读取原任务完整索引与回执，仅在摘要不足时使用。testing_plan只在对话发批次摘要、异常和报告链接；legacy按receipt_id去重发送逐条回执。无formal_verdict不算正式通过；execution_pending/status_issue或离线证据必须保留。
+title: "Read task details"
+description: "Read the original task's complete index/receipts only when summaries are insufficient. For testing_plan, post batch summaries, exceptions, and report links only; legacy emits individual receipts deduplicated by receipt_id. No formal_verdict means no formal pass. Preserve execution_pending/status_issue and offline-evidence gaps."
 route: GET /case-runner/tasks/{task_id}
 risk: read
 async: false

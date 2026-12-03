@@ -1,6 +1,6 @@
 id: resource.account.delete
-title: 删除测试账号
-description: 删除 Nexus 测试账号池中的空闲账号；被任务租用的账号不能删除。参数齐全且用户已要求该操作时直接调用，无需再次确认。
+title: "Delete a test account"
+description: "Delete an idle account from the Nexus test-account pool. Leased accounts cannot be deleted. If parameters are complete and the user requested the operation, call directly without asking again."
 route: DELETE /project/{project_id}/accounts/{account_id}
 risk: write
 async: false

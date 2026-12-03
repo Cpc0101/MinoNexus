@@ -1,6 +1,6 @@
 id: resource.account.create
-title: 新增测试账号
-description: 向当前项目的 Nexus 测试账号池新增账号。必须绑定至少一个当前项目应用；环境与登录身份用于租用匹配。请求不得携带密码或固定验证码，响应只返回凭据配置状态。参数齐全且用户已要求该操作时直接调用，无需再次确认。
+title: "Add a test account"
+description: "Add an account to the current project's Nexus test-account pool. Bind at least one current-project application. Environment and login identity drive lease matching. Requests cannot include passwords or fixed OTPs; responses return credential-configuration status only. If parameters are complete and the user requested the operation, call directly without asking again."
 route: POST /project/{project_id}/accounts
 risk: write
 async: false
@@ -21,7 +21,7 @@ params_schema:
         type: string
         minLength: 1
         maxLength: 80
-      description: 生效应用，至少一个且必须属于当前项目；可多选
+      description: "Effective applications: at least one, all within the current project; multiple selections allowed."
     env:
       type: string
     display_name:

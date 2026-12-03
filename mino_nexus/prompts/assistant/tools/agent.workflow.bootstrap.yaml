@@ -1,6 +1,6 @@
 id: agent.workflow.bootstrap
-title: 登记测试目标
-description: 来源为空时先登记目标，读取需求并补写人工用例；不锁定全集、不允许正式执行。写入并回读来源后对同一 workflow 调用 init。
+title: "Register a testing objective"
+description: "When no source exists, register the objective, read requirements, and draft manual cases. This does not lock the full set or permit formal execution. After writing and rereading the source, call init on the same workflow."
 route: POST /assistant/workflows/{workflow_id}/bootstrap
 risk: write
 async: false

@@ -1,6 +1,6 @@
 id: agent.task.list
-title: 读取 Agent list
-description: 启动只需查询当前task_id时优先agent_task_get，不扫描旧看板。MCP默认detail=summary并返回next_offset/has_more；按offset分页，细节用agent_task_get；只有明确需要才detail=full。旧任务not_found只淘汰该候选，不阻断已核实的新任务。读取当前账号真实运行状态、问题答案与关联；事件按seq分页。外部未上报的行为未知，不由workflow进度推断。
+title: "List Agent tasks"
+description: "Prefer agent_task_get when startup only needs the current task_id; do not scan old boards. MCP defaults to detail=summary and returns next_offset/has_more. Paginate by offset and use agent_task_get for details; request detail=full only when explicitly needed. An old candidate's not_found discards only that candidate, not a verified new task. Read the current account's actual runtime state, questions, answers, and links; paginate events by seq. Unreported external actions remain unknown and are not inferred from workflow progress."
 route: GET /assistant/agent-tasks
 risk: read
 async: false

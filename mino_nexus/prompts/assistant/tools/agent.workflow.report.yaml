@@ -1,7 +1,6 @@
 id: agent.workflow.report
-title: 封存测试报告
-description: final=false 保存未完成的阶段报告；仅 testing_closed=true 且无未知写入允许 final=true。服务端按冻结原文和真实回执生成结论，closeout
-  仅保存审核附注。
+title: "Seal a testing report"
+description: "final=false saves an unfinished stage report. final=true requires testing_closed=true and no unknown writes. The server generates verdicts from frozen source text and real receipts; closeout stores review notes only."
 route: POST /assistant/workflows/{workflow_id}/report
 risk: write
 async: false
@@ -20,7 +19,7 @@ params_schema:
       type: string
       minLength: 1
       maxLength: 8000
-      description: 可选审核附注，不是测试结论，不影响通过数量
+      description: "Optional review notes, not a test verdict; do not affect pass counts."
   required:
   - workflow_id
 result_pick:

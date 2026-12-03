@@ -1,6 +1,6 @@
 id: agent.workflow.finding
-title: 编辑待查看的差异或缺陷草稿
-description: 保存给用户查看的差异或缺陷草稿。状态固定为 editing，不向外部缺陷系统提交。同一 finding_id 在编辑状态下可以修改标题、步骤、用例、预期、实际和证据。需求或设计稿要求的文案和界面位置必须记为 bug，不能记成可接受差异。
+title: "Edit a difference or defect draft for review"
+description: "Save a difference or defect draft for user review. Status remains editing; nothing is submitted to an external defect system. The same finding_id can change title, steps, case, expected/actual results, and evidence while editing. Text and UI positions required by requirements/design must be classified as bug, not an accepted difference."
 route: POST /assistant/workflows/{workflow_id}/finding
 risk: write
 async: false

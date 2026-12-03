@@ -1,20 +1,7 @@
 id: cli.execute
 version: 3
-title: 执行飞书和 Meego CLI 操作
-description: >-
-  根据用户明确请求，在本人 Scout 的飞书或 Meego 上创建或修改业务数据。
-  复用现有身份、群聊执行权限、任务记录和写入去重，不需要再次确认已明确授权的操作。
-  IM 与 MCP 都可调用；MCP 入口没有会话附件，attachments / attachment_ref 只适用于 IM 消息。
-  command 为不含程序名的命令名称数组，options 为不带 -- 的 CLI 参数名到值的映射。
-  没有参数时传 options={} 或不传 options；绝不要使用空字符串作为参数名。若工具拒绝无名参数，不要声称操作已执行。
-  提交 Bug 前使用 cli.query 查询实际空间、类型、字段和模板；未确定空间先查询 project list，链接或别名先用 project get 的 simple-names 解析真实 key。
-  唯一可用的空间、缺陷类型和模板可直接使用；多项无法区分时询问用户名称，不要求用户填写内部字段或模板 ID。不假设类型 key 为 bug，不猜字段 ID 或模板 ID。
-  例如 command=[workitem,create]，options={project-key:空间KEY,work-item-type:缺陷类型KEY,params:{fields:[{field_key:name,field_value:标题},{field_key:template,field_value:模板ID}]}}。
-  复现步骤、预期结果、实际结果等使用查询得到的字段 key 加入 fields。
-  用户要求把截图或文件放入新 Bug 时，使用消息提供的附件 ref，在同一次 workitem create 的 attachments 中传 ref、查询到的 field_key、resource_type（文件附件为15，富文本图片为16）及 filename；不先创建空 Bug 再声称附件已关联。
-  独立上传或给已有工作项准备附件可用 command=[attachment,+upload]，attachment_ref 为消息提供的 ref，options 含 project-key、work-item-id（未创建时用 work-item-type）、resource-type、field-key；上传成功的 file_token/file_url 还需写入对应字段或评论，不能把仅上传说成已关联。
-  dry-run=true 仅预览，不能称已创建。成功必须以工具回执为准，保留工作项 ID。
-  不提供删除、任意 Shell、节点本地文件读取或 CLI 登录配置修改。
+title: "Execute Feishu and Meego CLI operations"
+description: "Create or modify Feishu/Meego business data on an owned Scout for an explicit user request. Reuse identity, group-chat execution permissions, task records, and write deduplication; do not reconfirm already authorized operations. Available to IM and MCP. MCP has no conversation attachments: attachments/attachment_ref apply only to IM messages. command is an array of command names without executable; options maps CLI argument names (without --) to values. With no arguments, pass options={} or omit it; never use an empty argument name. If rejected, do not claim execution. Before submitting a bug, use cli.query to discover actual projects, types, fields, and templates. If the project is unknown, query project list; resolve links/aliases with project get simple-names to obtain the real key. A unique project/defect type/template may be used directly; if multiple are ambiguous, ask for a name, not internal field/template IDs. Do not assume the type key is bug or guess field/template IDs. Example: command=[workitem,create], options={project-key:PROJECT_KEY,work-item-type:DEFECT_TYPE_KEY,params:{fields:[{field_key:name,field_value:TITLE},{field_key:template,field_value:TEMPLATE_ID}]}}. Add reproduction steps, expected/actual results using discovered field keys. If a new bug must include a screenshot/file, use the message attachment ref in the same workitem create attachments with the discovered field_key, resource_type (15 for file attachments, 16 for rich-text images), and filename. Do not create an empty bug first and claim attachments are linked. For standalone uploads or existing-work-item attachments, use command=[attachment,+upload] with attachment_ref from the message and options project-key, work-item-id (or work-item-type before creation), resource-type, field-key. Returned file_token/file_url must still be written to the corresponding field/comment; upload alone is not linkage. dry-run=true is a preview, not creation. Success requires a tool receipt and retained work-item ID. No deletion, arbitrary shell, node-local file reads, or CLI login/configuration changes."
 route: POST /runtime/cli/execute
 risk: write
 async: false
@@ -33,16 +20,16 @@ params_schema:
       maxItems: 8
     options:
       type: object
-      description: CLI 长参数及业务数据；JSON 参数直接传对象，不传文件路径。
+      description: "CLI long options and business data. Pass JSON arguments as objects, not file paths."
     node_id: {type: string}
     attachment_ref:
       type: string
       pattern: '^media-[0-9a-f]{32}$'
-      description: 仅用于 attachment +upload 的会话附件引用，不接受路径或 URL。
+      description: "Conversation attachment reference for attachment +upload only; paths and URLs are not accepted."
     attachments:
       type: array
       maxItems: 4
-      description: 与 workitem create 同次提交的图片或文件；全部上传完成后才创建工作项。
+      description: "Images/files submitted with the same workitem create; create the work item only after all uploads complete."
       items:
         type: object
         additionalProperties: false

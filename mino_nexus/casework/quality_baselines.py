@@ -1,7 +1,7 @@
 """Published baselines pin document, rule, case, data and script revisions."""
 from copy import deepcopy
 from sqlalchemy import text
-from mino_nexus.contract.quality import bounded, digest, now
+from mino_nexus.contract.quality import bounded, digest, now, QualityError
 from mino_nexus.core.database import session_scope
 from mino_nexus.core.ids import prefixed
 from mino_nexus.models.requirement_revision import RequirementRevision
@@ -52,6 +52,26 @@ def _documents(db, req, parent):
     return list(documents.values())
 
 
+def incomplete_documents(db, documents):
+    result = []
+    for ref in documents:
+        if ref['completeness'] == 'complete':
+            continue
+        row = db.get(DocumentRevision, ref['revision_id'])
+        latest = db.query(DocumentRevision).filter_by(project_id=row.project_id,
+            document_id=row.document_id).order_by(DocumentRevision.revision.desc()).first()
+        assembly = (row.provenance or {}).get('content_assembly', {})
+        result.append({'document_id': row.document_id, 'revision_id': row.id,
+            'completeness': row.completeness, 'received_chars': len(row.content),
+            'total_chars': assembly.get('total_chars'), 'latest_revision_id': latest.id,
+            'stale': latest.id != row.id, 'expected_revision_id': row.id,
+            'missing_ranges': ([[len(row.content), assembly['total_chars']]]
+                if assembly.get('total_chars', 0) > len(row.content) else []),
+            'missing_block_ids': (row.provenance or {}).get('missing_block_ids', []),
+            'coverage_known': bool(assembly or (row.provenance or {}).get('missing_block_ids'))})
+    return result
+
+
 def publish(project_id, requirement_id, body):
     request_hash = digest({'requirement_id': requirement_id, 'body': {k: v for k, v in body.model_dump().items() if (k != 'case_revision_ids' or v) and (k != 'expected_design_baseline_id' or v is not None)}})
     design = getattr(body, 'kind', '') == 'design'
@@ -87,7 +107,8 @@ def publish(project_id, requirement_id, body):
         if any(d.get('relation') == 'conflicts' for d in documents):
             raise ValueError('baseline_document_conflict')
         if any(d['completeness'] != 'complete' for d in documents):
-            raise ValueError('baseline_document_incomplete')
+            raise QualityError('baseline_document_incomplete', documents=incomplete_documents(db, documents),
+                required_action='quality_document_save 分块合并完整正文，再用 expected_revision_id 显式重绑。未知覆盖不猜缺失 block。')
         if design:
             urls = {(db.get(DocumentRevision, d['revision_id']).source_url, target['app_id'])
                     for d in documents for target in target_values
@@ -159,7 +180,7 @@ def publish(project_id, requirement_id, body):
                     'content_hash': row.content_hash, 'title': row.snapshot['title'], 'targets': matches})
         pin_rule_sources(db, project_id, documents, rules)
         if any(d['completeness'] != 'complete' for d in documents):
-            raise ValueError('baseline_rule_source_incomplete')
+            raise QualityError('baseline_rule_source_incomplete', documents=incomplete_documents(db, documents))
         rule_ids = {row['id'] for row in rules}
         if len({r.case_id for r in body.case_rule_links}) != len(body.case_rule_links):
             raise ValueError('baseline_rule_case_duplicate')

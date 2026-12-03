@@ -1,20 +1,7 @@
 id: cli.query
 version: 2
-title: 查询飞书和 Meego CLI
-description: >-
-  在本人已配置的 Scout 上运行飞书或 Meego 查询命令。
-  command 是不含程序名和参数的命令名称数组，options 是 CLI 长参数名到值的映射，不带 --。
-  没有参数时传 options={} 或不传 options；不要添加空字符串参数名，也不要把用户原话填入空参数名。
-  例如飞书 command=[docs,+fetch] options={doc:文档链接,doc-format:markdown}；
-  Meego 未确定空间时先用 command=[project,list] 查询可访问空间；只有一个时继续使用，有多个时用 [project,get] options={project-keys:[KEY]} 查询名称后让用户选择。
-  用户提供空间链接或别名（例如 tvqduc）时，用 [project,get] options={simple-names:[链接中的空间别名]} 查询实际 project_key，不直接把链接别名当成已验证的空间 KEY。
-  空间列表为空时不要重复查询同一列表；已有空间链接或别名可直接查详情，没有目标时询问空间链接或别名。空列表不等于已经证实权限不足。
-  工作项类型使用 command=[workitem,meta-types] options={project-key:实际空间KEY}，
-  [workitem,meta-fields]、[workitem,meta-templates] 可核对字段和模板，
-  [workitem,get] 还需 work-item-type、work-item-id。
-  不清楚命令时先传 [help]、[schema,服务.资源.方法] 或 [inspect,workitem.create]。
-  节点默认来自当前 IM 会话或 MCP 调用；没有会话时自动选本人唯一已配置节点，多节点须明确 node_id。
-  本工具不能创建、修改或删除，写操作使用 cli.execute。CLI 授权失败时展示工具提供的具体原因和下一步，不重复尝试同一个被拒绝的接口，不声称执行成功。
+title: "Query Feishu and Meego CLI"
+description: "Run Feishu/Meego query commands on an owned configured Scout. command is an array of command names without executable or arguments; options maps CLI long-option names (without --) to values. With no arguments, pass options={} or omit it. Never add an empty argument name or place raw user text under one. Feishu example: command=[docs,+fetch], options={doc:DOCUMENT_URL,doc-format:markdown}. For an unknown Meego project, query [project,list]; use the unique project or, for multiple projects, query [project,get] options={project-keys:[KEY]} to read names before asking the user to choose. Resolve a supplied project URL/alias (such as tvqduc) using [project,get] options={simple-names:[ALIAS_FROM_URL]} to obtain the actual project_key; a URL alias is not a verified project KEY. Do not repeat an empty project list: query details directly for a known URL/alias or ask for one if no target exists. An empty list does not prove insufficient permission. Use [workitem,meta-types] options={project-key:ACTUAL_PROJECT_KEY} for types; [workitem,meta-fields] and [workitem,meta-templates] verify fields/templates. [workitem,get] also requires work-item-type and work-item-id. If commands are unclear, first use [help], [schema,SERVICE.RESOURCE.METHOD], or [inspect,workitem.create]. Node selection defaults to the current IM conversation/MCP call; without a conversation, select the sole owned configured node automatically, or require node_id for multiple nodes. This tool cannot create/modify/delete; use cli.execute for writes. On CLI authorization failure, show the concrete reason and next action returned by the tool; do not retry the same denied endpoint or claim success. Feishu docs +fetch supports adapter pagination: options.offset (character offset), max-chars (1..6000, default 4000), expected-content-hash (required after the first page). Returns content/total_chars/next_offset/content_sha256/truncated. Only concatenating from offset 0 under the same hash yields the complete body. Beyond the native 200 KB budget, explicitly report cli_output_truncated; do not guess missing content."
 route: POST /runtime/cli/query
 risk: read
 async: false
@@ -25,17 +12,26 @@ params_schema:
   properties:
     plugin:
       type: string
-      enum: [feishu, meego]
+      enum:
+      - feishu
+      - meego
     command:
       type: array
-      items: {type: string}
+      items:
+        type: string
       minItems: 1
       maxItems: 8
     options:
       type: object
-      description: CLI 参数，例如 project-key、work-item-type、params；JSON 参数可直接传对象。
-    node_id: {type: string}
-  required: [plugin, command]
-result_pick: [data]
-surfaces: [im, mcp]
+      description: "CLI options such as project-key, work-item-type, params; JSON values may be passed directly as objects."
+    node_id:
+      type: string
+  required:
+  - plugin
+  - command
+result_pick:
+- data
+surfaces:
+- im
+- mcp
 enabled: true

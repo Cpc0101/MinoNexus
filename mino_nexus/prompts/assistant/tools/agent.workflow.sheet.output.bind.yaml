@@ -1,6 +1,6 @@
 id: agent.workflow.sheet.output.bind
-title: 审计绑定已证明等价的飞书输出
-description: 仅追加不可变输出绑定，保留原输入锁、233 等完整范围、脚本版本与历史证据。必须复用原 agent_task_id/task_id、当前预览 proof_hash/revision、稳定 event_id 并明确确认。提交事务重算证明；不派发测试、不写飞书、不释放资源。不同输出或事件冲突拒绝，未知提交先读取原绑定再确认，不猜新 ID 重试。
+title: "Audit-bind a proven equivalent Feishu output"
+description: "Append an immutable output binding only. Preserve the original input lock, complete scope (such as 233 cases), script revision, and historical evidence. Reuse the original agent_task_id/task_id, current preview proof_hash/revision, and stable event_id with explicit confirmation. The commit transaction recomputes the proof. No test dispatch, Feishu writes, or resource release. Reject different outputs or event conflicts; read the original binding before reconciling an unknown commit, rather than retrying with a guessed new ID."
 route: POST /assistant/workflows/{workflow_id}/sheet-output/bind
 risk: write
 async: false

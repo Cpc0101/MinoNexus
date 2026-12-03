@@ -1,6 +1,6 @@
 id: scout.install_status
-title: 查看 Scout 安装进度
-description: 用 scout_install_token 返回的 install_id 查看安装是否完成、节点是否在线。
+title: "Read Scout installation progress"
+description: "Use install_id returned by scout_install_token to check installation completion and node online status."
 route: GET /runtime/nodes/installations/{install_id}
 risk: read
 async: false

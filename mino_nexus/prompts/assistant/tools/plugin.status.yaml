@@ -1,13 +1,7 @@
 id: plugin.status
 version: 1
-title: 查看插件安装状态
-description: >-
-  查看本人 Scout 节点上的插件是否已安装、是否已配置，以及下载中心里的安装/更新能力。
-  插件按 class/id 区分：cli.feishu、cli.meego 需要单独安装；
-  cli.case_api、mail.gmail、bot.* 等是内置能力，installed=true 表示无需安装，只需保存配置。
-  不传 node_id 时列出当前账号可见的全部节点，只返回插件快照；指定 node_id 时还会读取下载中心，
-  返回每个插件的 installable、updatable、version、install_state 和最近安装任务。
-  不返回密钥、webhook、插件参数值或聊天正文。安装或更新前先用本工具确认节点、插件和当前任务。
+title: "Read plugin installation status"
+description: "Read installation/configuration status and download-center installation/update capabilities on owned Scout nodes. Plugins are distinguished by class/id: cli.feishu/cli.meego require installation; cli.case_api, mail.gmail, bot.*, and similar capabilities are built in. installed=true means only configuration is needed. Without node_id, list all current-account-visible node plugin snapshots. With node_id, also query the download center for each plugin's installable/updatable/version/install_state and latest installation task. Do not return secrets, webhooks, parameter values, or chat bodies. Confirm the node, plugin, and current task here before installation/update."
 route: GET /runtime/plugins/status
 risk: read
 async: false
@@ -18,7 +12,7 @@ params_schema:
   properties:
     node_id:
       type: string
-      description: 可选；只看这一台节点，并刷新下载中心的安装项
+      description: "Optional: read only this node and refresh its download-center installation items."
   required: []
 result_pick: [data]
 surfaces: [mcp]

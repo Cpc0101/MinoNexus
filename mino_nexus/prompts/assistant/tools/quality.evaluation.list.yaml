@@ -1,6 +1,6 @@
 id: quality.evaluation.list
-title: 质量评测记录
-description: 读取基于人工标签的对照评测，不把评测分数当产品通过率。
+title: "List quality evaluations"
+description: "Read evaluations against human labels. Evaluation scores are not product pass rates."
 route: GET /project/{project_id}/quality/evaluations
 risk: read
 async: false

@@ -1,7 +1,7 @@
 {
   "id": "debug.case.wait",
-  "title": "只读等待原调试请求的进度版本或完成",
-  "description": "只读等待原调试请求的进度版本或完成，最长30秒。超时不取消、不重新提交；继续传next_version，禁止shell sleep轮询。 完整 stdout/notes/assertions 从 session_events 的 tool/result、script/note、debug/finished 读取，按原 client_request_id 与动作序号匹配；大 payload 用 session_artifact 字节续读。调试终态不是正式 PASS。",
+  "title": "Wait read-only for original debug progress or completion",
+  "description": "Wait read-only for an original debug request's progress version or completion, up to 30 seconds. Timeout does not cancel or resubmit; continue with next_version, not shell-sleep polling. Read complete stdout/notes/assertions from session_events tool/result, script/note, and debug/finished, matching original client_request_id and action sequence. Read large payloads with session_artifact byte pagination. Debug terminal state is not formal PASS.",
   "route": "POST /case-runner/debug/{session_id}/wait",
   "risk": "read",
   "async": false,
@@ -12,7 +12,7 @@
       "terminal_only": {
         "type": "boolean",
         "default": false,
-        "description": "配合 client_request_id 等待该命令终态，普通日志不会提前唤醒。旧 Scout 可能返回 debug_terminal_wait_unsupported。"
+        "description": "With client_request_id, wait for that command's terminal state; ordinary logs do not wake the wait. Older Scouts may return debug_terminal_wait_unsupported."
       },
       "session_id": {
         "type": "string"

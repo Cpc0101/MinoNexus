@@ -1,6 +1,6 @@
 id: agent.workflow.calibration.reuse
-title: 复用历史校准为当前候选
-description: 校验本人同项目原记录修订、当前正式回执及完整条件，复制到当前workflow为candidate，保留provenance，不复制正式结论或receipt绑定。原记录过期/撤销/脚本变化拒绝。重复request_id只返回原候选；再次正式验证必须使用当前工作流回执。
+title: "Reuse historical calibration as a current candidate"
+description: "Verify ownership, project, original revision, current formal receipts, and complete conditions before copying to the current workflow as a candidate with provenance. Do not copy formal verdicts or receipt bindings. Reject expired/revoked records or changed scripts. Repeated request_id returns the original candidate; formal revalidation must use current-workflow receipts."
 route: POST /assistant/workflows/{workflow_id}/calibration-reuse
 risk: write
 async: false

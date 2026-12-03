@@ -1,6 +1,6 @@
 id: resource.overview
-title: 测试资源总览
-description: 查看一个项目的测试资源总览：设备在线/就绪、账号占用与未注册数量、最近租号日志、需要留意的告警。用户问“资源够不够/现在有哪些设备/号池怎么样”时先用它。返回的是计数和摘要，不含账号密码、OTP、渠道密钥。
+title: "Read a testing resource overview"
+description: "Read project resource counts/summaries: device online/readiness status, occupied/unregistered accounts, recent lease logs, and alerts. Use first for resource-capacity, device-inventory, or account-pool questions. No account passwords, OTPs, or channel secrets."
 route: GET /project/{project_id}/resources/overview
 risk: read
 async: false
@@ -10,10 +10,10 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     env:
       type: string
-      description: 只统计某个环境，例如 test/pre/prod；留空统计全部
+      description: "Filter counts to one environment, such as test/pre/prod; omit for all environments."
   required:
   - project_id
 param_resolvers:

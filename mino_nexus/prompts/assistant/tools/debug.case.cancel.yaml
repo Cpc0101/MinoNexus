@@ -1,7 +1,7 @@
 {
   "id": "debug.case.cancel",
-  "title": "取消调试片段",
-  "description": "取消指定 client_request_id，尽量保留现场；结果未知则保持写停止。",
+  "title": "Cancel a debug fragment",
+  "description": "Cancel the specified client_request_id, preserving the scene where possible. Keep writes stopped if the result is unknown.",
   "route": "POST /case-runner/debug/{session_id}/cancel",
   "risk": "write",
   "async": false,

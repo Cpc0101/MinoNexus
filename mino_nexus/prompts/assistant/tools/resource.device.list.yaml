@@ -1,6 +1,6 @@
 id: resource.device.list
-title: 测试设备台账
-description: 列出设备台账：在线/就绪、桌面状态、阻塞原因、能力和机态 App 记录。默认不返回 session_key、会话 generation 等凭据；include_sessions=true 时每台设备最多带 5 条机态记录。用户问“现在有哪些设备/为什么不可用”时用。
+title: "Read the testing device inventory"
+description: "List online/readiness status, desktop state, blockers, capabilities, and device-state application records. Credential fields such as session_key/session generation are omitted by default. include_sessions=true returns up to 5 device-state records per device. Use for device inventory or unavailability queries."
 route: GET /project/{project_id}/resources/devices
 risk: read
 async: false
@@ -10,23 +10,23 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     status:
       type: string
       enum:
       - online
       - offline
-      description: 按在线状态筛选
+      description: "Filter by online status."
     platform:
       type: string
-      description: 平台，例如 android/ios/web/mac/win
+      description: "Platform, such as android/ios/web/mac/win."
     sn:
       type: string
-      description: 设备序列号或别名，精确匹配
+      description: "Exact device serial number or alias."
     include_sessions:
       type: boolean
       default: false
-      description: 是否带机态 App 记录；需要看某台设备上登录了哪个号时传 true
+      description: "Include device-state application records; set true to inspect which account is logged into a device."
     limit:
       type: integer
       default: 50

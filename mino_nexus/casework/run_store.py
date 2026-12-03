@@ -203,7 +203,7 @@ def _upsert_run(doc: dict[str, Any]) -> None:
             if frozen.get("cancel_requested"):
                 doc["cancel_requested"] = True
             for field in ("owner_user_id", "plugin_user_id", "client_request_id", "request_digest", "derived_from",
-                          "workflow_binding", "quality_binding", "revision", "expected_build", "source_context", "debug_origin", "execution_kind", "workspace", "debug_app_key", "debug_node_id", "debug_start_request", "case_inputs", "case_matrix", "requested_total", "skipped_cases", "coverage", "sns", "device_targets", "platforms_by_sn",
+                          "workflow_binding", "sheet_result_binding", "quality_binding", "revision", "expected_build", "source_context", "debug_origin", "execution_kind", "workspace", "debug_app_key", "debug_node_id", "debug_start_request", "case_inputs", "case_matrix", "requested_total", "skipped_cases", "coverage", "sns", "device_targets", "platforms_by_sn",
                           "environment_baseline_digest", "execution_policy", "execution_selection", "retry_contract"):
                 if field in frozen:
                     doc[field] = copy.deepcopy(frozen[field])
@@ -240,6 +240,8 @@ def _upsert_run(doc: dict[str, Any]) -> None:
         if doc.get('workflow_binding'):
             from mino_nexus.casework.workflow_gate import register_task
             register_task(doc['owner_user_id'], doc, db=db)
+        from mino_nexus.casework.task_sheet_outbox import register as register_sheet_outbox
+        register_sheet_outbox(db, doc)
         db.merge(_run_row(doc))
 
 

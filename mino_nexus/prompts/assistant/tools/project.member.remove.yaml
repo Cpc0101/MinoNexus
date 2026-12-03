@@ -1,6 +1,6 @@
 id: project.member.remove
-title: 移除项目成员
-description: 查询项目成员；只有所有者可添加或移除已注册邮箱成员。
+title: "Remove a project member"
+description: "Query project members. Only the owner may add/remove members identified by registered email addresses."
 route: DELETE /project/{project_id}/members/{user_id}
 risk: write
 async: false

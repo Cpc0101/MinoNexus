@@ -1,6 +1,6 @@
 id: session.llm.list
-title: 会话模型调用列表
-description: 按会话和可选 turn 分页查询 LLM 调用，返回事件 seq、dispatch_id、job、model、error 及原始响应可用性。用 dispatch_id 调 llm_get 获取正文；has_more=true 时以 next_from_seq 继续。
+title: "List session model calls"
+description: "Paginate LLM calls by session and optional turn, returning event seq, dispatch_id, job, model, error, and raw-response availability. Use dispatch_id with llm_get for the body; continue with next_from_seq when has_more=true."
 route: GET /case-runner/sessions/{session_id}/llm-calls
 risk: read
 async: false
@@ -12,7 +12,7 @@ params_schema:
     turn:
       type: integer
       minimum: 0
-      description: 可选，只查询指定决策回合。
+      description: "Optional: query only this decision turn."
     from_seq:
       type: integer
       minimum: 0

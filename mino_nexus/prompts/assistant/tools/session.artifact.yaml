@@ -1,6 +1,6 @@
 id: session.artifact
-title: 分段读取执行证据
-description: 只读本人 Scout 执行事件关联的完整证据，artifact_id 来自 session_events。按字节分段读取大节点、JSON 或其他证据；优先阅读 text，缺少 text 时解码 data_base64。下一次 offset = offset + bytes_read，直到 eof=true；sha256 属于整个文件，合并全部字节后可核对。UTF-8 字符可能跨分段，不能把字符数当字节偏移。已有截图优先用 session_screenshot。
+title: "Read execution evidence in chunks"
+description: "Read complete evidence linked to the current account's Scout execution events; artifact_id comes from session_events. Paginate large nodes, JSON, or other evidence by bytes. Prefer text; otherwise decode data_base64. Next offset is offset + bytes_read until eof=true. sha256 covers the entire file and can be verified after concatenating all bytes. UTF-8 characters may span chunks; character counts are not byte offsets. Prefer session_screenshot for existing screenshots."
 route: GET /case-runner/sessions/{session_id}/artifacts/{artifact_id}/chunk
 risk: read
 async: false

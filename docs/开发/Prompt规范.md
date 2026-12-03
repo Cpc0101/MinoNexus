@@ -44,6 +44,8 @@ mino_nexus/
 4. 提交。生产环境重启 Nexus 后生效。
 5. **禁止**在 `mino_nexus/**/*.py` 里写 system prompt 字面量（`scripts/verify_no_prompt_literals.py`，中英文都拦）。
 
+助手工具 `prompts/assistant/tools/*.yaml` 的标题、说明、参数描述和注释统一使用英文（ASCII）；工具 ID、路由、字段、枚举及约束不因翻译改变。MCP 入口/转发工具与服务端注入的参数说明也使用英文。`python tools/check_tool_language.py` 校验源文件、实际加载目录与对外工具元数据，CI 同步执行。描述变化会更新目录版本及含该描述的 schema_hash；客户端需重新发现当前参数，未知写请求仍不得重放。此规则不要求翻译用户业务数据或工具执行结果。
+
 Git 保存提示词修改历史；`dispatch_log` 记录实际使用内容的 `prompt_sha`。兼容历史记录的数字字段不参与选择或准入。
 
 Workbench 的 Jobs / 技能 / 角色 / 编排页只读，展示当前内容、sha 和文件路径。

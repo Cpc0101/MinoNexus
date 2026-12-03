@@ -1,6 +1,6 @@
 id: session.network
-title: 网络证据
-description: 只读查询原 Scout 执行网络证据，按游标、URL、方法、响应码、阶段过滤。敏感字段脱敏；curl仅导出，不执行。body_omitted/capture_gap不代表完整请求。继续使用next_seq；运行中记录更新可能再次返回同一request_id，应按ID合并。
+title: "Read network evidence"
+description: "Read original Scout execution network evidence, filtered by cursor, URL, method, response code, and stage. Sensitive fields are redacted; curl is export-only, never executed. body_omitted/capture_gap does not mean a complete request. Continue with next_seq; live updates may repeat a request_id, so merge by ID."
 route: GET /case-runner/sessions/{session_id}/network
 risk: read
 async: false

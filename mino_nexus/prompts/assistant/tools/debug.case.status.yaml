@@ -1,7 +1,7 @@
 {
   "id": "debug.case.status",
-  "title": "查询调试状态",
-  "description": "查询会话和请求执行结果；调试完成不代表正式用例通过。 完整 stdout/notes/assertions 从 session_events 的 tool/result、script/note、debug/finished 读取，按原 client_request_id 与动作序号匹配；大 payload 用 session_artifact 字节续读。调试终态不是正式 PASS。",
+  "title": "Query debug status",
+  "description": "Read session/request execution results; debug completion is not a formal case pass. Read complete stdout/notes/assertions from session_events tool/result, script/note, and debug/finished, matching original client_request_id and action sequence. Read large payloads with session_artifact byte pagination. Debug terminal state is not formal PASS.",
   "route": "POST /case-runner/debug/{session_id}/status",
   "risk": "read",
   "async": false,

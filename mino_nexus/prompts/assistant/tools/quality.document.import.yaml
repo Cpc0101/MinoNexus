@@ -1,6 +1,6 @@
 id: quality.document.import
-title: 引用已有文档库
-description: 将本人文档库中的原文固定为项目资料修订，保留原哈希。不把 PDF 文本提取成功当成内容完整。
+title: "Import from the existing document library"
+description: "Freeze source content from the current account's document library as a project material revision, retaining its original hash. Successful PDF text extraction does not prove complete content."
 route: POST /project/{project_id}/quality/documents/import
 risk: write
 async: false

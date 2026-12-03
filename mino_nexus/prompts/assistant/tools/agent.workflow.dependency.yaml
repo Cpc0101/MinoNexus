@@ -1,7 +1,6 @@
 id: agent.workflow.dependency
-title: 记录可恢复测试依赖
-description: 保存准备、异步、外部和历史数据依赖。首次 waiting/revision=0，后续 CAS；原始任务/生成job/账号/目标不可改。resolved
-  需恢复后的真实 Scout 回执，准备不算通过。
+title: "Record a recoverable testing dependency"
+description: "Save preparation, asynchronous, external, and historical-data dependencies. Start with waiting/revision=0, then use CAS. Original task/generation job/account/target are immutable. resolved requires real Scout receipts after recovery; preparation is not a pass."
 route: POST /assistant/workflows/{workflow_id}/dependency
 risk: write
 async: false

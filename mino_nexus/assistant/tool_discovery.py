@@ -23,21 +23,21 @@ def _search_text(row):
 
 def entry_tools():
     return [
-        {'name': 'tool_search', 'title': '按需查工具与参数',
-         'description': '先按query或group查名称；仅对选中的name取参数。结果分页，不扫描全集。',
+        {'name': 'tool_search', 'title': 'Discover tools and schemas on demand',
+         'description': 'Search names by query or group first, then fetch the schema for a selected name. Results are paginated; do not scan the entire catalog.',
          'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
              'query': {'type': 'string'}, 'group': {'type': 'string'},
-             'name': {'type': 'string', 'description': '精确工具名；返回完整inputSchema'},
+             'name': {'type': 'string', 'description': 'Exact tool name; returns its complete inputSchema.'},
              'offset': {'type': 'integer', 'default': 0},
              'limit': {'type': 'integer', 'default': 5},
-             'catalog_version': {'type': 'string', 'description': '续页时沿用返回的目录版本'}}},
+             'catalog_version': {'type': 'string', 'description': 'Retain the returned catalog version for subsequent pages.'}}},
          'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'idempotentHint': True, 'openWorldHint': False}},
-        {'name': 'tool_invoke', 'title': '调用已查明参数的工具',
-         'description': '用tool_search返回的name和inputSchema调用原工具；保留原权限、任务绑定、幂等与证据门禁。',
+        {'name': 'tool_invoke', 'title': 'Invoke a tool with its discovered schema',
+         'description': 'Invoke the original tool using name and inputSchema from tool_search. Preserve permissions, task binding, idempotency, and evidence gates.',
          'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {
              'name': {'type': 'string'}, 'arguments': {'type': 'object'},
-             'schema_hash': {'type': 'string', 'description': '可选；与tool_search返回值一致，否则拒绝执行'},
-             'agent_task_id': {'type': 'string', 'description': '测试动作的原业务任务ID'}},
+             'schema_hash': {'type': 'string', 'description': 'Optional; must match tool_search or invocation is rejected.'},
+             'agent_task_id': {'type': 'string', 'description': 'Original business task ID for testing actions.'}},
              'required': ['name', 'arguments']},
          'annotations': {'readOnlyHint': False, 'destructiveHint': True, 'idempotentHint': False, 'openWorldHint': True}},
     ]

@@ -1,6 +1,6 @@
 id: app.delete
-title: 删除应用
-description: 删除一个误建的应用，只删应用记录。app_id 来自 project_list。参数齐全且用户已要求该操作时直接调用，无需再次确认。
+title: "Delete an application"
+description: "Delete an accidentally created application's record only. app_id comes from project_list. If parameters are complete and the user requested the operation, call directly without asking again."
 route: DELETE /project/app/{app_id}
 risk: write
 async: false
@@ -9,7 +9,7 @@ params_schema:
   properties:
     app_id:
       type: string
-      description: 要删除的应用 id
+      description: "ID of the application to delete."
   required:
   - app_id
 param_resolvers: {}

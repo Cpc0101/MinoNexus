@@ -1,6 +1,6 @@
 id: agent.workflow.calibration.change
-title: 登记依赖变更并失效校准
-description: 读取设计/产品/代码/定位内容得到新SHA256后提交证据，按旧hash CAS、request_id幂等。在本人同项目工作流传播失效，不改冻结源文、覆盖率、报告、正式PASS或资源隔离。仅登记观察到的变更，不声称自动监听Figma或Git。
+title: "Register dependency changes and invalidate calibrations"
+description: "Submit evidence after reading changed design/product/code/locator content and computing its new SHA256. Use old-hash CAS and request_id idempotency. Propagate invalidation only within the current account's same-project workflows; do not change frozen source text, coverage, reports, formal PASS, or resource quarantine. Register observed changes only; do not claim automatic Figma/Git monitoring."
 route: POST /assistant/workflows/{workflow_id}/calibration-change
 risk: write
 async: false

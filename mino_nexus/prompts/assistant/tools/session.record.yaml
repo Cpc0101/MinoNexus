@@ -1,6 +1,6 @@
 id: session.record
-title: 执行记录摘要
-description: 从原执行 Scout 读取本人指定 session_id 的当前记录摘要，包含执行状态、断言计数、原文覆盖引用、记录版本和详情保留状态。task_get 提供云端索引；本工具读取原节点记录。节点离线不代表测试失败。完整事件用 session_events，已有截图用 session_screenshot。
+title: "Read an execution-record summary"
+description: "Read the current owned session_id summary from the original execution Scout: execution state, assertion counts, source-coverage references, record version, and detail-retention status. task_get provides the cloud index; this tool reads original-node records. Node offline does not mean test failure. Use session_events for full events and session_screenshot for existing screenshots."
 route: GET /case-runner/sessions/{session_id}/record
 risk: read
 async: false

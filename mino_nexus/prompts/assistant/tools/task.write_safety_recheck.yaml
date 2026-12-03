@@ -1,6 +1,6 @@
 id: task.write_safety_recheck
-title: 重新核验任务写安全隔离
-description: 对已结束且写结果未知的本人任务重新获取节点停止证明。全部未结算动作都有停止证据且能确定被测包基线时，同一事务解除设备隔离并释放号池租约；只确认其中一部分不会清设备会话、也不会单独放号。不重放设备动作，不改原业务结果。缺证据仍保持阻断。仅在用户要求恢复该任务资源时调用。
+title: "Recheck task write-safety quarantine"
+description: "Obtain fresh node stop proof for an owned ended task with unknown write results. Atomically release device quarantine and account-pool leases only when all unsettled actions have stop evidence and the target-package baseline is known. Partial confirmation neither clears device sessions nor independently releases accounts. Do not replay actions or change original business results. Missing evidence remains blocked. Call only when the user requests recovery of this task's resources."
 route: POST /case-runner/tasks/{task_id}/write-safety/recheck
 risk: write
 async: false

@@ -1,6 +1,6 @@
 id: app.create
-title: 创建应用
-description: 在项目下创建一个应用，返回它的 id。写脚本仓库 config.yaml 的 apps 前，如果项目里还没有这个应用，先调用本工具拿到 id，再把它填进 config.yaml 的 app_id。创建前先用 project_list 确认同名应用不存在，不要重复创建。参数齐全且用户已要求该操作时直接调用，无需再次确认。
+title: "Create an application"
+description: "Create an application under a project and return its ID. Before adding apps to the script repository's config.yaml, create the application here if absent, then use its ID as app_id. First use project_list to verify no same-name application exists; avoid duplicates. If parameters are complete and the user requested the operation, call directly without asking again."
 route: POST /project/app/create
 risk: write
 async: false
@@ -9,15 +9,15 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 项目 id，来自 project_list
+      description: "Project ID from project_list."
     name:
       type: string
-      description: 应用名称
+      description: "Application name."
     description:
       type: string
     platforms:
       type: string
-      description: 应用支持的平台，逗号分隔，取值 android / ios / web / mac / win，例如 android,ios
+      description: "Comma-separated supported platforms: android / ios / web / mac / win; for example android,ios."
   required:
   - project_id
   - name

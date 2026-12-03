@@ -1,7 +1,6 @@
 id: quality.document.save
-title: 保存资料修订
-description: 保存完整机器读取的正文或表格及 provenance。未知、部分、失败必须如实设置 completeness；飞书内容先经 cli_query
-  读取。更新文档须传 document_id 和 expected_revision，旧修订不覆盖。
+title: "Save a material revision"
+description: "Save complete machine-read text/tables with provenance. Set completeness truthfully for unknown/partial/failed content; read Feishu content through cli_query first. Updates require document_id and expected_revision; old revisions are not overwritten. Chunked bodies use content_offset/content_total_chars/content_sha256 and a stable request_id. Advance expected_revision using the returned revision. Mark complete only after validating all characters and SHA256."
 route: POST /project/{project_id}/quality/documents
 risk: write
 async: false
@@ -64,6 +63,24 @@ params_schema:
       type: string
       minLength: 1
       maxLength: 200
+    content_offset:
+      anyOf:
+      - type: integer
+        minimum: 0
+        maximum: 2000000
+      - type: 'null'
+      default: null
+    content_total_chars:
+      anyOf:
+      - type: integer
+        minimum: 1
+        maximum: 2000000
+      - type: 'null'
+      default: null
+    content_sha256:
+      type: string
+      default: ''
+      pattern: ^$|^[a-f0-9]{64}$
   required:
   - title
   - project_id

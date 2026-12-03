@@ -312,6 +312,115 @@ def main():
             sequential = tasks.mutate('plan-owner', 'run-only', 'event',
                                       {'event_id': 'verify-start', 'summary': 'Verify', 'phase': 'verification', 'activity_status': 'running'})
             assert [a['status'] for a in sequential['presentation']['activities']] == ['completed', 'running', 'pending']
+            # Phase-only clients report a start, not completed prerequisites.
+            phases = ['analysis', 'case_design', 'report']
+            fresh = tasks.create('state-owner', 'phase-only', 'Phase only', activity_plan=phases)
+            assert fresh['lifecycle_status'] == 'running' and fresh['runtime_status'] == 'running'
+            assert [a['status'] for a in fresh['presentation']['activities']] == ['pending'] * 3
+            first_args = {'event_id': 'first', 'summary': 'Read requirements', 'phase': 'analysis'}
+            first = tasks.mutate('state-owner', 'phase-only', 'event', first_args)
+            assert first['activity_progress'] == {'analysis': 'running'}
+            assert tasks.mutate('state-owner', 'phase-only', 'event', first_args)['revision'] == first['revision']
+            later_args = {'event_id': 'later', 'summary': 'Draft cases', 'phase': 'case_design'}
+            later = tasks.mutate('state-owner', 'phase-only', 'event', later_args)
+            assert later['activity_progress'] == {'analysis': 'running'}, later
+            assert [a['phase'] for a in later['presentation']['activities']] == phases
+            assert later['presentation']['activities'][1]['status'] == 'running'
+            assert later['presentation']['activities'][1]['status_source'] == 'phase_report'
+            assert later['presentation']['activities'][0]['status'] != 'completed'
+            assert tasks.mutate('state-owner', 'phase-only', 'event', later_args)['revision'] == later['revision']
+            try:
+                tasks.mutate('state-owner', 'phase-only', 'event', {
+                    'event_id': 'blocked', 'summary': 'Start cases', 'phase': 'case_design', 'activity_status': 'running'})
+            except ValueError as exc:
+                assert str(exc) == 'Activity dependencies not completed'
+            else:
+                raise AssertionError('Observed phase bypassed authoritative dependency gate')
+            tasks.mutate('state-owner', 'phase-only', 'event', {
+                'event_id': 'first-done', 'summary': 'Requirements reviewed', 'phase': 'analysis', 'activity_status': 'completed'})
+            eligible = tasks.mutate('state-owner', 'phase-only', 'event', {
+                'event_id': 'eligible', 'summary': 'Draft cases', 'phase': 'case_design'})
+            assert eligible['activity_progress'] == {'analysis': 'completed', 'case_design': 'running'}
+            # Legacy observations remain read-only and never manufacture a ledger.
+            with session_scope() as db:
+                row = db.get(AgentTask, ('state-owner', 'phase-only'))
+                row.state = {**row.state, 'activity_progress': {}}
+            legacy_phase = tasks.get('state-owner', 'phase-only')
+            assert legacy_phase['activity_progress'] == {} and legacy_phase['presentation']['activities'][1]['status'] == 'running'
+            assert legacy_phase['presentation']['activities'][0]['status'] == 'pending'
+            with patch.object(projection_module, 'summary', return_value={**flow_summary,
+                    'attempts': [{'unit': 'U1', 'stage': 'authoring', 'action': 'Write U1', 'outcome': ''}]}):
+                observed_row = SimpleNamespace(owner_user_id='plan-owner', state={**_DeclaredRow.state,
+                    'intent': 'full', 'activity_plan': ['preparation', 'authoring', 'verification', 'report'],
+                    'phase': '', 'current_action': '', 'next_action': ''})
+                observed_flow = _FlowDB().get(AgentWorkflow, None)
+                observed_flow.state['attempts'] = [{'unit': 'U1', 'stage': 'authoring', 'action': 'Write U1', 'outcome': ''}]
+                observed_db = SimpleNamespace(get=lambda model, key: observed_flow if model is AgentWorkflow else None)
+                observed = project_task(observed_db, observed_row)
+                assert observed['activities'][1]['status_source'] == 'workflow_attempt', observed
+                assert observed['activities'][0]['status'] == 'pending', observed
+                assert not observed_row.state['activity_progress']
+            assert all(a['status'] == 'pending' for a in startup['presentation']['activities'])
+            tasks.create('state-owner', 'completion-fence', 'Activity completion fence',
+                         source='tool_call', activity_plan=['preparation'])
+            started = tasks.mutate('state-owner', 'completion-fence', 'event', {
+                'event_id': 'prepare', 'summary': 'Prepare', 'phase': 'preparation'})
+            try:
+                tasks.mutate('state-owner', 'completion-fence', 'event', {
+                    'event_id': 'early-end', 'summary': 'End', 'status': 'completed'})
+            except ValueError as exc:
+                assert str(exc) == 'Activity plan is not completed', exc
+            else:
+                raise AssertionError('Incomplete activity plan completed without a workflow gate')
+            assert tasks.get('state-owner', 'completion-fence')['revision'] == started['revision']
+            finished = tasks.mutate('state-owner', 'completion-fence', 'event', {
+                'event_id': 'prepared', 'summary': 'Prepared', 'phase': 'preparation',
+                'activity_status': 'completed', 'status': 'completed'})
+            assert finished['activity_progress'] == {'preparation': 'completed'}
+            assert finished['lifecycle_status'] == 'ended' and finished['task_outcome'] == 'completed'
+            # Runtime waits, questions and tool callbacks cannot pause or end a task.
+            tasks.create('state-owner', 'legacy-receipt', 'Legacy receipt', activity_plan=['preparation', 'verification'])
+            legacy_args = {'event_id': 'started', 'summary': 'Prepare', 'phase': 'preparation', 'activity_status': 'running'}
+            original = tasks.mutate('state-owner', 'legacy-receipt', 'event', legacy_args)
+            from mino_nexus.models.agent_task import AgentTaskEvent
+            with session_scope() as db:
+                receipt = db.query(AgentTaskEvent).filter_by(owner_user_id='state-owner', task_id='legacy-receipt', event_id='started').one()
+                receipt.payload = {**receipt.payload, 'activity_dependencies': original['activity_dependencies']}
+            assert tasks.mutate('state-owner', 'legacy-receipt', 'event', legacy_args)['revision'] == original['revision']
+            tasks.create('state-owner', 'states', 'Lifecycle fixture')
+            for runtime in ('running', 'waiting_tool', 'waiting_user'):
+                state_view = tasks.mutate('state-owner', 'states', 'event', {
+                    'event_id': runtime, 'summary': runtime, 'status': runtime})
+                assert state_view['lifecycle_status'] == 'running' and not state_view['task_outcome']
+            assert state_view['status'] == 'waiting_agent' and state_view['runtime_status'] == 'waiting_agent'
+            assert state_view['resume_required']
+            paused = tasks.mutate('state-owner', 'states', 'event', {'event_id': 'pause', 'summary': 'Pause', 'status': 'paused'})
+            assert paused['lifecycle_status'] == paused['runtime_status'] == 'paused'
+            tasks.tool_begin('state-owner', 'states', 'paused-read', 'resource.env.get', 'Read', allow_paused=True)
+            tasks.mutate('state-owner', 'states', 'question', {'event_id': 'ask', 'question_id': 'q', 'question': 'Endpoint?'})
+            tasks.mutate('state-owner', 'states', 'answer', {'event_id': 'answer', 'question_id': 'q', 'answer': 'Fixture'})
+            tasks.mutate('state-owner', 'states', 'acknowledge', {'event_id': 'ack', 'question_id': 'q'})
+            tasks.mutate('state-owner', 'states', 'event', {'event_id': 'wait-paused', 'summary': 'Wait', 'status': 'waiting_tool'})
+            tasks.tool_end('state-owner', 'states', 'paused-read', 'resource.env.get', True, 1)
+            still_paused = tasks.mutate('state-owner', 'states', 'event', {'event_id': 'note-paused', 'summary': 'Note'})
+            assert still_paused['status'] == still_paused['lifecycle_status'] == 'paused'
+            resumed = tasks.mutate('state-owner', 'states', 'event', {'event_id': 'resume', 'summary': 'Resume', 'status': 'running'})
+            assert resumed['status'] == resumed['lifecycle_status'] == 'running'
+            for outcome in ('completed', 'failed', 'cancelled'):
+                tasks.create('state-owner', outcome, outcome)
+                args = {'event_id': 'end', 'summary': outcome, 'status': outcome}
+                terminal = tasks.mutate('state-owner', outcome, 'event', args)
+                assert terminal['lifecycle_status'] == terminal['runtime_status'] == 'ended'
+                assert terminal['task_outcome'] == outcome and not terminal['resume_required']
+                assert tasks.mutate('state-owner', outcome, 'event', args)['revision'] == terminal['revision']
+                assert tasks.mutate('state-owner', outcome, 'heartbeat', {})['lifecycle_status'] == 'ended'
+            from mino_nexus.contract.agent_task_policy import lifecycle
+            assert lifecycle({'status': 'waiting_tool', 'started_at': 'legacy'}) == 'running'
+            assert lifecycle({'status': 'waiting_user', 'started_at': 'legacy'}) == 'running'
+            assert lifecycle({'status': 'paused', 'started_at': 'legacy'}) == 'paused'
+            assert lifecycle({'status': 'running', 'lifecycle_status': 'not_started'}) == 'not_started'
+            compact_states = tasks.listing('state-owner', detail='summary')['items']
+            assert all({'lifecycle_status', 'runtime_status', 'task_outcome'} <= item.keys() for item in compact_states)
             tasks.create('routing-owner', 'liveness', 'Liveness fixture')
 
             def rebase(age_sec, status):
@@ -329,12 +438,22 @@ def main():
             assert stale['reported_status'] == 'waiting_tool' and stale['heartbeat_state'] == 'stale'
             tool_running = rebase(60, 'waiting_tool')
             assert tool_running['liveness'] == 'active' and tool_running['status'] == 'waiting_tool', tool_running
-            # An open MCP call is progress: the agent cannot heartbeat from
-            # inside a long tool, so grace must not expire while it is open.
+            # A live Nexus call keeps pulsing independently of the external client.
+            # A retained start receipt alone must not suppress stale detection.
             tasks.tool_begin('routing-owner', 'liveness', 'long-call', 'debug.case.execute', 'Long device call')
             long_call = rebase(1800, 'waiting_tool')
-            assert long_call['liveness'] == 'active' and long_call['status'] == 'waiting_tool', long_call
-            assert long_call['in_flight_tools'] == ['debug.case.execute'], long_call
+            assert long_call['liveness'] == 'stale' and long_call['status'] == 'unknown', long_call
+            assert long_call['in_flight_tools'] == [] and long_call['unconfirmed_tools'] == ['debug.case.execute'], long_call
+            assert long_call['resume_required'] and 'long-call' in long_call['active_calls'], long_call
+            assert long_call['lifecycle_status'] == 'running' and long_call['runtime_status'] == 'waiting_agent'
+            assert not long_call['startup_protocol']['continuation_required']
+            assert not long_call['startup_protocol']['continue_in_same_turn']
+            tasks.mutate('routing-owner', 'liveness', 'heartbeat', {})
+            pulsing = tasks.get('routing-owner', 'liveness')
+            assert pulsing['liveness'] == 'active' and pulsing['in_flight_tools'] == ['debug.case.execute'], pulsing
+            assert pulsing['unconfirmed_tools'] == [], pulsing
+            for began in ('garbage', '', (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()):
+                assert not tasks._call_open({'started_at': began}, datetime.now(timezone.utc))
             tasks.tool_end('routing-owner', 'liveness', 'long-call', 'debug.case.execute', True, 1800000)
             after_call = rebase(1800, 'waiting_tool')
             assert after_call['liveness'] == 'stale' and after_call['in_flight_tools'] == [], after_call
@@ -349,6 +468,7 @@ def main():
                                                         'return_status': 'waiting_tool'}}}
             ghost = rebase(7200, 'waiting_tool')
             assert ghost['liveness'] == 'stale' and ghost['in_flight_tools'] == [], ghost
+            assert ghost['unconfirmed_tools'] == ['debug.case.execute'] and 'ghost' in ghost['active_calls'], ghost
             with session_scope() as db:
                 row = db.get(AgentTask, ('routing-owner', 'liveness'))
                 row.state = {**row.state, 'active_calls': {}}
@@ -454,6 +574,7 @@ def main():
                 assert not result.ok and not result.ask and result.status == 422
                 assert result.data['reason_code'] == 'agent_tool_arguments_required'
                 assert result.data['missing'] == [field]
+        print('PASS: lifecycle/runtime/outcome separation; stale calls retain original receipts without startup continuation; phase-only/legacy observations preserve dependency gates; stable pause/resume and legacy event idempotency')
         print('PASS: task binding and announcement gates precede side effects; source drafting gate; sealed-workflow rerun routing; derived empty-plan activity fallback; sequential activity dependencies; heartbeat grace and pulse recovery; owned business projection; question state; persistent link receipts; diagnostic filtering; latest/incremental event pagination')
         print('No device/UI execution or client-display claim.')
 

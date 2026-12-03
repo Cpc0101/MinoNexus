@@ -1,6 +1,6 @@
 id: task.cancel
-title: 取消任务
-description: 取消一个正在跑的任务。不删除记录。
+title: "Cancel a task"
+description: "Cancel a running task without deleting records."
 route: POST /case-runner/tasks/{task_id}/cancel
 risk: write
 async: false

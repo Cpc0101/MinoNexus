@@ -1,11 +1,7 @@
 id: quality.document.figma
 version: 1
-title: 保存固定 Figma 资料修订
-description: >-
-  通过持有凭据的 Scout 读取指定 Figma 节点的完整固定版本快照，保存到项目资料库。
-  先用 figma.read index 得到 version 和节点；request_id 固定重用，更新传 document_id/expected_revision。
-  complete 只表示所选节点子树完整，不是整个文件或业务理解完整；设计不证明实现或测试通过。
-  保存后用 quality.requirement.document.bind 以 role=design 绑定需求；不自动改变已有用例范围。
+title: "Save a fixed Figma material revision"
+description: "Read a complete fixed-version snapshot for selected Figma nodes through the credential-holding Scout and save it to project materials. First use figma.read index for version/nodes. Reuse request_id; updates require document_id/expected_revision. complete means selected node subtrees are complete, not the whole file or complete business understanding. Design does not prove implementation or test passes. After saving, bind the requirement via quality.requirement.document.bind with role=design; do not automatically alter existing case scope."
 route: POST /project/{project_id}/quality/documents/figma
 risk: write
 async: false

@@ -1,6 +1,6 @@
 id: scout.testing.configure
-title: 配置Scout测试连接
-description: 将API和缺陷凭据发送到本账号Scout本地保存，Nexus不持久化密钥。报告渲染命令由节点拥有者配置为可信本地运行时。按配置名合并更新；配置名的值为null时删除。认证token/password和缺陷token/plugin_secret留空保留旧秘密；API auth为null或{}清除认证。请求头和附加字段填写即整体替换，不填写保留。
+title: "Configure Scout testing connections"
+description: "Send API/defect credentials to the current account's Scout for local storage; Nexus does not persist secrets. Node owners configure report-rendering commands as trusted local runtimes. Merge by configuration name; null deletes a configuration. Empty authentication token/password or defect token/plugin_secret retains existing secrets. API auth=null or {} clears authentication. Supplied headers/extra fields replace their whole values; omitted fields are retained."
 route: PUT /case-runner/testing/nodes/{node_id}/settings
 risk: write
 async: false

@@ -47,6 +47,9 @@ def main():
             tasks.mutate('owner', 'a', 'question', {'event_id': 'q', 'question_id': 'q', 'question': 'Fixture question'})
             tasks.mutate('owner', 'a', 'answer', {'event_id': 'answer', 'question_id': 'q', 'answer': 'Fixture answer'})
             assert tasks.get('owner', 'a')['resume_required']
+            agent_entry = next(t for n in requirements.board('owner', 'PRJ')['requirements'][0]['target_nodes'] for t in n['tasks'] if t['task_id'] == 'a')
+            assert agent_entry['lifecycle_status'] == 'running' and agent_entry['runtime_status'] == 'waiting_agent'
+            assert not agent_entry['task_outcome']
             tasks.mutate('owner', 'a', 'acknowledge', {'event_id': 'ack', 'question_id': 'q'})
             assert not tasks.get('owner', 'a')['resume_required']
             with session_scope() as db:

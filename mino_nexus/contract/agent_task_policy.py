@@ -1,5 +1,7 @@
 """MCP task-bound entry points, independent of client or token heuristics."""
 PHASES = ('analysis', 'case_design', 'authoring', 'preparation', 'verification', 'report', 'exploration', 'impact_analysis')
+LIFECYCLES = frozenset({'not_started', 'running', 'paused', 'ended'})
+TASK_OUTCOMES = frozenset({'completed', 'failed', 'cancelled'})
 BOUND_TOOLS = frozenset({'debug_case', 'debug_case_execute', 'case_run', 'case_sheet_writeback',
                         'agent_workflow_sheet_output_bind', 'agent_workflow_bootstrap', 'agent_workflow_init', 'agent_workflow_start',
                         'agent_workflow_draft', 'agent_workflow_finish', 'agent_workflow_report', 'agent_workflow_finding',
@@ -9,6 +11,28 @@ BOUND_TOOLS = frozenset({'debug_case', 'debug_case_execute', 'case_run', 'case_s
 
 def requires_task(name):
     return name.replace('.', '_') in BOUND_TOOLS
+
+
+def lifecycle(state):
+    status = state.get('status')
+    if status in TASK_OUTCOMES:
+        return 'ended'
+    if status == 'paused':
+        return 'paused'
+    saved = state.get('lifecycle_status')
+    if saved in LIFECYCLES:
+        return saved
+    return 'running' if state.get('started_at') else 'not_started'
+
+
+def record_lifecycle(state, status):
+    previous = lifecycle(state)
+    state['lifecycle_status'] = (
+        'ended' if status in TASK_OUTCOMES else
+        'paused' if status == 'paused' else
+        'running' if status == 'running' else previous
+    )
+    state['task_outcome'] = status if status in TASK_OUTCOMES else ''
 
 
 def normalize_activity_plan(value):

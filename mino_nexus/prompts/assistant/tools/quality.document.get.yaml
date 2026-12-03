@@ -1,6 +1,6 @@
 id: quality.document.get
-title: 读取资料修订
-description: 分页读取不可变正文或结构化表格；按 total/complete 读完，不能用片段声称完整。
+title: "Read a material revision"
+description: "Paginate immutable text or structured tables until total/complete is satisfied. Do not claim completeness from fragments."
 route: GET /project/{project_id}/quality/documents/{revision_id}
 risk: read
 async: false

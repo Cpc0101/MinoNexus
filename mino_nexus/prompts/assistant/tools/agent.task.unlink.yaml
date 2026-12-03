@@ -1,6 +1,6 @@
 id: agent.task.unlink
-title: 移除错误任务关联
-description: 只移除原任务看板的错误关联并保留审计事件，不删除工作流、证据或执行，不取消或释放资源。按实际关联 ID 操作，不根据同名标题推测。
+title: "Remove an incorrect task link"
+description: "Remove only an incorrect link from the original task board and retain an audit event. Do not delete workflows, evidence, or executions, cancel tasks, or release resources. Use the actual link ID, not a matching title."
 route: POST /assistant/agent-tasks/{task_id}/unlink
 risk: write
 async: false

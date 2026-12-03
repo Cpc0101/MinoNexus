@@ -239,14 +239,14 @@ def check_callback_and_contract():
     assert initialized["result"]["instructions"] == AGENT_INSTRUCTIONS
     tools = {tool["name"]: tool for tool in _catalog_payload()}
     assert {tool["name"] for tool in _tools_payload()} <= {"tool_search", "tool_invoke", "agent_guide", "agent_workflow_get", "task_snapshot", "task_wait"}
-    assert "不触发测试工作流" in tools["agent_guide"]["description"]
+    assert "does not activate a testing workflow" in tools["agent_guide"]["description"]
     assert "agent_task_id" not in tools["task_get"]["inputSchema"].get("required", [])
     assert "agent_task_id" in tools["case_run"]["inputSchema"]["required"]
     guide = agent_guide()
     assert guide["workflow_trigger"]["readonly_diagnosis_requires_board"] is False
     assert "coordinating/main thread" not in AGENT_INSTRUCTIONS
     assert "协调主线程" not in json.dumps(guide, ensure_ascii=False)
-    assert "协调主线程" not in tools["agent_guide"]["description"]
+    assert "coordinating/main thread" not in tools["agent_guide"]["description"]
     for excluded in agent_contract()["workflow_trigger"]["excluded"]:
         assert excluded.lower() in AGENT_INSTRUCTIONS.lower()
     print("PASS: account error code and credential-free identity log, read-only no board, explicit test guard, narrowed public instructions")

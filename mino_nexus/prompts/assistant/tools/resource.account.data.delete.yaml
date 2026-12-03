@@ -1,6 +1,6 @@
 id: resource.account.data.delete
-title: 删除账号数据记录
-description: 只删除账号数据记忆，不删除被测应用内的业务对象。
+title: "Delete an account-data record"
+description: "Delete account-data memory only, not business objects in the target application."
 route: DELETE /project/{project_id}/resources/accounts/{account_id}/data/{data_id}
 risk: write
 async: false

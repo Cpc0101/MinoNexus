@@ -1,6 +1,6 @@
 id: task.defects.status
-title: 缺陷回写状态
-description: 读取原Scout的Jira/Meego回执。同步只处理真实失败断言，未知写结果只读核验，不盲目重建；凭据、失败正文和附件不进Nexus。
+title: "Read defect writeback status"
+description: "Read Jira/Meego receipts from the original Scout. Synchronize only real failing assertions; reconcile unknown writes read-only instead of blindly recreating them. Credentials, failure bodies, and attachments do not enter Nexus."
 route: GET /case-runner/tasks/{task_id}/defects
 risk: read
 async: false

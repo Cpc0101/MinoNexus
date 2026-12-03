@@ -1,7 +1,7 @@
 {
   "id": "task.snapshot",
-  "title": "立即读取已持久化的当前阶段结果与失败清单",
-  "description": "先view=summary读取计数和版本；按需view=page分页或筛选失败。每页有字节预算，保留next_offset/has_more；全文与证据从原Scout按需读取，不触发执行。",
+  "title": "Read persisted current-stage results and failures immediately",
+  "description": "Read counts/version with view=summary first, then use view=page for pagination or failure filters as needed. Each page has a byte budget and retains next_offset/has_more. Read full content/evidence from the original Scout on demand without triggering execution.",
   "route": "GET /case-runner/tasks/{task_id}/snapshot",
   "risk": "read",
   "async": false,

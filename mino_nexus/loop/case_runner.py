@@ -480,6 +480,8 @@ def run_cases(
     }
     from mino_nexus.casework.execution_contracts import freeze_contracts
     freeze_contracts(doc, case_sources=workflow_binding.pop("case_sources", {}))
+    from mino_nexus.assistant.task_sheet_results import prepare_formal
+    prepare_formal(doc['owner_user_id'], doc)
     persisted = run_store.put(doc)
     if persisted.get("run_id") != run_id:
         return run_store.to_task_json(persisted)

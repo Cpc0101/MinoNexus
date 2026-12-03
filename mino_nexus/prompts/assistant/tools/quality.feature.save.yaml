@@ -1,6 +1,6 @@
 id: quality.feature.save
-title: 新增业务功能
-description: 登记跨多期需求的长期功能，不创建测试工作流。
+title: "Add a business feature"
+description: "Register a long-lived feature spanning multiple requirement phases without creating a testing workflow."
 route: POST /project/{project_id}/quality/features
 risk: write
 async: false

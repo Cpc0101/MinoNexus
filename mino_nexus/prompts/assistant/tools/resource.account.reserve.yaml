@@ -1,6 +1,6 @@
 id: resource.account.reserve
-title: MCP 预约测试账号
-description: 为一个外部执行/人工核验占用一个测试账号：优先按 account_id，未给则按 app_id/env/lifecycle 选第一个空闲账号。应用范围是硬条件。占用写入号池租约，资源视图显示 occupied。响应只返回账号元数据、凭据配置状态与租约，绝不返回密码或验证码。用户明确说“先占一个号/帮我留一个号”时用。
+title: "Reserve a test account through MCP"
+description: "Reserve an account for external execution or human verification. Prefer account_id; otherwise select the first idle account matching app_id/env/lifecycle. Application scope is a hard constraint. Persist a pool lease and display occupied in resources. Return only metadata, credential-configuration status, and lease, never passwords or OTPs. Use for explicit requests to reserve an account."
 route: POST /project/{project_id}/resources/accounts/reserve
 risk: write
 async: false
@@ -10,33 +10,33 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     account_id:
       type: string
-      description: 指定账号 id；留空则按 app_id/env/lifecycle 选空闲账号
+      description: "Specific account ID; omit to select an idle account by app_id/env/lifecycle."
     app_id:
       type: string
       minLength: 1
       maxLength: 80
-      description: 必填；账号生效范围必须包含该应用
+      description: "Required; the account's effective scope must contain this application."
     env:
       type: string
-      description: 环境 key；选号时作为硬条件
+      description: "Environment key; a hard constraint when selecting accounts."
     lifecycle:
       type: string
       enum:
       - unregistered
       - registered
       - unknown
-      description: 注册生命周期；选号时作为硬条件
+      description: "Registration lifecycle; a hard constraint when selecting accounts."
     run_id:
       type: string
-      description: 本次占用的稳定持有者 id；重试保持同一个，相同 id 且已是 MCP 预约时直接返回原账号；留空时服务端生成 mcp-…
+      description: "Stable holder ID for this reservation. Retain it on retries; if the same ID already holds an MCP reservation, return the original account. Omit for a server-generated mcp-... ID."
     ttl_sec:
       type: integer
       minimum: 60
       maximum: 604800
-      description: 租约秒数；默认 7200，最小 60，最大 7 天
+      description: "Lease duration in seconds; default 7200, minimum 60, maximum 7 days."
   required:
   - project_id
   - app_id

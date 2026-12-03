@@ -1,6 +1,6 @@
 id: case.list
-title: 项目用例列表
-description: 列出某个应用所在项目下的用例。用户问有哪些用例、搜某条用例时用。
+title: "List project cases"
+description: "List cases in an application's project. Use for case inventories or searching a specific case."
 route: GET /project/{project_id}/cases
 risk: read
 async: false
@@ -9,13 +9,13 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     search:
       type: string
-      description: 按用例名过滤，可省略
+      description: "Optional case-name filter."
     module:
       type: string
-      description: 精确模块名
+      description: "Exact module name."
     limit:
       type: integer
       default: 50
@@ -29,33 +29,33 @@ params_schema:
       enum:
       - query
       - execute_test
-      description: 原用户明确要求执行测试时为 execute_test；纯查询或闲聊为 query。仅在追问续接中使用，不改变当前只读工具。
+      description: "execute_test for an original explicit testing request; query for read-only queries or conversation. Used only for follow-up continuation and does not change this read-only tool."
     app_id:
       type: string
-      description: 应用 id 或应用名
+      description: "Application ID or name."
     modules:
       type: array
       items:
         type: string
-      description: 用户明确要求多个模块时的并集，去重执行项目共享用例
+      description: "Union of multiple explicitly requested modules; deduplicate shared project cases before execution."
     ordinal:
       type: integer
       minimum: 1
-      description: 当前范围内第几条用例，第一条传 1
+      description: "One-based case position within the current scope; use 1 for the first case."
     all_cases:
       type: boolean
-      description: 仅用户明确要求整个项目全部用例时传 true
+      description: "Set true only when the user explicitly requests all cases in the entire project."
     case_ids:
       type: array
       items:
         type: string
-      description: 明确选择的用例 id，空列表不会执行全部
+      description: "Explicitly selected case IDs; an empty list does not run all cases."
     env_surface:
       type: string
-      description: 用户明确指定的应用渠道 id 或别名，例如 Agent/macagent；先确定渠道再筛选设备
+      description: "Explicitly requested application channel ID or alias, such as Agent/macagent. Resolve the channel before filtering devices."
     env_profile:
       type: string
-      description: 本次运行环境，例如 test/pre/prod
+      description: "Environment for this run, such as test/pre/prod."
   required:
   - project_id
 param_resolvers:

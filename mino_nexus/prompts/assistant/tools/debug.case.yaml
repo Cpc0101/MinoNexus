@@ -1,7 +1,7 @@
 {
   "id": "debug.case",
-  "title": "启动本机调试会话",
-  "description": "直接绑定本机 Scout 的编写工作区，不拉仓、不要求 commit；远端节点仅供正式执行。返回 session_id，后续分段执行保留设备与应用状态。",
+  "title": "Start a local debug session",
+  "description": "Bind directly to the local Scout authoring workspace without repository checkout or a commit requirement. Remote nodes are for formal execution only. Returns session_id; later fragments retain device/application state.",
   "route": "POST /case-runner/debug",
   "risk": "write",
   "async": false,
@@ -11,39 +11,39 @@
     "properties": {
       "app_id": {
         "type": "string",
-        "description": "项目中的应用记录 id 或应用名"
+        "description": "Application record ID or name within the project."
       },
       "sn": {
         "type": "string",
-        "description": "设备目标；优先传 device.list 返回的应用级逻辑 SN，也可传 physical_sn。不要自行拼接应用名和渠道。"
+        "description": "Device target. Prefer the application-level logical SN returned by device.list; physical_sn is also accepted. Do not construct application/channel identifiers."
       },
       "node_id": {
         "type": "string",
-        "description": "本地 Scout 节点 id"
+        "description": "Local Scout node ID."
       },
       "app_key": {
         "type": "string",
-        "description": "脚本仓库 config.yaml 中的应用 key"
+        "description": "Application key in the script repository's config.yaml."
       },
       "workspace": {
         "type": "string",
-        "description": "本地 Scout 的编写工作区绝对路径"
+        "description": "Absolute path to the local Scout authoring workspace."
       },
       "client_request_id": {
         "type": "string",
-        "description": "本次调试会话的稳定标识"
+        "description": "Stable ID for this debug session."
       },
       "project_id": {
         "type": "string",
-        "description": "项目 id 或名称"
+        "description": "Project ID or name."
       },
       "env_profile": {
         "type": "string",
-        "description": "本次运行环境，例如 test/pre/prod"
+        "description": "Environment for this run, such as test/pre/prod."
       },
       "env_surface": {
         "type": "string",
-        "description": "应用渠道 id 或别名；未传时按应用和设备自动选择唯一渠道"
+        "description": "Application channel ID or alias. If omitted, automatically select the unique channel for the application/device."
       }
     },
     "required": [

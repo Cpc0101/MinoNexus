@@ -1,6 +1,6 @@
 id: quality.context.get
-title: 读取固定上下文包
-description: 按 rules/documents/cases/memories/issues/design_nodes/design_interactions/design_flows/design_gaps 分页读固定上下文，读完 total。后续知识变更不改写原包；包不证明测试通过。
+title: "Read a fixed context package"
+description: "Paginate fixed context by rules/documents/cases/memories/issues/design_nodes/design_interactions/design_flows/design_gaps until total is read. Later knowledge changes do not rewrite the original package; the package does not prove tests pass."
 route: GET /project/{project_id}/quality/contexts/{context_id}
 risk: read
 async: false

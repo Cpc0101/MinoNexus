@@ -1,7 +1,7 @@
 {
   "id": "debug.case.reset",
-  "title": "重置调试现场",
-  "description": "关闭并重新启动绑定应用，清除片段变量，保留租约和证据；未知写结果不允许重置。",
+  "title": "Reset the debug scene",
+  "description": "Close and restart the bound application, clear fragment variables, and preserve leases/evidence. Reset is prohibited for unknown write results.",
   "route": "POST /case-runner/debug/{session_id}/reset",
   "risk": "write",
   "async": false,

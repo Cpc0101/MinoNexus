@@ -356,6 +356,8 @@ def start(app, args):
 
 
 def control(session_id, operation, args):
+    sheet_identity = {k: args.get(k, "") for k in ("workflow_id", "case_id")}
+    args = {k: v for k, v in args.items() if k not in sheet_identity}
     from mino_nexus.resources import scout_record_store
     from mino_nexus.casework import run_store
     if operation not in {"execute", "status", "wait", "cancel", "reset", "close", "checkpoint", "checkpoint_get"}:
@@ -411,6 +413,10 @@ def control(session_id, operation, args):
             raise DebugCallError("debug_node_unavailable", "debug_node_unavailable")
     else:
         node, record = _wait_control_node(record, require_user_id())
+    sheet_binding = None
+    if operation == "execute":
+        from mino_nexus.assistant.task_sheet_results import bind_debug
+        sheet_binding = bind_debug(require_user_id(), record["task_id"], session_id, {**args, **sheet_identity})
     params = {**{k: v for k, v in args.items() if k != "terminal_only"},
               **{key: record[key] for key in ("task_id", "attempt_id", "session_id")},
               "owner_user_id": wire_owner(record, node)}
@@ -423,6 +429,14 @@ def control(session_id, operation, args):
         if not (data.get("sealed") or (data.get("command") or {}).get("state") == "completed"):
             raise ValueError("debug_terminal_wait_unsupported")
     data = normalize_incoming(record, data, node)
+    from mino_nexus.assistant.task_sheet_results import capture_debug
+    try:
+        capture_debug(require_user_id(), record["task_id"], data)
+    except Exception:
+        # The Scout receipt is authoritative; its writeback projection is recoverable.
+        data["sheet_result_receipt_pending"] = True
+    if sheet_binding:
+        data["sheet_result_binding"] = sheet_binding
     if operation == "status":
         data["formal_runs"] = run_store.debug_formal_runs(session_id)
     return {**data, "task_id": record["task_id"], "session_id": session_id}

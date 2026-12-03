@@ -1,5 +1,6 @@
 """Observe execution, not model thoughts or Scout test verdicts."""
 from mino_nexus.contract.agent_question_policy import internal_question
+from mino_nexus.contract.agent_task_policy import lifecycle, record_lifecycle
 from copy import deepcopy
 import json
 from datetime import datetime, timezone
@@ -16,9 +17,8 @@ STATUSES = ACTIVE | TERMINAL | {"waiting_user", "paused"}
 # events. A long reasoning/tool step is not death, so liveness uses a wide grace
 # that depends on what the agent last reported.
 GRACE_SECONDS = {"running": 600, "waiting_tool": 90}
-# An open tool call is progress only while it is plausible. A crashed client can
-# leave an entry behind forever, so stop trusting it after a generous ceiling;
-# long device runs are exempted through this bound rather than the short grace.
+# Start timestamps are bounded independently of the runtime heartbeat; a
+# crashed client can leave an unmatched receipt indefinitely.
 IN_FLIGHT_CEILING_SECONDS = 6 * 3600
 
 
@@ -37,7 +37,7 @@ def _call_open(call, current):
         return False
     if began.tzinfo is None:
         began = began.replace(tzinfo=timezone.utc)
-    return (current - began).total_seconds() <= IN_FLIGHT_CEILING_SECONDS
+    return 0 <= (current - began).total_seconds() <= IN_FLIGHT_CEILING_SECONDS
 
 
 def view(row, db=None):
@@ -49,12 +49,15 @@ def view(row, db=None):
     seen = datetime.fromisoformat(state["last_heartbeat_at"].replace("Z", "+00:00"))
     age = max(0, (current - seen).total_seconds())
     grace = GRACE_SECONDS.get(state["status"])
-    # An external agent runs its tools in its own process. While one of our
-    # recorded calls is still open, that call is the progress signal; Claude and
-    # Codex cannot heartbeat from inside a long MCP call.
-    in_flight = [str(call.get("tool")) for call in state.get("active_calls", {}).values()
-                 if call.get("tool") and _call_open(call, current)]
-    stale = state["status"] in ACTIVE and grace is not None and age > grace and not in_flight
+    # bound(..., heartbeat=True) pulses while Nexus processes an MCP call.
+    # An unmatched start receipt without that pulse is not a live worker.
+    stale = state["status"] in ACTIVE and grace is not None and age > grace
+    in_flight, unconfirmed = [], []
+    for call in state.get("active_calls", {}).values():
+        if not call.get("tool"):
+            continue
+        confirmed = state["status"] in ACTIVE and not stale and _call_open(call, current)
+        (in_flight if confirmed else unconfirmed).append(str(call["tool"]))
     status = "unknown" if stale else state["status"]
     liveness = "stale" if stale else "ended" if state["status"] in TERMINAL else "active"
     from mino_nexus.assistant.agent_task_projection import project
@@ -65,7 +68,10 @@ def view(row, db=None):
         question["history_reason"] = "internal_precondition" if internal else "task_ended" if status in TERMINAL else ""
     actionable = [q for q in state["questions"] if q["actionable"]]
     if status == "waiting_user" and not any(q["status"] == "open" for q in actionable):
-        status = "waiting_agent" if any(q["status"] == "answered" for q in actionable) else "waiting_agent" if any(internal_question(q.get("missing")) and q["status"] != "acknowledged" for q in state["questions"]) else "paused"
+        status = "waiting_agent"
+    task_lifecycle = lifecycle(state)
+    runtime_status = (task_lifecycle if task_lifecycle in {"ended", "paused", "not_started"}
+                      else "waiting_agent" if stale and state["source"] == "external_agent" else status)
     from mino_nexus.contract.agent_startup import startup_protocol
     requires_startup = state['source'] != 'tool_call' and not state.get('startup_delivered', False)
     return {**state, "presentation": presentation, "task_id": row.task_id, "project_id": row.project_id, "revision": row.revision,
@@ -73,15 +79,18 @@ def view(row, db=None):
             "startup_message": f"已开始：{state['title']}\n实时任务看板：{board_url or '入口未配置'}\n测试范围：{presentation.get('scope') or state['title']}\n环境：{presentation.get('environment') or '尚未上报'}\n当前阶段：{presentation.get('phase_label') or '尚未上报'}\n当前动作：{presentation.get('action') or '尚未上报'}\n下一步：{presentation.get('next_action') or '尚未上报'}\n任务 ID：{row.task_id}",
             "requires_visible_startup": requires_startup,
             "startup_protocol": startup_protocol(row.task_id, board_url, requires_startup,
-                                                  active=state["status"] in ACTIVE and state['source'] == 'external_agent',
+                                                  active=not stale and state["status"] in ACTIVE and state['source'] == 'external_agent',
                                                   phase=state.get('phase', ''),
                                                   workflow_ids=[v['workflow_id'] for v in presentation.get('workflows', [])],
                                                   progress=state.get('startup_progress'), next_action=state.get('next_action', '')),
             "updated_at": row.updated_at, "reported_status": state["status"],
             "status": status, "liveness": liveness, "heartbeat_state": liveness,
+            "lifecycle_status": task_lifecycle, "runtime_status": runtime_status,
+            "task_outcome": state["status"] if task_lifecycle == "ended" else "",
             "heartbeat_grace_sec": grace or 0,
             "in_flight_tools": in_flight,
-            "resume_required": status == "waiting_agent" and state["source"] == "external_agent",
+            "unconfirmed_tools": unconfirmed,
+            "resume_required": status in {"waiting_agent", "unknown"} and state["source"] == "external_agent",
             "heartbeat_age_sec": round(age), "observation_scope": "nexus_execution_and_explicit_client_events"}
 
 
@@ -142,6 +151,12 @@ def _append(db, row, event_id, payload, timestamp):
     row.revision += 1
     row.updated_at = timestamp
     return True
+
+
+def _activity_payload_matches(previous, payload):
+    # Older phase events included a server-generated dependency graph in the receipt.
+    return (previous is not None and
+            {k: v for k, v in previous.payload.items() if k != 'activity_dependencies'} == payload)
 
 
 def create(owner, task_id, title, project_id="", source="external_agent", scope="", environment="", activity_plan=None, activity_dependencies=None, intent=None, resume_task_id=None):
@@ -222,6 +237,7 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
         else:
             row = AgentTask(owner_user_id=owner, task_id=task_id, project_id=project_id,
                             state={"title": title, "scope": scope, "environment": environment, "intent": intent or "full", "phase": "", "activity_plan": plan, "activity_dependencies": graph, "next_action": "", "startup_delivered": False, "source": source, "status": "running", "current_action": "",
+                                   "lifecycle_status": "running", "task_outcome": "",
                                    "started_at": timestamp, "finished_at": "", "last_heartbeat_at": timestamp,
                                    "active_calls": {}, "questions": [], "links": [], "request_id": "",
                                    "project_binding": {"kind": "explicit" if project_id else "inferred", "id": project_id}},
@@ -258,6 +274,7 @@ def listing(owner, project_id="", limit=50, offset=0, view_kind="tasks", detail=
             if detail == 'summary':
                 item = view(row)
                 item = {k: item[k] for k in ('task_id', 'project_id', 'title', 'status', 'reported_status',
+                    'lifecycle_status', 'runtime_status', 'task_outcome',
                     'phase', 'intent', 'updated_at', 'liveness', 'requires_visible_startup')}
                 item['title'] = item['title'][:300]
                 item.update(detail_required=True, detail_tool='agent_task_get')
@@ -303,6 +320,8 @@ def mutate(owner, task_id, operation, args):
         event_id = text(args.get("event_id"), "event_id", 128)
         if operation == "event":
             status = args.get("status", "running")
+            effective_status = ("paused" if lifecycle(state) == "paused" and status not in TERMINAL
+                                and not (args.get("status") == "running") else status)
             if status not in STATUSES:
                 raise ValueError("Invalid agent task status")
             if state["active_calls"] and status in TERMINAL:
@@ -327,7 +346,6 @@ def mutate(owner, task_id, operation, args):
             if "activity_status" in args:
                 if graph is None and plan:
                     graph = {step: ([plan[i - 1]] if i else []) for i, step in enumerate(plan)}
-                    extra["activity_dependencies"] = graph
                 if graph is None:
                     raise ValueError("Task has no activity dependency graph")
                 extra["activity_status"] = args["activity_status"]
@@ -346,11 +364,11 @@ def mutate(owner, task_id, operation, args):
                        "status": status, "evidence": facts(args.get("evidence", []))}
             if state["status"] in TERMINAL:
                 previous = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=event_id).first()
-                if previous and previous.payload == payload:
+                if _activity_payload_matches(previous, payload):
                     return view(row, db)
                 raise ValueError("Ended agent task is immutable; start a new task")
             previous = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=event_id).first()
-            if previous and previous.payload == payload:
+            if _activity_payload_matches(previous, payload):
                 return view(row, db)
             if "phase" in extra:
                 blocked = _design_not_required(db, owner, state, extra["phase"])
@@ -358,8 +376,13 @@ def mutate(owner, task_id, operation, args):
                     raise ValueError(blocked)
             if "activity_status" in extra:
                 event_progress = activity_event(graph, event_progress, extra.get("phase"), extra["activity_status"])
-            if status == "completed" and graph is not None and any(event_progress.get(p) != "completed" for p in graph):
-                raise ValueError("Activity plan is not completed")
+            elif "phase" in extra and effective_status in ACTIVE | {"waiting_user"}:
+                if graph is None and plan:
+                    graph = {step: ([plan[i - 1]] if i else []) for i, step in enumerate(plan)}
+                phase = extra["phase"]
+                if (graph is not None and event_progress.get(phase, "pending") == "pending"
+                        and all(event_progress.get(dep) == "completed" for dep in graph[phase])):
+                    event_progress = activity_event(graph, event_progress, phase, "running")
             if (status == 'completed' and state['source'] == 'external_agent' and plan and len(plan) > 1
                     and set(plan) & {'preparation', 'authoring', 'verification', 'exploration'}):
                 if not state.get('startup_delivered') or not state.get('phase') or not state.get('next_action'):
@@ -388,16 +411,20 @@ def mutate(owner, task_id, operation, args):
                         from mino_nexus.contract.agent_workflow import coverage
                         if not coverage(workflow.state)["testing_closed"] or workflow.state.get("unresolved_writes") or workflow.state["delivery_status"] == "delivered_with_gaps":
                             raise ValueError("Unfinished workflow cannot complete Agent task: " + reference["id"])
+            if status == "completed" and graph is not None and any(event_progress.get(p) != "completed" for p in graph):
+                raise ValueError("Activity plan is not completed")
             if _append(db, row, event_id, payload, timestamp):
                 state.update(extra)
                 if graph is not None:
+                    state["activity_dependencies"] = graph
                     state["activity_progress"] = event_progress
-                state["status"] = status
+                record_lifecycle(state, effective_status)
+                state["status"] = "paused" if state["lifecycle_status"] == "paused" else status
                 if not extra.get("startup_delivered") or {"phase", "next_action", "activity_status"} & extra.keys():
                     state["current_action"] = payload["summary"]
-                if status in {"paused", "running"}:
+                if effective_status in {"paused", "running"}:
                     for call in state["active_calls"].values():
-                        call["return_status"] = status
+                        call["return_status"] = effective_status
                 state["last_heartbeat_at"] = timestamp
                 if status in TERMINAL:
                     state["finished_at"] = timestamp

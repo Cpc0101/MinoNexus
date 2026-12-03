@@ -1,6 +1,6 @@
 id: scout.testing.settings
-title: Scout测试配置
-description: 读取本账号Scout的API凭据引用、缺陷连接和Allure运行时配置，不返回密钥。
+title: "Read Scout testing settings"
+description: "Read the current account's Scout API credential references, defect connections, and Allure runtime configuration without returning secrets."
 route: GET /case-runner/testing/nodes/{node_id}/settings
 risk: read
 async: false

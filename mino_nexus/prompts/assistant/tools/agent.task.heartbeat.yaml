@@ -1,6 +1,6 @@
 id: agent.task.heartbeat
-title: 上报 Agent 心跳
-description: 仅在实际仍执行时续报心跳。运行中宽限600秒、等待工具宽限90秒，超过才派生unknown，不等于设备停止。Mino工具执行期间服务端自动续报，本地长操作须客户端自己上报。
+title: "Report an Agent heartbeat"
+description: "Report only while actually executing. The grace period is 600 seconds while running and 90 seconds while waiting for a tool; expiry projects unknown, not device termination. The server pulses during Mino tool execution; clients must report heartbeats for long local operations."
 route: POST /assistant/agent-tasks/{task_id}/heartbeat
 risk: write
 async: false

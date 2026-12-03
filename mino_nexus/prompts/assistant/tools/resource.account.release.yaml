@@ -1,6 +1,6 @@
 id: resource.account.release
-title: 释放 MCP 预约账号
-description: 释放一个由 MCP 预约的账号。必须传当前租约的 run_id；只允许释放 case_id=mcp-reserve 的租约，run 执行中的租约不通过此工具释放。不匹配时拒绝，避免释放别人的号。释放后租约清空（账号未被手动锁定时回到 free），并写资源日志。
+title: "Release an MCP-reserved account"
+description: "Release an MCP-reserved account using the current lease's run_id. Only case_id=mcp-reserve leases can be released here, not active run leases. Reject mismatches to avoid releasing another holder's account. Clear the lease, return the account to free unless manually locked, and append a resource log."
 route: POST /project/{project_id}/resources/accounts/{account_id}/release
 risk: write
 async: false
@@ -10,13 +10,13 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     account_id:
       type: string
-      description: 账号 id
+      description: "Account ID."
     run_id:
       type: string
-      description: 预约时返回的 run_id；必须与当前租约一致
+      description: "run_id returned by reservation; must match the current lease."
   required:
   - project_id
   - account_id

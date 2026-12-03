@@ -1,6 +1,6 @@
 id: agent.task.acknowledge
-title: 确认读取用户答案
-description: Agent确实读取用户答案后确认，随后继续查证并上报当前动作；读取不是修复或测试通过。
+title: "Acknowledge reading a user answer"
+description: "Acknowledge only after the Agent actually reads the user answer, then continue verification and report the current action. Reading is not a repair or a test pass."
 route: POST /assistant/agent-tasks/{task_id}/acknowledge
 risk: write
 async: false

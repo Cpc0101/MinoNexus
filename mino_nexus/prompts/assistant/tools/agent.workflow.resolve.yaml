@@ -1,6 +1,6 @@
 id: agent.workflow.resolve
-title: 记录原任务写入核对
-description: 追加同一原任务的核对证据，保留原未知写入历史，不改变测试结论或资源隔离。
+title: "Record original-task write reconciliation"
+description: "Append reconciliation evidence to the same original task, retaining unknown-write history without changing test verdicts or resource quarantine."
 route: POST /assistant/workflows/{workflow_id}/resolve
 risk: write
 async: false

@@ -1,8 +1,6 @@
 id: agent.workflow.start
-title: 记录 Agent 调查开始
-description: 原子记录调查和预算。新工作流 hard 时间预算只停止新调查，读取、核对未知写与收尾不受影响；旧工作流保留 advisory。investigation_scope
-  固定公共路径、待确认事实及完整环境条件，同条件跨用例复用诊断，不自动跳过或计 PASS。缺条件不能声明共享。repair_script 仍需 authoring
-  与非空 evidence，不更改源文。
+title: "Record the start of an Agent investigation"
+description: "Atomically record the investigation and budget. New-workflow hard time budgets stop only new investigations, not reads, unknown-write reconciliation, or closeout; legacy workflows retain advisory budgets. investigation_scope freezes the shared path, facts to verify, and complete environment conditions. Reuse diagnostics across cases with identical conditions without automatically skipping cases or counting PASS. Incomplete conditions cannot be shared. repair_script still requires authoring and nonempty evidence without changing source text."
 route: POST /assistant/workflows/{workflow_id}/start
 risk: write
 async: false
@@ -50,7 +48,7 @@ params_schema:
     repair_script:
       type: boolean
       default: false
-      description: 仅 authoring：以非空 evidence 声明同源已实现用例的脚本修复，不更改人工用例或需求范围；保留在途、未知写和预算门禁。修复后旧正式回执不能作为新脚本通过，须重新正式执行。
+      description: "authoring only: declare repair of an implemented same-source case script with nonempty evidence. Do not change manual cases or requirement scope. Preserve in-flight calls, unknown writes, and budget gates. Old formal receipts cannot prove a repaired script passes; rerun formally."
     investigation_scope:
       type: object
       additionalProperties: false

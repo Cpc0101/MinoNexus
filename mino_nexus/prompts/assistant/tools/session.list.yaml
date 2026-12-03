@@ -1,6 +1,6 @@
 id: session.list
-title: 任务会话列表
-description: 按 run_id 查询跑批任务对应的会话。先从这里获得完整 session_id，再用 session_llm_list 查模型调用、session_events 查工具与守卫事件。不会执行或重跑用例。
+title: "List task sessions"
+description: "Query batch-task sessions by run_id. Obtain the complete session_id here before reading model calls with session_llm_list or tool/guard events with session_events. Does not execute or rerun cases."
 route: GET /case-runner/sessions
 risk: read
 async: false
@@ -9,7 +9,7 @@ params_schema:
   properties:
     run_id:
       type: string
-      description: 跑批任务 ID，例如 cr-c8a13f5e7b41。
+      description: "Batch task ID, such as cr-c8a13f5e7b41."
     case_id:
       type: string
     status:

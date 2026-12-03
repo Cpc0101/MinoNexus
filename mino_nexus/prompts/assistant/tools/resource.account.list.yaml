@@ -1,6 +1,6 @@
 id: resource.account.list
-title: 测试账号列表
-description: 按当前应用的生效范围列出测试账号，支持按环境、占用状态、生命周期、关键词筛选。state=occupied 包含被 run 或 MCP 预约占用的账号；过期但未释放的租约仍算 occupied。响应只返回账号元数据、凭据是否配置、租约和占用状态，绝不返回密码或验证码。用户问“还有哪些号可用/谁占着这个号”时用。
+title: "List test accounts"
+description: "List accounts effective for the current application, filtered by environment, occupancy, lifecycle, or keyword. state=occupied includes run leases and MCP reservations; expired but unreleased leases remain occupied. Return only account metadata, credential-configuration status, leases, and occupancy, never passwords or OTPs. Use for available-account or ownership queries."
 route: GET /project/{project_id}/resources/accounts
 risk: read
 async: false
@@ -10,32 +10,32 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     app_id:
       type: string
       minLength: 1
       maxLength: 80
-      description: 必填；只返回生效范围包含该应用的账号
+      description: "Required; return only accounts effective for this application."
     env:
       type: string
-      description: 环境 key，例如 test/pre/prod
+      description: "Environment key, such as test/pre/prod."
     state:
       type: string
       enum:
       - free
       - occupied
       - locked
-      description: free 空闲；occupied 被租约/MCP 预约占用；locked 手动锁定
+      description: "free: idle; occupied: leased or MCP-reserved; locked: manually locked."
     lifecycle:
       type: string
       enum:
       - unregistered
       - registered
       - unknown
-      description: 注册生命周期 facet；注册完成后用它查未注册/已注册
+      description: "Registration lifecycle facet; use to query unregistered/registered accounts after registration."
     q:
       type: string
-      description: 按账号标识、显示名、备注模糊搜索
+      description: "Fuzzy search account identifier, display name, or notes."
     limit:
       type: integer
       default: 50

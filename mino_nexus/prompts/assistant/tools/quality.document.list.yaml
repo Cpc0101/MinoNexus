@@ -1,6 +1,6 @@
 id: quality.document.list
-title: 资料修订列表
-description: 查询项目资料的不可变修订；同一 document_id 的 revision 是文档修订，不是业务版本。
+title: "List material revisions"
+description: "Query immutable project material revisions. revision within a document_id is a document revision, not a business release."
 route: GET /project/{project_id}/quality/documents
 risk: read
 async: false

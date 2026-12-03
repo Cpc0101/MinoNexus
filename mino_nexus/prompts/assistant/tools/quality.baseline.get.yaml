@@ -1,6 +1,6 @@
 id: quality.baseline.get
-title: 读取测试基线
-description: 读取基线清单和分页用例修订。coverage 只表示声明的规则关联，不证明有效覆盖或通过。
+title: "Read a testing baseline"
+description: "Read the baseline manifest and paginated case revisions. coverage represents declared rule links only, not effective coverage or passes."
 route: GET /project/{project_id}/quality/baselines/{baseline_id}
 risk: read
 async: false

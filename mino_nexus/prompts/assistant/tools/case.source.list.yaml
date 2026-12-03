@@ -1,6 +1,6 @@
 id: case.source.list
-title: 项目用例来源列表
-description: 有界列出来源身份和 generation，按 next_offset 分页。按 source_id 或 spreadsheet_token/sheet_id 精确定位，不按数量猜来源。units_preview 不是锁定全集；初始化需成功 source_read 收据。
+title: "List project case sources"
+description: "List bounded source identities and generations, paginated by next_offset. Locate exactly by source_id or spreadsheet_token/sheet_id, not by case counts. units_preview is not the locked full set; initialization requires a successful source_read receipt."
 route: GET /project/{project_id}/case-sources/summary
 risk: read
 async: false
@@ -12,7 +12,7 @@ params_schema:
     project_id:
       type: string
       minLength: 1
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     limit:
       type: integer
       default: 20

@@ -122,6 +122,11 @@ def receive(node_id: str, incoming: dict[str, Any]) -> dict[str, Any]:
         incoming = normalize_incoming(row, incoming, node_owner_id(node_id))
     row = records.receive(node_id, incoming)
     try:
+        from mino_nexus.assistant.task_sheet_results import capture_debug
+        capture_debug(row["owner_user_id"], row["task_id"], row.get("summary") or {})
+    except Exception:
+        SLog.e("ScoutRecords", f"debug sheet receipt pending task={row['task_id']}")
+    try:
         project(row)
     except Exception as exc:
         # The index is committed; its ACK is independent of retryable projection.

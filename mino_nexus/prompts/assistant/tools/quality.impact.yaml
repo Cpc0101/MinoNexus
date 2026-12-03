@@ -1,6 +1,6 @@
 id: quality.impact
-title: 版本与代码影响分析
-description: 对比旧基线与新基线（after_id）或未发布的固定设计上下文（after_context_id，二选一）。正文变化未核实及未映射代码均为未知，不能据此缩小回归范围。
+title: "Analyze version and code impact"
+description: "Compare an old baseline with either a new baseline (after_id) or an unpublished fixed design context (after_context_id), exclusively. Unverified text changes and unmapped code remain unknown and cannot justify narrowing regression scope."
 route: POST /project/{project_id}/quality/impact
 risk: read
 async: false

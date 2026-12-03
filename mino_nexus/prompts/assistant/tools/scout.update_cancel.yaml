@@ -1,6 +1,6 @@
 id: scout.update_cancel
-title: 取消 Scout 更新等待
-description: 只取消指定 operation_id 尚未派发的空闲等待。不能强行终止安装或释放结果未知的维护门禁。
+title: "Cancel a pending Scout update wait"
+description: "Cancel only an undispatched idle wait for the specified operation_id. Cannot forcibly terminate installation or release a maintenance gate with unknown results."
 route: POST /runtime/nodes/{node_id}/updates/{operation_id}/cancel
 risk: write
 params_schema:

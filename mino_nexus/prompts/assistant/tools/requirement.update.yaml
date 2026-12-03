@@ -1,8 +1,6 @@
 id: requirement.update
-title: 修改需求
-description: 修改已有需求，只更新传入字段。app_ids 为适用应用列表，new_requirement_id 用于改 ID；脚本仓 tests/<旧ID>/
-  需同步改名，Nexus 不修改仓库。source_url 为需求文档，cases_url 为用例文档。无需再次确认。 可关联长期 feature_id，更新可传
-  expected_revision 防止并发覆盖。
+title: "Update a requirement"
+description: "Update an existing requirement's supplied fields only. app_ids lists applicable applications; new_requirement_id renames the ID. Rename tests/<old_id>/ in the script repository accordingly; Nexus does not modify the repository. source_url is the requirement document and cases_url is the case document. No additional confirmation is needed. May link a long-lived feature_id; updates may use expected_revision to prevent concurrent overwrites."
 route: PUT /project/{project_id}/requirements/{requirement_id}
 risk: write
 async: false

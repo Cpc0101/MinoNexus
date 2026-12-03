@@ -1,7 +1,7 @@
 {
   "id": "debug.case.close",
-  "title": "结束调试会话",
-  "description": "记录结束意图，核验原 Scout 停止证明后释放本人的 debug 账号与设备租约。review_unknown=true 显式复核封存未知写，仅恢复资源，不改变历史结果或重放。重复调用幂等。",
+  "title": "Close a debug session",
+  "description": "Record close intent and release the current account's debug account/device leases after verifying original Scout stop proof. review_unknown=true explicitly reviews sealed unknown writes; restores resources only without changing historical results or replaying. Repeated calls are idempotent.",
   "route": "POST /case-runner/debug/{session_id}/close",
   "risk": "write",
   "async": false,
@@ -15,7 +15,7 @@
       "review_unknown": {
         "type": "boolean",
         "default": false,
-        "description": "显式复核封存未知写并恢复已确认停止的资源；不改变业务结果。"
+        "description": "Explicitly review sealed unknown writes and restore resources confirmed stopped; do not change business results."
       }
     },
     "required": [

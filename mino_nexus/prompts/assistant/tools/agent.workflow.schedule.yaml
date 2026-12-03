@@ -1,6 +1,6 @@
 id: agent.workflow.schedule
-title: 安排原任务恢复
-description: 持久安排已声明固定脚本，绑定依赖、原任务、原 job、输入和提交。到期仅通过原 runner 准入；未知派发只核对同一 admission，不盲目重投，不唤醒外部聊天。
+title: "Schedule original-task recovery"
+description: "Persist a declared fixed script schedule, bound to dependencies, original task/job, inputs, and commit. Due work must pass original-runner admission. For unknown dispatch, reconcile the same admission instead of blindly resubmitting; do not wake external chats."
 route: POST /assistant/workflows/{workflow_id}/schedule
 risk: write
 async: false

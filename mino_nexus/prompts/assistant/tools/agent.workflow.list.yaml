@@ -1,6 +1,6 @@
 id: agent.workflow.list
-title: 查看需求测试工作流
-description: 当前账号按项目读取工作流列表，进度不替代 Scout 判定。
+title: "List requirement testing workflows"
+description: "List workflows by project for the current account. Progress does not replace Scout verdicts."
 route: GET /assistant/workflows
 risk: read
 async: false

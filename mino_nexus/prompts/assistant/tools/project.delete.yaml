@@ -1,6 +1,6 @@
 id: project.delete
-title: 删除项目
-description: 删除一个项目及其下的应用记录。project_id 来自 project_list。参数齐全且用户已要求该操作时直接调用，无需再次确认。
+title: "Delete a project"
+description: "Delete a project and its application records. project_id comes from project_list. If parameters are complete and the user requested the operation, call directly without asking again."
 route: DELETE /project/{project_id}
 risk: write
 async: false
@@ -9,7 +9,7 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 要删除的项目 id
+      description: "ID of the project to delete."
   required:
   - project_id
 param_resolvers: {}

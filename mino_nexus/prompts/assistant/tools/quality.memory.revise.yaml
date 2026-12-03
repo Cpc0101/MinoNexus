@@ -1,6 +1,6 @@
 id: quality.memory.revise
-title: 修改记忆候选
-description: 对当前版本提出新修订，expected_revision 必须来自最新读取；新修订为 pending，旧修订和已固定上下文不改写。
+title: "Revise a memory candidate"
+description: "Propose a new revision of the current version using expected_revision from the latest read. The new revision is pending; old revisions and fixed contexts remain unchanged."
 route: PUT /project/{project_id}/quality/memories/{memory_id}
 risk: write
 async: false

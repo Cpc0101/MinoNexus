@@ -1,6 +1,6 @@
 id: scout.update
-title: 更新指定 Scout 版本
-description: 请求固定 release_tag 与 build_id 的节点更新。返回持久 operation_id，默认等待空闲最多30分钟；不打断已有批次。断线后查询原操作，不能换 ID 重试。rollback 必须指定原成功操作 rollback_of。不接受下载 URL。
+title: "Update Scout to a fixed release"
+description: "Request a node update to fixed release_tag/build_id. Return a persistent operation_id; default wait for idle is up to 30 minutes, without interrupting existing batches. After disconnection, query the original operation instead of retrying with a new ID. rollback requires rollback_of referencing the original successful operation. Download URLs are not accepted."
 route: POST /runtime/nodes/{node_id}/update
 risk: write
 params_schema:

@@ -1,7 +1,6 @@
 id: quality.memory.propose
-title: 提出团队记忆
-description: 提出带来源、适用范围与理由的知识候选。不会自动审核或证明测试通过；实现映射需固定代码 commit，业务规则不能只由历史行为推出。request_id
-  用于同一请求核对。
+title: "Propose a team memory"
+description: "Propose knowledge with provenance, applicability, and rationale. Does not automatically approve it or prove a test pass. Implementation mappings require a fixed code commit; business rules cannot be inferred solely from historical behavior. request_id identifies reconciliation of the same request."
 route: POST /project/{project_id}/quality/memories
 risk: write
 async: false

@@ -1,6 +1,6 @@
 id: agent.workflow.draft
-title: 更新人工用例编写进度
-description: 来源锁定前记录当前动作、需求查证与求助；不声明用例全集，求助影响用例暂为空。发布并回读后仍须 init。
+title: "Update manual-case drafting progress"
+description: "Before source locking, record current actions, requirement verification, and help requests. Do not declare the complete case set; affected case IDs for help remain empty. init is still required after publishing and rereading."
 route: POST /assistant/workflows/{workflow_id}/draft
 risk: write
 async: false

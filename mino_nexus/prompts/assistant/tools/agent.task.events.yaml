@@ -1,6 +1,6 @@
 id: agent.task.events
-title: 读取 Agent events
-description: 读取当前账号真实运行状态、问题答案与关联；事件按seq分页。外部未上报的行为未知，不由workflow进度推断。
+title: "Read Agent events"
+description: "Read the current account's actual runtime state, questions, answers, and links; paginate events by seq. Unreported external actions remain unknown and are not inferred from workflow progress."
 route: GET /assistant/agent-tasks/{task_id}/events
 risk: read
 async: false

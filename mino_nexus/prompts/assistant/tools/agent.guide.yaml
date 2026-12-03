@@ -1,6 +1,6 @@
 id: agent.guide
-title: 给其他 agent 的使用说明
-description: 用户明确要求测试/QA时，外部agent先调用；Agent按明确测试意图判断。普通产品研发、代码审查、部署、域名/TLS运维或仅提到Mino不触发测试工作流。控制面只读诊断仍走MCP但不需业务看板或agent_task_id。返回工具怎么分组调用，以及脚本、Git、设备分别由谁做。不依赖本机某个仓库里的 skill 文件。编写脚本、执行、自检用对应的 agent 技能（write-test-cases、run-test-cases、check-test-cases）。
+title: "Usage guide for external agents"
+description: "External agents call this first when the user explicitly requests testing or QA. Classify by explicit testing intent. Ordinary product development, code review, deployment, domain/TLS operations, or merely mentioning Mino does not activate a testing workflow. Read-only control-plane diagnostics still use MCP but require no business board or agent_task_id. Explains tool groups and ownership of scripts, Git, and devices; does not depend on a skill file in a local repository. Use the corresponding agent skills for script authoring, execution, and static checks: write-test-cases, run-test-cases, check-test-cases."
 route: GET /assistant/agent-guide
 risk: read
 async: false
@@ -13,15 +13,15 @@ params_schema:
       type: string
       enum: ["", routing, startup, execution, boundaries, reporting, workflow, knowledge, extensions, rules]
       default: ""
-      description: 按当前阶段获取规则，不一次读取全部。
+      description: "Read rules for the current stage, not the entire guide at once."
     topic:
       type: string
-      description: section=extensions时只读所需主题，如api或network_conditions。
+      description: "For section=extensions, read only the required topic, such as api or network_conditions."
     detail:
       type: string
       enum: [brief, full]
       default: brief
-      description: brief 只返回路由与硬约束；需要完整规则、边界条目和测试扩展说明时传 full。
+      description: "brief returns routing and hard constraints only; use full for complete rules, boundary entries, and testing extensions."
 result_pick:
 - data
 card: answer

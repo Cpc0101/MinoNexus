@@ -30,6 +30,7 @@ from mino_nexus.models.execution_resource import ExecutionResource, ResourceDoma
 from mino_nexus.models.case_import_preview import CaseImportPreview
 from mino_nexus.models.case_import_receipt import CaseImportReceipt
 from mino_nexus.models.workflow_sheet_writeback import WorkflowSheetWriteback
+from mino_nexus.models.task_sheet_result import TaskSheetResult
 from mino_nexus.models.case_import_receipt_line import CaseImportReceiptLine
 from mino_nexus.models.catalog import CatalogEntry, CatalogMeta
 from mino_nexus.models.device_reservation import DeviceReservation
@@ -67,6 +68,7 @@ from mino_nexus.models.token import InstallToken, NodeCredential
 from mino_nexus.models.ui_control import UiControl
 
 __all__ = [
+    "TaskSheetResult",
     "ExternalLease",
     "AssistantMcpToken",
     "AssistantProfile",

@@ -1,7 +1,6 @@
 id: agent.workflow.calibration
-title: 记录来源与执行路径差异
-description: 原工作流内 CAS 差异记录，不生成业务结论或缩小范围。candidate 仅探索；verified 必须绑定同目标、输入和脚本的真实正式
-  PASS 回执。approved_exception 只记录批准来源供新基线使用，不能修改当前预期或 PASS。条件不全拒绝共享，失效用新记录重新验证。
+title: "Record source and execution-path differences"
+description: "CAS a difference record within the original workflow without producing a business verdict or narrowing scope. candidate is exploratory only. verified requires a real formal PASS receipt for the same target, inputs, and script. approved_exception records approval provenance for a new baseline; it cannot change current expectations or PASS. Reject sharing incomplete conditions; revalidate invalidated mappings with a new record."
 route: POST /assistant/workflows/{workflow_id}/calibration
 risk: write
 async: false

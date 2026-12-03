@@ -1,6 +1,6 @@
 id: resource.asset.list
-title: 查询可复用测试资产
-description: 查询项目外部存储中的测试资产目录。仅返回版本、校验值、业务属性与来源，不返回文件或临时签名URL。state=ready 才能跨节点获取；资产不等于账号业务对象。脚本通过 case.assets.fetch 获取文件，case.assets.publish 保存生成文件。
+title: "Query reusable testing assets"
+description: "Read the project asset catalog in external storage. Return versions, checksums, business attributes, and provenance only, not files or temporary signed URLs. Cross-node fetching requires state=ready. Assets are not account business objects. Scripts fetch files with case.assets.fetch and save generated files with case.assets.publish."
 route: GET /project/{project_id}/assets
 risk: read
 async: false

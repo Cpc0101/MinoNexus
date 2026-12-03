@@ -1,7 +1,6 @@
 id: device.list
-title: 兼容设备列表
-description: 实时查询设备。为任务选设备必须传项目、应用和 env_surface，仅返回该渠道的可执行候选；不要复用历史设备列表。status 为 online/offline，ready
-  仅表示 desktop_state 桌面就绪。Web 候选的 sn 是应用级逻辑身份；physical_sn/resource_sn 才是实际设备，槽位、租约和隔离共用物理设备。
+title: "List devices (compatibility)"
+description: "Query devices live. For task device selection, pass project, application, and env_surface to return only executable candidates for that channel; do not reuse historical device lists. status is online/offline; ready means only desktop_state readiness. Web sn is application-level logical identity; physical_sn/resource_sn identifies the actual device. Slots, leases, and quarantine share the physical device."
 route: GET /case-runner/devices
 risk: read
 async: false
@@ -10,48 +9,48 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 用户明确指定的项目 id 或名称，用于限定应用和渠道
+      description: "Explicitly requested project ID or name, restricting applications and channels."
     app_id:
       type: string
-      description: 项目中的应用记录 id 或名称；Agent 等渠道别名应填 env_surface
+      description: "Application record ID or name within the project; put channel aliases such as Agent in env_surface."
     env_surface:
       type: string
-      description: 用户明确指定的应用渠道 id 或别名，例如 Agent/macagent；先确定渠道再筛选设备
+      description: "Explicitly requested application channel ID or alias, such as Agent/macagent. Resolve the channel before filtering devices."
     env_profile:
       type: string
-      description: 本次运行环境，例如 test/pre/prod
+      description: "Environment for this run, such as test/pre/prod."
     playwright_headless:
       type: boolean
-      description: 无头浏览器模式；候选容量与最终准入使用同一模式
+      description: "Headless browser mode. Candidate capacity and final admission use the same mode."
     only_online:
       type: boolean
-      description: 普通设备查询是否只显示在线设备，默认为 true；指定应用渠道时单独列出不可用原因
+      description: "Whether ordinary device queries show only online devices; default true. Application-channel queries separately report unavailability reasons."
     intent:
       type: string
       enum:
       - query
       - execute_test
-      description: 原用户明确要求执行测试时为 execute_test；纯查询或闲聊为 query。仅在追问续接中使用，不改变当前只读工具。
+      description: "execute_test for an original explicit testing request; query for read-only queries or conversation. Used only for follow-up continuation and does not change this read-only tool."
     module:
       type: string
-      description: 用户指定的用例模块，按项目共享用例范围精确筛选
+      description: "User-specified case module, exactly filtered within shared project cases."
     modules:
       type: array
       items:
         type: string
-      description: 用户明确要求多个模块时的并集，去重执行项目共享用例
+      description: "Union of multiple explicitly requested modules; deduplicate shared project cases before execution."
     ordinal:
       type: integer
       minimum: 1
-      description: 当前范围内第几条用例，第一条传 1
+      description: "One-based case position within the current scope; use 1 for the first case."
     all_cases:
       type: boolean
-      description: 仅用户明确要求整个项目全部用例时传 true
+      description: "Set true only when the user explicitly requests all cases in the entire project."
     case_ids:
       type: array
       items:
         type: string
-      description: 明确选择的用例 id，空列表不会执行全部
+      description: "Explicitly selected case IDs; an empty list does not run all cases."
 param_resolvers:
   project_id: project.by_name
   app_id: app.by_name

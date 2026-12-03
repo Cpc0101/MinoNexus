@@ -124,21 +124,27 @@ def project(db, row):
             derived = [step for step in derived if step not in DESIGN_STAGES] or ['report']
     phase = state.get('phase', '')
     action = state.get('current_action', '')
+    phase_source = 'phase_report' if phase and (action or state.get('next_action')) else ''
     design_phase_stale = intent == 'execute_only' and phase in DESIGN_STAGES
     if design_phase_stale:
         # Legacy tasks registered before execute_only existed can still carry
         # the design action text; the plan gate says that work never ran.
         action = ''
+        phase_source = ''
     if workflows:
         flow = workflows[0]
         if flow['source_status'] == 'drafting':
             phase = 'case_design'
             if flow['draft_actions']:
                 action = flow['draft_actions'][-1]['action']
+                phase_source = 'workflow_draft'
+            else:
+                phase_source = ''
         elif flow['active_attempts']:
             attempt = flow['active_attempts'][-1]
             phase = attempt['stage']
             action = f"{attempt['unit']}：{attempt['action']}"
+            phase_source = 'workflow_attempt'
     declared = state.get('activity_plan') or []
     if declared and (intent == 'execute_only' or (derived is not None and not design_open)):
         declared = [step for step in declared if step not in DESIGN_STAGES]
@@ -146,14 +152,17 @@ def project(db, row):
         # A stale phase declaration cannot override the linked workflow's pending work.
         phase = derived[0]
         action = ''
+        phase_source = ''
     active = (execution or {}).get('active_cases', [])
     debug_sessions = {(c['case_id'], c['session_id']) for c in (execution or {}).get('debug_sessions', [])}
     formal = [c for c in active if (c['case_id'], c['session_id']) not in debug_sessions]
     if formal:
         phase = 'verification'
+        phase_source = 'scout_execution'
         action = '；'.join(f"{c['case_id']}：{c['step'] or '设备未上报具体步骤'}" for c in formal[:3])
     elif active:
         phase = state.get('phase', '') if not design_phase_stale else ''
+        phase_source = 'phase_report' if phase and not design_phase_stale and state.get('current_action') else ''
         action = 'Scout 调试取证中（非正式执行）'
     workflow_questions = [q for flow in workflows for q in flow['help_requests'] if not q.get('answer')]
     actionable = [q for q in state.get('questions', []) if not internal_question(q.get('missing'))]
@@ -183,24 +192,34 @@ def project(db, row):
         if not phase:
             phase = next((step for step in declared if progress.get(step, 'pending') != 'completed'), declared[0])
         action = ''
+        phase_source = ''
     initial = intent == 'execute_only' and not phase and state['status'] not in {'completed', 'failed', 'cancelled'}
     if initial:
+        phase_source = ''
         phase = (declared or derived or ['preparation'])[0]
         action = action or '任务已登记，尚未收到正式执行回执'
         next_action = next_action or '核对已锁定工作流与首条用例的执行绑定；不能派单时报告具体缺口'
     if declared:
+        graph = state.get('activity_dependencies')
         activities = [{'phase': step, 'label': LABELS[step],
-                       **({'status': state.get('activity_progress', {}).get(step, 'pending'),
-                           'depends_on': [dependency for dependency in state['activity_dependencies'][step] if dependency in declared]}
-                          if state.get('activity_dependencies') is not None else {})}
-                      for step in declared]
+                       'status': state.get('activity_progress', {}).get(step, 'pending'),
+                       'depends_on': [dep for dep in (graph.get(step, []) if graph is not None
+                           else [declared[i - 1]] if i else []) if dep in declared]}
+                      for i, step in enumerate(declared)]
     elif derived is not None:
         activities = [{'phase': step, 'label': LABELS[step],
-                       'derived': True}
+                       'status': state.get('activity_progress', {}).get(step, 'pending'), 'derived': True}
                       for step in derived]
     else:
         activities = []
+    for activity in activities:
+        activity['status_source'] = 'activity_event' if activity['status'] != 'pending' else ''
+        if (activity['phase'] == phase and activity['status'] == 'pending' and phase_source
+                and state['status'] not in {'completed', 'failed', 'cancelled'}):
+            # An observed start is not a completed dependency or a ledger transition.
+            activity.update(status='running', status_source=phase_source)
     return {'activities': activities,
+            'phase_source': phase_source,
             'target': target, 'phase': phase, 'phase_label': (LABELS[phase] + '（待开始）' if initial and not active
                 else LABELS.get(phase, '阶段尚未上报')),
             'action': action or '尚未收到业务进度上报', 'next_action': next_action or '下一步尚未上报',

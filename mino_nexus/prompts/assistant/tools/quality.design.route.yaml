@@ -1,6 +1,6 @@
 id: quality.design.route
-title: 按需求版本路由设计任务
-description: 对比已发布设计基线与本轮冻结的需求输入。未变则复用；变化或影响未明确则登记差异设计任务，重复调用沿用同一 task_id。
+title: "Route design tasks by requirement revision"
+description: "Compare the published design baseline with this round's frozen requirement input. Reuse if unchanged; for changes or unknown impact, register a delta design task. Repeated calls reuse the same task_id."
 route: POST /project/{project_id}/quality/design-route
 risk: write
 async: false

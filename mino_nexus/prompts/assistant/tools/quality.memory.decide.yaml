@@ -1,6 +1,6 @@
 id: quality.memory.decide
-title: 审核或停用记忆
-description: 按明确审核决定批准、拒绝或停用记忆，记录理由和新修订。批准不替代 Scout 断言证据，也不改变历史基线。
+title: "Review or deactivate a memory"
+description: "Approve, reject, or deactivate memory based on an explicit review decision, recording reasons and a new revision. Approval does not replace Scout assertion evidence or alter historical baselines."
 route: POST /project/{project_id}/quality/memories/{memory_id}/decision
 risk: write
 async: false

@@ -35,6 +35,18 @@ class DocumentBody(StrictBody):
     table: list[list[Any]] = Field(default_factory=list, max_length=10000)
     completeness: Literal['complete', 'partial', 'unknown', 'not_read', 'failed'] = 'unknown'
     provenance: dict[str, Any] = Field(default_factory=dict)
+    content_offset: int | None = Field(default=None, ge=0, le=2_000_000)
+    content_total_chars: int | None = Field(default=None, ge=1, le=2_000_000)
+    content_sha256: str = Field(default='', pattern=r'^$|^[a-f0-9]{64}$')
+
+    @model_validator(mode='after')
+    def assembly_fields(self):
+        if self.content_offset is not None:
+            if not self.request_id or self.content_total_chars is None or not self.content_sha256 or self.table:
+                raise ValueError('document_chunk_manifest_required')
+        elif self.content_total_chars is not None or self.content_sha256:
+            raise ValueError('document_chunk_offset_required')
+        return self
 
 
 class FigmaDocumentBody(StrictBody):
@@ -233,7 +245,7 @@ def call(fn, *args, **kwargs):
     except ValueError as exc:
         code = str(exc)
         status = 404 if code.endswith('missing') else 409 if any(v in code for v in ('conflict', 'mismatch', 'immutable')) else 400
-        raise HTTPException(status_code=status, detail={'reason_code': code}) from exc
+        raise HTTPException(status_code=status, detail=getattr(exc, 'detail', {'reason_code': code})) from exc
 
 
 @router.get('/features')

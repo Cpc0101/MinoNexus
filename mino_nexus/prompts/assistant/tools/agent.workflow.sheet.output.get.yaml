@@ -1,6 +1,6 @@
 id: agent.workflow.sheet.output.get
-title: 只读恢复原飞书输出绑定提交收据
-description: 返回原工作流已存绑定的 event_id/request_hash/proof_hash 和 revision；即使后续执行活跃或来源过期仍可确认原提交。不重算当前来源，不证明业务结果、不派发、不重放。未知提交先读本收据，对照原稳定 event_id，不改任务关联。
+title: "Read the original Feishu output-binding commit receipt"
+description: "Return stored event_id/request_hash/proof_hash and revision for the original workflow binding. The original commit can still be confirmed after execution becomes active or the source expires. Do not recompute the current source, prove business results, dispatch, or replay. For an unknown commit, read this receipt and compare the original stable event_id without changing task links."
 route: GET /assistant/workflows/{workflow_id}/sheet-output
 risk: read
 async: false

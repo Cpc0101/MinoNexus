@@ -1,7 +1,7 @@
 {
   "id": "task.wait",
-  "title": "等待原任务进度版本变化或终态",
-  "description": "按after_version等待原任务变化，最长30秒，仅返回摘要。changed=false不重读详情；changed=true按需task_snapshot分页。不是执行器暂停/恢复，不改变任务，不重派。",
+  "title": "Wait for original-task progress changes or termination",
+  "description": "Wait up to 30 seconds for original-task changes after after_version; return summaries only. If changed=false, do not reread details; if true, paginate task_snapshot as needed. Does not pause/resume executors, change the task, or redispatch.",
   "route": "GET /case-runner/tasks/{task_id}/wait",
   "risk": "read",
   "async": false,

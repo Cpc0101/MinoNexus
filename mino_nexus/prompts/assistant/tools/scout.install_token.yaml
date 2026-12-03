@@ -1,6 +1,6 @@
 id: scout.install_token
-title: 申请 Scout 安装命令
-description: 为当前账号签发 15 分钟的 Scout 安装命令，返回 install_id、expires_at 和各系统 commands。把与本机系统匹配的那条命令交给本机执行，遵循客户端的本机执行权限，不要把 token 或完整命令写进对话。安装进度用 scout_install_status。
+title: "Request a Scout installation command"
+description: "Issue a 15-minute Scout installation command for the current account, returning install_id/expires_at and platform-specific commands. Execute the command matching the local OS under the client's local-execution permissions. Do not post the token or complete command in the conversation. Track progress with scout_install_status."
 route: POST /runtime/nodes/install-token
 risk: write
 async: false

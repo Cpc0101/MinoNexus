@@ -112,7 +112,7 @@ def openai_tools() -> list[dict[str, Any]]:
         "type": "function",
         "function": {
             "name": "reply",
-            "description": "不需要调用业务接口时，直接用这段文字回答用户。",
+            "description": "Reply directly to the user with this text when no business API call is needed.",
             "parameters": {
                 "type": "object",
                 "properties": {"text": {"type": "string"}},
@@ -725,6 +725,13 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
         payload = response.json()
     except Exception:
         payload = {"detail": response.text[:500]}
+    if response.status_code == 429:
+        from mino_nexus.contract.retry import retry_hint, retry_seconds
+        delay = retry_seconds(response.headers.get('Retry-After'), retry_hint(payload))
+        if isinstance(payload, dict):
+            detail = payload.get('detail')
+            detail = detail if isinstance(detail, dict) else {'message': str(detail or '')}
+            payload = {**payload, 'detail': {**detail, 'retry_after': delay, 'status': 429}}
     if spec.get('id') in {'cli.query', 'cli.execute'} and isinstance(payload, dict):
         cli = payload.get('data')
         if (spec['id'] == 'cli.query' and args.get('plugin') == 'meego'
@@ -795,6 +802,9 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
                                 if isinstance(receipt_data.get(key), str)})
             if type(receipt_data.get('generation')) is int:
                 identifiers['generation'] = receipt_data['generation']
+        if spec.get('id') in {'quality.document.save', 'quality.document.figma'} and ok:
+            identifiers.update({key: receipt_data[key] for key in ('document_id', 'revision', 'content_hash', 'completeness')
+                                if type(receipt_data.get(key)) in (str, int)})
         if spec.get('id') == 'cli.execute' and ok:
             identifiers['dry_run'] = bool(receipt_data.get('dry_run'))
             identifiers.update({key: receipt_data[key] for key in ('file_token', 'file_url', 'name', 'mime_type', 'size', 'attachment_count')
@@ -915,51 +925,51 @@ def forward_tool_specs() -> list[dict[str, Any]]:
     return [
         {
             "name": "nexus_forward",
-            "title": "转发一次能力调用给 Scout",
+            "title": "Forward a capability call to Scout",
             "description": (
-                "把一次 capability 调用原样转给持有目标的 Scout 并返回它的结果。"
-                "Nexus 不做能力白名单：capability_id 用 Scout 协议名即可，例如 "
+                "Forward one capability call unchanged to the Scout holding the target and return its result. "
+                "Nexus has no capability allowlist: use a Scout protocol capability_id, such as "
                 "hierarchy / screenshot / sample / tap_element / input_text / launch_app / "
                 "plugin.gmail.fetch_otp / node.plugin_config / node.tools / node.log_tail / "
-                "node.sleep / node.wake / script.run。"
-                "IM 对话收发、历史读取及对话附件能力已移除，不要调用或重试。"
-                "设备动作要给 sn；只操作节点时给 node_id。"
-                "目标离线时返回 409，code 是 device_offline / node_offline / target_unresolved；"
-                "Scout 拒绝时返回 502，code=scout_rejected——读它的 message，不要当成 Nexus 故障。"
+                "node.sleep / node.wake / script.run. "
+                "IM messaging, history, and conversation attachments have been removed; do not call or retry them. "
+                "Device actions require sn; node-only operations require node_id. "
+                "Offline targets return 409 with device_offline / node_offline / target_unresolved. "
+                "Scout rejection returns 502 with code=scout_rejected; read its message instead of treating it as a Nexus failure."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "capability_id": {"type": "string", "minLength": 1, "maxLength": 128},
                     "params": {"type": "object", "default": {}},
-                    "sn": {"type": "string", "description": "物理 SN，或 device.list 返回的应用级逻辑 SN；设备动作必须给"},
-                    "node_id": {"type": "string", "description": "目标节点；不给时按 sn 解析"},
+                    "sn": {"type": "string", "description": "Physical SN or application-level logical SN from device.list; required for device actions."},
+                    "node_id": {"type": "string", "description": "Target node; resolve from sn if omitted."},
                     "platform": {"type": "string", "enum": ["android", "ios", "web", "mac", "win", "api", ""]},
                     "timeout_sec": {"type": "number", "minimum": 1, "maximum": 1800, "default": 60},
                     "executor_order": {"type": "array", "items": {"type": "string"},
-                                       "description": "设备动作需要恰好一个 executor；不给由 Scout 按平台定"},
+                                       "description": "Device actions require exactly one executor; Scout selects by platform if omitted."},
                     "selected_impl": {"type": "object", "default": {}},
                 },
                 "required": ["capability_id"],
             },
-            "annotations": {"title": "转发调用", "readOnlyHint": False, "destructiveHint": False,
+            "annotations": {"title": "Forward capability", "readOnlyHint": False, "destructiveHint": False,
                             "idempotentHint": False, "openWorldHint": True},
         },
         {
             "name": "nexus_resolve",
-            "title": "查询目标落在哪个节点",
+            "title": "Resolve a target node",
             "description": (
-                "只做寻址，不执行：给 sn 或 node_id，返回它当前所在的节点和在线状态。"
-                "转发前想确认目标是否在线时用这个。"
+                "Resolve without execution: provide sn or node_id to read the current node and online status. "
+                "Use before forwarding to check target availability."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "sn": {"type": "string", "description": "物理 SN，或 device.list 返回的应用级逻辑 SN"},
+                    "sn": {"type": "string", "description": "Physical SN or application-level logical SN from device.list."},
                     "node_id": {"type": "string"},
                 },
             },
-            "annotations": {"title": "查询目标", "readOnlyHint": True, "destructiveHint": False,
+            "annotations": {"title": "Resolve target", "readOnlyHint": True, "destructiveHint": False,
                             "idempotentHint": True, "openWorldHint": False},
         },
     ]

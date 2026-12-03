@@ -1,7 +1,7 @@
 {
   "id": "debug.case.execute",
-  "title": "执行调试片段",
-  "description": "code 与 script_path 二选一。支持 run(case) 或直接使用 case/app；刷新 pages/flows，不重复前后置、不释放设备。请求 ID 幂等，后续查询状态和 session_events。",
+  "title": "Execute a debug fragment",
+  "description": "Provide either code or script_path, not both. Supports run(case) or direct case/app access. Refresh pages/flows without repeating setup/teardown or releasing devices. Request IDs are idempotent; query status and session_events afterward. Bind workflow_id and the source case_id for automatic task-column feedback. Repeated debug commands in one execution task reuse its column; debug results are not formal verdicts.",
   "route": "POST /case-runner/debug/{session_id}/execute",
   "risk": "write",
   "async": false,
@@ -28,11 +28,21 @@
         "type": "number",
         "minimum": 1,
         "maximum": 3600
+      },
+      "workflow_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "case_id": {
+        "type": "string",
+        "minLength": 1
       }
     },
     "required": [
       "session_id",
-      "client_request_id"
+      "client_request_id",
+      "workflow_id",
+      "case_id"
     ]
   },
   "param_resolvers": {},

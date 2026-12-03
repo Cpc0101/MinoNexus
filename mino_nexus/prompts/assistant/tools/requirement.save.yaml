@@ -1,7 +1,6 @@
 id: requirement.save
-title: 新增需求
-description: 在项目下新增需求并关联一个或多个应用，可同时保存需求文档与用例文档链接。相同需求 ID 重复保存时更新原记录，不会重复创建。 可关联长期
-  feature_id，更新可传 expected_revision 防止并发覆盖。
+title: "Add a requirement"
+description: "Add a project requirement linked to one or more applications, optionally storing requirement/case document URLs. Repeated saves with the same requirement ID update the existing record without duplication. May link a long-lived feature_id; updates may use expected_revision to prevent concurrent overwrites."
 route: POST /project/{project_id}/requirements
 risk: write
 async: false

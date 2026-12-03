@@ -1,6 +1,6 @@
 id: resource.account.select
-title: 按业务数据选号
-description: 按独立资产记忆排序当前应用范围内的空闲账号。数据与标签仅辅助选择，无匹配仍返回候选；不预约、不认证资产可用性，实际执行仍按身份、环境、应用范围与租约约束租号。响应不返回凭据值。
+title: "Select accounts by business data"
+description: "Rank idle accounts in current application scope using independent asset memories. Data/tags only assist selection; return candidates even without a match. Does not reserve accounts or certify asset availability. Actual execution still leases by identity/environment/application scope and lease constraints. Responses contain no credential values."
 route: POST /project/{project_id}/resources/accounts/select
 risk: read
 async: false
@@ -14,7 +14,7 @@ params_schema:
       type: string
       minLength: 1
       maxLength: 80
-      description: 必填；只选择生效范围包含该应用的账号
+      description: "Required; select only accounts effective for this application."
     env:
       type: string
     data_requirements:

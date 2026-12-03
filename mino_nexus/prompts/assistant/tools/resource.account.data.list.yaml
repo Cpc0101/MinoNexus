@@ -1,6 +1,6 @@
 id: resource.account.data.list
-title: 账号数据记录
-description: 查询账号的对象引用、特征和最近的数据需求描述；仅辅助选数，缺记录不阻塞。缺数据由 Agent 决定查找或构造。
+title: "List account-data records"
+description: "Read object references, features, and recent data-demand descriptions. These only assist data selection; missing records do not block execution. The Agent decides whether to find or construct missing data."
 route: GET /project/{project_id}/resources/accounts/{account_id}/data
 risk: read
 async: false

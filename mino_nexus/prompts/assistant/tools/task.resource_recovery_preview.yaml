@@ -1,6 +1,6 @@
 id: task.resource_recovery_preview
-title: 预览任务资源恢复
-description: 查看已结束任务的隔离资源，以及每项资源当前仍有效的观察证明。返回 expected_digest 和 observations。不释放隔离，不改租约。证据不足时列表为空，先调用 task.resource_recovery_observe。run_id 与 task.get 的 task_id 相同。仅在用户要求恢复该任务资源时调用。
+title: "Preview task resource recovery"
+description: "Read an ended task's quarantined resources and each resource's currently valid observation proofs. Return expected_digest/observations without releasing quarantine or changing leases. If evidence is insufficient, the list is empty; first call task.resource_recovery_observe. run_id equals task.get task_id. Call only when the user requests recovery of this task's resources."
 route: GET /project/{project_id}/execution-resources/runs/{run_id}/recovery
 risk: read
 async: false
@@ -11,12 +11,12 @@ params_schema:
     project_id:
       type: string
       minLength: 1
-      description: 项目 id 或名称
+      description: "Project ID or name."
     run_id:
       type: string
       minLength: 1
       pattern: ^[A-Za-z0-9_-]+$
-      description: 跑批任务 id（task.get 的 task_id）
+      description: "Batch task ID (task_id from task.get)."
   required:
   - project_id
   - run_id

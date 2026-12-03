@@ -1,6 +1,6 @@
 id: quality.case.history
-title: 用例修订历史
-description: 读取原文用例的不可变修订及删除/停用记录。
+title: "Read case revision history"
+description: "Read immutable source-case revisions and deletion/deactivation records."
 route: GET /project/{project_id}/quality/cases/{case_id}/history
 risk: read
 async: false

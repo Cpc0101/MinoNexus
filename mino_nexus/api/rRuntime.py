@@ -216,7 +216,7 @@ async def _cli_command(body: CliCommandBody, sess: dict, mode: str):
         data = {key: value for key, value in data.items() if key != 'plugins'}
         if data.get('ok') is False and not data.get('needs_input'):
             status = data.get('status')
-            raise HTTPException(status_code=status if status in (403, 422, 503) else 503,
+            raise HTTPException(status_code=status if status in (403, 409, 422, 429, 503) else 503,
                                 detail={**data, 'message': str(data.get('summary') or 'CLI 操作未完成')})
         return ok(data, msg=str(data.get('summary') or ''))
     except PluginCapabilityError as exc:

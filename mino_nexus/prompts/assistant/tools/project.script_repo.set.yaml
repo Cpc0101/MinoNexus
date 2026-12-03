@@ -1,6 +1,6 @@
 id: project.script_repo.set
-title: 设置项目脚本仓库
-description: 保存项目的脚本仓库地址和分支。Nexus 只记地址，不拉取仓库，不保存 Git 令牌；Scout 在本机用自己的 git 凭据拉取。参数齐全且用户已要求该操作时直接调用，无需再次确认。
+title: "Set the project script repository"
+description: "Save a project's script repository URL and branch. Nexus records only the URL, without fetching repositories or storing Git tokens. Scout fetches locally with its own Git credentials. If parameters are complete and the user requested the operation, call directly without asking again."
 route: PUT /project/{project_id}/script-repo
 risk: write
 async: false
@@ -15,7 +15,7 @@ params_schema:
     url:
       type: string
       minLength: 1
-      description: http/https/ssh/git 地址；不要带令牌
+      description: "http/https/ssh/git URL; do not include tokens."
     branch:
       type: string
   required:

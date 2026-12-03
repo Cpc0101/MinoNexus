@@ -1,6 +1,6 @@
 id: task.report
-title: Allure报告
-description: 汇总已结束任务的原Scout证据并生成本地Allure报告。Nexus仅保存索引，文件不进服务端或脚本仓；缺证据明确标记，生成报告不等于测试通过。
+title: "Generate an Allure report"
+description: "Aggregate original Scout evidence for ended tasks and generate a local Allure report. Nexus stores only indexes; files do not enter the server or script repository. Explicitly mark missing evidence; report generation is not a test pass."
 route: POST /case-runner/tasks/{task_id}/allure
 risk: write
 async: false

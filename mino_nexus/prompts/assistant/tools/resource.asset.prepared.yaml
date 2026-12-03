@@ -1,6 +1,6 @@
 id: resource.asset.prepared
-title: 登记测试资产准备结果
-description: Scout 准备并发布资源后登记 ready 与固定资产版本，服务端核验资产已入库且满足声明属性。失败登记 failed 和原结果证据，不重复生成、不把准备成功当用例通过。
+title: "Register asset-preparation results"
+description: "After Scout prepares/publishes resources, register ready with fixed asset versions. The server verifies assets are registered and meet declared attributes. For failures, register failed with original-result evidence. Do not regenerate or equate successful preparation with a case pass."
 route: PUT /project/{project_id}/assets/preparations/{preparation_id}
 params_schema:
   type: object

@@ -1,6 +1,6 @@
 id: agent.workflow.calibration.candidates
-title: 查找历史校准候选
-description: 只查本人同项目SQL工作流中的有效历史映射，按完整目标与原文筛选。所有返回均需当前条件读回和正式验证，不转移PASS。offset按扫描工作流推进，空页仍可有next_offset；items_truncated时按source_workflow_id读取原calibrations分页。
+title: "Find historical calibration candidates"
+description: "Search only valid historical mappings in the current account's same-project SQL workflows, filtered by full target and source text. Every result requires current-condition readback and formal verification; PASS is not transferred. offset advances through scanned workflows, so empty pages may still have next_offset. If items_truncated, paginate the original calibrations using source_workflow_id."
 route: POST /assistant/workflows/{workflow_id}/calibration-candidates
 risk: read
 async: false

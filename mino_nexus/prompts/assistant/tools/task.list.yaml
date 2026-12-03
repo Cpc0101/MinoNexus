@@ -1,6 +1,6 @@
 id: task.list
-title: 最近任务
-description: 列出最近的跑批任务。用户问最近跑得怎么样、有没有失败时用。
+title: "List recent tasks"
+description: "List recent batch tasks. Use for recent-run progress or failure queries."
 route: GET /case-runner/tasks
 risk: read
 async: false
@@ -9,7 +9,7 @@ params_schema:
   properties:
     app_id:
       type: string
-      description: 应用 id 或应用名
+      description: "Application ID or name."
     status:
       type: string
     limit:

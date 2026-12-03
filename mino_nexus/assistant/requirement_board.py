@@ -61,6 +61,8 @@ def board(owner, project_id):
                     task = agent_tasks.view(row, db)
                     entry['tasks'].append({'kind': 'agent', 'task_id': row.task_id, 'title': task['title'],
                         'status': task['status'], 'phase_label': task['presentation']['phase_label'],
+                        'reported_status': task['reported_status'], 'lifecycle_status': task['lifecycle_status'],
+                        'runtime_status': task['runtime_status'], 'task_outcome': task['task_outcome'],
                         'updated_at': task['updated_at'], 'board_url': task['board_url']})
             for run in runs:
                 doc = run.payload or {}

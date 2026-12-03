@@ -152,7 +152,18 @@ async def lifespan(app: FastAPI):
                 SLog.w(TAG, f"execution policy tick: {type(exc).__name__}")
             await asyncio.sleep(2)
     policy_task = asyncio.create_task(execution_policy_worker())
+    async def sheet_result_worker():
+        from mino_nexus.loop.task_sheet_results import tick
+        while True:
+            try:
+                await asyncio.to_thread(tick)
+            except Exception as exc:
+                SLog.w(TAG, f"task sheet tick: {type(exc).__name__}")
+            await asyncio.sleep(5)
+    sheet_task = asyncio.create_task(sheet_result_worker())
     yield
+    sheet_task.cancel()
+    await asyncio.gather(sheet_task, return_exceptions=True)
     policy_task.cancel()
     await asyncio.gather(policy_task, return_exceptions=True)
     scout_update_task.cancel()

@@ -1,6 +1,6 @@
 id: resource.account.update
-title: 修改测试账号
-description: 修改 Nexus 测试账号池中的账号；仅传要修改的字段。app_ids 可多选且不能为空，占用期间不能修改。请求不得携带密码或固定验证码，响应只返回凭据配置状态。参数齐全且用户已要求该操作时直接调用，无需再次确认。
+title: "Update a test account"
+description: "Update supplied account fields in the Nexus test-account pool. app_ids supports multiple applications but cannot be empty or changed while occupied. Requests cannot include passwords or fixed OTPs; responses return credential-configuration status only. If parameters are complete and the user requested the operation, call directly without asking again."
 route: PATCH /project/{project_id}/accounts/{account_id}
 risk: write
 async: false
@@ -24,7 +24,7 @@ params_schema:
         type: string
         minLength: 1
         maxLength: 80
-      description: 生效应用，可多选；显式传空数组会被拒绝，省略则保留原范围
+      description: "Effective applications, with multiple selections allowed. Explicitly empty arrays are rejected; omit to retain the original scope."
     env:
       type: string
     display_name:

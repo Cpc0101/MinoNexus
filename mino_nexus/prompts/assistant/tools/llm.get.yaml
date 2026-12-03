@@ -1,6 +1,6 @@
 id: llm.get
-title: 模型响应与请求详情
-description: 读取 dispatch_id 对应的模型响应、请求或元信息。response 包含解析前 content、原始 tool_calls 及解析后输出，便于判断模型漏字段还是解析丢字段。旧日志可能只有 parsed_output，raw_response_available=false 时不得称其为原始响应。content 按字符分页，按 next_offset 继续并顺序拼接后解析 JSON，不能把单页当完整响应。
+title: "Read model response and request details"
+description: "Read the model response, request, or metadata for dispatch_id. response includes preparse content, original tool_calls, and parsed output to distinguish model omissions from parser losses. Old logs may contain only parsed_output; when raw_response_available=false, do not call it a raw response. Paginate content by characters using next_offset; concatenate sequentially before parsing JSON. One page is not the full response."
 route: GET /case-runner/llm/{dispatch_id}
 risk: read
 async: false
@@ -9,7 +9,7 @@ params_schema:
   properties:
     dispatch_id:
       type: string
-      description: session_llm_list 返回的 ds- 调度 ID。
+      description: "ds- dispatch ID returned by session_llm_list."
     section:
       type: string
       enum:
@@ -21,7 +21,7 @@ params_schema:
       type: integer
       minimum: 0
       default: 0
-      description: 字符偏移；续页使用上一页 next_offset。
+      description: "Character offset; use the previous page's next_offset for continuation."
     limit:
       type: integer
       minimum: 1

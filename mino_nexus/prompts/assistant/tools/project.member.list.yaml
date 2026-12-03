@@ -1,6 +1,6 @@
 id: project.member.list
-title: 项目成员
-description: 查询项目成员；只有所有者可添加或移除已注册邮箱成员。
+title: "List project members"
+description: "Query project members. Only the owner may add/remove members identified by registered email addresses."
 route: GET /project/{project_id}/members
 risk: read
 async: false

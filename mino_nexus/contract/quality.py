@@ -4,6 +4,12 @@ import json
 from datetime import datetime, timezone
 
 
+class QualityError(ValueError):
+    def __init__(self, code, **detail):
+        super().__init__(code)
+        self.detail = {'reason_code': code, **detail}
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 

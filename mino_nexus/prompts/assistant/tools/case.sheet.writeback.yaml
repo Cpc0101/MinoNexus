@@ -1,6 +1,6 @@
 id: case.sheet.writeback
-title: 将已正式判定的用例回写到锁定的飞书表
-description: 仅针对已有正式结果；核对原当前编号格和结果列表头，再批量更新颜色及自测结果并回读。先持久登记再派发；未知状态使用 case_sheet_reconcile，只查不重写。失败 note 应描述正式发生的差异。
+title: "Write formally judged cases back to the locked Feishu sheet"
+description: "Only for existing formal results. Verify original current case-number cells and result-column headers, then batch-update colors/self-test results and reread them. Persist registration before dispatch. For unknown state, use case_sheet_reconcile read-only; do not rewrite. Failure notes must describe differences actually observed in formal execution."
 route: POST /assistant/workflows/{workflow_id}/sheet-writeback/{case_id}
 risk: write
 async: false

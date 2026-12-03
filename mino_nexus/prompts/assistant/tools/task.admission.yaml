@@ -1,6 +1,6 @@
 id: task.admission
-title: 查询正式派单准入回执
-description: 按原 client_request_id 只读查询当前用户的正式准入回执，再用 task_snapshot 读取原任务。查不到不代表原写入未执行，不得据此重放。
+title: "Query a formal-dispatch admission receipt"
+description: "Read the current user's formal admission receipt by original client_request_id, then use task_snapshot for the original task. Not found does not prove the original write did not execute and cannot justify replaying it."
 route: GET /case-runner/requests/{request_id}
 risk: read
 async: false

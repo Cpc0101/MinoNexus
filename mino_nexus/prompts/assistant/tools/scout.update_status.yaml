@@ -1,6 +1,6 @@
 id: scout.update_status
-title: 查询 Scout 更新操作
-description: 查询原 operation_id 的最后确认状态、持久门禁和运行版本核验。离线或断线不等于失败，不自动重发安装。
+title: "Query a Scout update operation"
+description: "Read the original operation_id's last confirmed state, persistent gates, and running-version verification. Offline/disconnected does not imply failure; installation is not automatically resubmitted."
 route: GET /runtime/nodes/{node_id}/update-status
 risk: read
 params_schema:

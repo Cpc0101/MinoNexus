@@ -1,6 +1,6 @@
 id: resource.account.get
-title: 测试账号详情
-description: 按应用范围读取单个测试账号的 facets、租约、绑定的机态记录和最近 10 条资源日志。响应只返回账号元数据与凭据配置状态，绝不返回密码或验证码。用户问“这个号什么状态/为什么被占用”时用。
+title: "Read test-account details"
+description: "Read one test account's facets, leases, bound device-state records, and latest 10 resource logs within application scope. Return only metadata and credential-configuration status, never passwords or OTPs. Use to investigate account status or occupancy."
 route: GET /project/{project_id}/resources/accounts/{account_id}
 risk: read
 async: false
@@ -10,15 +10,15 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     account_id:
       type: string
-      description: 账号 id，必须来自 resource.account.list，不要用手机号猜
+      description: "Account ID from resource.account.list; do not guess from a phone number."
     app_id:
       type: string
       minLength: 1
       maxLength: 80
-      description: 必填；账号必须在该应用的生效范围内
+      description: "Required; the account must be effective for this application."
   required:
   - project_id
   - account_id

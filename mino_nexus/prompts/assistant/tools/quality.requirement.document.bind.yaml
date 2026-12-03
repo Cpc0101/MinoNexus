@@ -1,6 +1,6 @@
 id: quality.requirement.document.bind
-title: 关联需求资料
-description: 将明确资料修订关联到需求；记录 role、适用应用与 relation。重复关联更新须核对 expected_revision_id。
+title: "Bind requirement materials"
+description: "Bind an explicit material revision to a requirement, recording role, applicable applications, and relation. Updates to an existing binding must verify expected_revision_id. Bindings pin revisions without automatic tracking. Return stale/latest_revision_id/expected_revision_id; conflicts return the current expected revision. Explicit rebinding does not alter published baselines."
 route: POST /project/{project_id}/quality/requirements/{requirement_id}/documents
 risk: write
 async: false

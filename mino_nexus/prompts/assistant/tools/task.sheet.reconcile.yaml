@@ -1,0 +1,18 @@
+id: task.sheet.reconcile
+title: Reconcile task sheet writes
+description: Reconcile uncertain task-column or result writes by reading the original Feishu sheet. Never insert a second column or replay a write. Failed reconciliation remains unknown and blocks later writes to the same slot.
+route: POST /case-runner/tasks/{task_id}/sheet-results/reconcile
+risk: read
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    task_id:
+      type: string
+  required: [task_id]
+param_resolvers: {}
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

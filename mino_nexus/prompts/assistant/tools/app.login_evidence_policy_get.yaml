@@ -1,6 +1,6 @@
 id: app.login_evidence_policy_get
-title: 读取应用登录校验配置
-description: 应用级配置；提交账号绑定仅在明确环境与渠道生效，仍需实际填写、提交及页面已登录证据，UI身份仍未知。保存须维护权限及读取到的expected_policy，新任务生效。
+title: "Read application login-evidence policy"
+description: "Application-level policy. Submitted-account binding applies only to explicit environments/channels and still requires actual input, submission, and logged-in-page evidence; UI identity remains unknown. Saving requires maintenance permission and the read expected_policy. Changes apply to new tasks."
 route: GET /app-automation/login-evidence-policy/{app_id}
 risk: read
 async: false

@@ -1,6 +1,6 @@
 id: case.source.save
-title: 注册用例来源
-description: 把需求原文（飞书表格、文件或用例 API）注册为项目唯一用例来源，返回 source_id 和 generation；随后用 case.source.read 读取并锁定 expected_units。同一需求只能有一个来源，同一来源跨环境复用，环境差异只放 config.yaml。sheets 来源需要能读取飞书的 Scout 节点。已有来源的改绑在 Workbench 里做，本工具只新建。
+title: "Register a case source"
+description: "Register requirement source text (Feishu sheet, file, or case API) as the project's unique case source and return source_id/generation. Then use case.source.read to read and lock expected_units. Each requirement has one source, reused across environments; environment differences belong only in config.yaml. sheets requires a Scout able to read Feishu. Rebinding existing sources is done in Workbench; this tool only creates new sources."
 route: POST /project/{project_id}/case-sources
 risk: write
 async: false
@@ -12,19 +12,19 @@ params_schema:
     project_id:
       type: string
       minLength: 1
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     requirement_id:
       type: string
       minLength: 1
       maxLength: 128
-      description: 需求 ID，必须先在项目中登记。一个 requirement_id 只能绑定一个用例来源；测试/pre 等环境共用同一来源，不得为不同环境各建一套
+      description: "Requirement ID, registered in the project first. One requirement_id binds one case source shared by test/pre and other environments; do not create separate sources per environment."
     kind:
       type: string
       enum: [sheets, file, upload, case_api]
-      description: 来源类型；飞书文档里的用例表用 sheets
+      description: "Source type; use sheets for case tables in Feishu documents."
     configuration:
       type: object
-      description: sheets 需要 node_id 与 spreadsheet_token（或 wiki_token）、sheet_id、range、columns（external_case_no/steps_raw/expected_raw 的列号）和 header_rows；file 需要 node_id 与 path；case_api 需要 node_id 和远端项目配置
+      description: "sheets requires node_id, spreadsheet_token (or wiki_token), sheet_id, range, columns (column indices for external_case_no/steps_raw/expected_raw), and header_rows. file requires node_id/path. case_api requires node_id and remote-project configuration."
   required: [project_id, requirement_id, kind, configuration]
 param_resolvers:
   project_id: project.by_name

@@ -1,6 +1,6 @@
 id: quality.source.snapshot
-title: 原文读取历史快照
-description: 读取成功来源读取时保存的完整规范化行；分页读完。绑定 generation 不替代内容快照或业务基线。
+title: "Read historical source snapshots"
+description: "Read complete normalized rows saved by successful source reads, paginating to completion. A generation binding does not replace a content snapshot or business baseline."
 route: GET /project/{project_id}/quality/source-snapshots/{read_id}
 risk: read
 async: false

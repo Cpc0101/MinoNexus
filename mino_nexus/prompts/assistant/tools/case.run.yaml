@@ -1,8 +1,6 @@
 id: case.run
-title: 跑用例
-description: 在指定设备上执行用例，返回任务 id。所有目标 Android/iOS/Web/桌面软件、浏览器页面、截图、界面结构和 UI 操作必须写进用例并经本工具交给
-  Mino Scout；不得用平台 Computer Use、浏览器控制、Playwright、adb、Appium 或 WDA 替代。script_targets[].case_ids
-  为空只表示执行 tests/<需求ID>/ 下当前已有脚本，不表示原文用例全集；用户要求“所有用例”时先核对 workflow 的 expected_units/coverage。用户说跑一下、执行、回归时用。
+title: "Run cases"
+description: "Execute cases on specified devices and return a task ID. All target Android/iOS/Web/desktop applications, browser pages, screenshots, UI structures, and UI actions must be implemented in cases and delegated to Mino Scout through this tool. Do not substitute platform Computer Use, browser control, Playwright, adb, Appium, or WDA. Empty script_targets[].case_ids runs only existing scripts under tests/<requirement_id>/, not the complete source set. For requests to run all cases, first verify workflow expected_units/coverage. Use for explicit run, execution, or regression requests."
 route: POST /case-runner/run
 risk: write
 async: true
@@ -12,53 +10,51 @@ params_schema:
     client_request_id:
       type: string
       maxLength: 160
-      description: 本次执行意图的稳定标识；同一次请求重试保持不变，明确新一轮执行时使用新值。
+      description: "Stable ID for this execution intent. Retain it when retrying the same request; use a new value for an explicitly new execution round."
     project_id:
       type: string
-      description: 用户明确指定的项目 id 或名称，用于限定应用和渠道
+      description: "Explicitly requested project ID or name, restricting applications and channels."
     app_id:
       type: string
-      description: 应用 id 或应用名
+      description: "Application ID or name."
     env_surface:
       type: string
-      description: 用户明确指定的应用渠道 id 或别名，例如 Agent/macagent；先确定渠道再筛选设备
+      description: "Explicitly requested application channel ID or alias, such as Agent/macagent. Resolve the channel before filtering devices."
     env_profile:
       type: string
-      description: 本次运行环境，例如 test/pre/prod
+      description: "Environment for this run, such as test/pre/prod."
     sn:
       type: string
-      description: 执行目标；纯API选择device.list返回的api节点（不需要浏览器/手机），需要api.testing合同；UI优先传 device.list 返回的应用级逻辑 SN，也可传 physical_sn。不要自行拼接应用名和渠道。
+      description: "Execution target. For API-only work, select an api node from device.list (no browser/phone needed); requires an api.testing contract. For UI work, prefer the application-level logical SN from device.list; physical_sn is also accepted. Do not construct application/channel identifiers."
     modules:
       type: array
       items:
         type: string
-      description: 用户明确要求多个模块时的并集，去重执行项目共享用例
+      description: "Union of multiple explicitly requested modules; deduplicate shared project cases before execution."
     module:
       type: string
-      description: 用户指定的用例模块，按项目共享用例范围精确筛选
+      description: "User-specified case module, exactly filtered within shared project cases."
     search:
       type: string
-      description: 用户指定的用例名称关键字；不要填用例 id（id 请放 case_ids）
+      description: "User-specified case-name keyword; do not put case IDs here (use case_ids)."
     ordinal:
       type: integer
       minimum: 1
-      description: 当前范围内第几条用例，第一条传 1
+      description: "One-based case position within the current scope; use 1 for the first case."
     all_cases:
       type: boolean
-      description: 仅用户明确要求整个项目全部用例时传 true
+      description: "Set true only when the user explicitly requests all cases in the entire project."
     playwright_headless:
       type: boolean
-      description: 无头浏览器模式，影响资源容量与准入
+      description: "Headless browser mode; affects resource capacity and admission."
     case_ids:
       type: array
       items:
         type: string
-      description: 明确选择的用例 id，空列表不会执行全部
+      description: "Explicitly selected case IDs; an empty list does not run all cases."
     script_targets:
       type: array
-      description: 按需求直接下发脚本，必须同时传 workflow_id。有此字段时不再从用例正文展开。每一项是 requirement_id
-        加 case_ids；case_ids 为空只执行 tests/<需求ID>/ 下当前已有的全部脚本，不等于原文 expected_units 全集。脚本路径为
-        tests/<需求ID>/<用例ID>.py。
+      description: "Dispatch scripts directly by requirement; workflow_id is also required. This bypasses expansion from case text. Each item contains requirement_id and case_ids. Empty case_ids runs all existing scripts under tests/<requirement_id>/, not the full source expected_units set. Script paths are tests/<requirement_id>/<case_id>.py."
       items:
         type: object
         properties:
@@ -71,37 +67,36 @@ params_schema:
     plan_part_id:
       type: string
       maxLength: 80
-      description: testing_plan分项ID；使用workflow_get.recovery.next_actions的冻结run配方，不自行减少组合或替换SHA
+      description: "testing_plan part ID. Use the frozen run recipe from workflow_get.recovery.next_actions; do not reduce combinations or replace the SHA."
     workflow_id:
       type: string
-      description: 正式脚本执行的 Agent workflow id。只要传了 script_targets 就必填：服务端用 case_source_read
-        的成功回执、锁定的 expected_units 和项目一致性做硬门禁，未绑定或 case_ids 越界直接拒绝本次下发。
+      description: "Agent workflow ID for formal script execution; required whenever script_targets is provided. The server hard-gates on a successful case_source_read receipt, locked expected_units, and project consistency. Missing bindings or out-of-scope case_ids reject dispatch."
     case_wall_budget_sec:
       type: integer
       minimum: 0
       maximum: 86400
-      description: 单例总预算秒，0使用脚本规划预算。
+      description: "Total per-case budget in seconds; 0 uses the script-planned budget."
     run_wall_budget_sec:
       type: integer
       minimum: 0
       maximum: 86400
-      description: 全任务SLA秒，含调度等待；0在准入事务内按实际保留lane估算，未知时按1路。
+      description: "Whole-task SLA in seconds, including scheduling waits. 0 estimates from actually reserved lanes within the admission transaction; assume one lane if unknown."
     max_parallelism:
       type: integer
       minimum: 0
       maximum: 64
-      description: 每个Web目标并发上限；矩阵默认4，实际受lane与账号资源限制。
+      description: "Concurrency limit per Web target; matrix default is 4, constrained by actual lanes and account resources."
     phase_budgets:
       type: object
       maxProperties: 64
       additionalProperties: {type: integer, minimum: 1, maximum: 86400}
-      description: 阶段预算秒，脚本case.flow.phase启用；不替代单例或任务总预算。
+      description: "Stage budgets in seconds, enabled by script case.flow.phase; do not replace per-case or whole-task budgets."
     case_matrix:
       type: object
-      description: 显式数据矩阵，按用例ID或脚本路径映射到[{id, inputs}]。每行独立执行和报告，不默认展开全部维度组合。
+      description: "Explicit data matrix mapping case IDs or script paths to [{id, inputs}]. Each row runs and reports independently; no automatic Cartesian expansion."
     case_inputs:
       type: object
-      description: 按 case_id 或脚本路径传入业务对象与 account_id，禁止传凭据；每例 16KiB，总共 64KiB。
+      description: "Business objects and account_id keyed by case_id or script path; credentials are prohibited. Limit 16 KiB per case and 64 KiB total."
     debug_origin:
       type: object
       additionalProperties: false
@@ -113,7 +108,7 @@ params_schema:
       required:
       - session_id
       - checkpoint_id
-      description: 引用已结束调试的路径验证检查点，须同时传完整 commit SHA 与相同 script_targets；Scout 在设备动作前核对源码版本。
+      description: "Reference a path-validation checkpoint from ended debugging. Also pass the full commit SHA and identical script_targets. Scout checks the source revision before device actions."
     source_context:
       type: object
       properties:
@@ -131,14 +126,13 @@ params_schema:
       - purpose
     revision:
       type: string
-      description: 脚本所在的 git 提交 SHA，必须已 push 到项目仓库。Nexus 不校验，原样交给 Scout；Scout 自己拉取仓库，在该提交上读脚本，远端找不到由
-        Scout 返回 revision_missing，不回退到分支最新。不传则 Scout 取分支最新。
+      description: "Git commit SHA containing the scripts; must already be pushed to the project repository. Nexus forwards it without validation. Scout fetches the repository and reads scripts at that commit; if unavailable, Scout returns revision_missing without falling back to the latest branch. Omit to use the latest branch revision."
     quality_baseline_id:
       type: string
-      description: 可选：明确发布的质量基线。要求端、环境、surface、脚本 commit 匹配；不验证被测构建。
+      description: "Optional explicitly published quality baseline. Requires matching platform, environment, surface, and script commit; does not verify the tested build."
     quality_context_id:
       type: string
-      description: 可选：同基线的固定上下文包 ID。
+      description: "Optional fixed context-package ID from the same baseline."
   required:
   - app_id
 param_resolvers:

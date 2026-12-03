@@ -1,6 +1,6 @@
 id: quality.requirement.documents
-title: 需求资料关系
-description: 查询需求的多份资料、各端范围及尚未读取的历史链接。
+title: "List requirement material relations"
+description: "Query a requirement's material links, per-platform scope, and unread historical links."
 route: GET /project/{project_id}/quality/requirements/{requirement_id}/documents
 risk: read
 async: false

@@ -1,7 +1,7 @@
 """Document revisions retain exact text and structured source rows."""
 from copy import deepcopy
 from sqlalchemy import text
-from mino_nexus.contract.quality import bounded, digest, now
+from mino_nexus.contract.quality import bounded, digest, now, QualityError
 from mino_nexus.core.database import session_scope
 from mino_nexus.core.ids import prefixed
 from mino_nexus.models.doc_library import DocSource, DocChunk
@@ -63,7 +63,11 @@ def register(project_id, body, *, original=None, filename=''):
 
 def _register(project_id, body, source_id, *, original=None, filename=''):
     doc_store.ensure_fts()
-    value = body.model_dump()
+    # New optional assembly fields must not alter legacy idempotency hashes.
+    value = body.model_dump(exclude={'content_offset', 'content_total_chars', 'content_sha256'})
+    if body.content_offset is not None:
+        value.update(content_offset=body.content_offset, content_total_chars=body.content_total_chars,
+                     content_sha256=body.content_sha256)
     bounded(value)
     import hashlib
     file_type = doc_ingest.detect_file_type(filename) if original is not None else 'md'
@@ -101,6 +105,30 @@ def _register(project_id, body, source_id, *, original=None, filename=''):
                 raise ValueError('document_revision_conflict')
         elif body.expected_revision:
             raise ValueError('document_revision_conflict')
+        if body.content_offset is not None:
+            offset = body.content_offset
+            prior_text = previous.content if previous and offset else ''
+            if offset != len(prior_text):
+                raise QualityError('document_chunk_offset_conflict', expected_offset=len(previous.content) if previous else 0,
+                                   received_offset=offset)
+            manifest = {'total_chars': body.content_total_chars, 'sha256': body.content_sha256}
+            old = (previous.provenance or {}).get('content_assembly') if previous else None
+            if offset and (not old or any(old.get(k) != v for k, v in manifest.items())
+                           or previous.source_url != body.source_url):
+                raise ValueError('document_chunk_manifest_conflict')
+            content = prior_text + body.content
+            bounded({'content': content})
+            if not body.content or len(content) > body.content_total_chars:
+                raise ValueError('document_chunk_size_invalid')
+            finished = len(content) == body.content_total_chars
+            if finished and hashlib.sha256(content.encode('utf-8')).hexdigest() != body.content_sha256:
+                raise ValueError('document_content_hash_mismatch')
+            if body.completeness == 'complete' and not finished:
+                raise QualityError('document_content_incomplete', total_chars=body.content_total_chars,
+                                   received_chars=len(content), missing_ranges=[[len(content), body.content_total_chars]])
+            manifest.update(received_chars=len(content), verified=finished)
+            retained = content.encode('utf-8')
+            provenance.update(content_assembly=manifest, original_hash=hashlib.sha256(retained).hexdigest())
         hashed = digest({'title': body.title, 'url': body.source_url, 'content': content,
             'table': body.table, 'completeness': body.completeness, 'provenance': provenance})
         if previous and previous.content_hash == hashed:
@@ -177,9 +205,11 @@ def attach(project_id, requirement_id, body):
         existing = db.query(RequirementDocument).filter_by(requirement_uid=req.uid,
             document_id=revision.document_id, role=body.role).one_or_none()
         if existing and existing.state == 'active' and existing.revision_id == revision.id and existing.app_ids == apps and existing.relation == body.relation:
-            return {'id': existing.id, 'revision_id': revision.id, 'role': body.role, 'app_ids': apps}
+            return binding_public(db, existing, revision)
         if existing and body.expected_revision_id != existing.revision_id:
-            raise ValueError('document_binding_conflict')
+            raise QualityError('document_binding_conflict', expected_revision_id=existing.revision_id,
+                received_expected_revision_id=body.expected_revision_id, requested_revision_id=revision.id,
+                hint='读取当前绑定，传 expected_revision_id 后显式重绑；已发布基线不变。')
         if existing is None and body.expected_revision_id:
             raise ValueError('document_binding_conflict')
         if existing is None:
@@ -190,7 +220,16 @@ def attach(project_id, requirement_id, body):
         else:
             existing.revision_id, existing.app_ids = revision.id, apps
             existing.relation, existing.state = body.relation, 'active'
-        return {'id': existing.id, 'revision_id': revision.id, 'role': body.role, 'app_ids': apps}
+        return binding_public(db, existing, revision)
+
+
+def binding_public(db, link, revision):
+    latest = db.query(DocumentRevision).filter_by(project_id=revision.project_id,
+        document_id=revision.document_id).order_by(DocumentRevision.revision.desc()).first()
+    return {'id': link.id, 'revision_id': revision.id, 'role': link.role, 'app_ids': link.app_ids,
+        'stale': latest.id != revision.id, 'latest_revision_id': latest.id,
+        'latest_revision': latest.revision, 'expected_revision_id': revision.id,
+        'rebind_required': latest.id != revision.id, 'binding_policy': 'explicit_revision_pin'}
 
 
 def links(project_id, requirement_id):
@@ -201,7 +240,8 @@ def links(project_id, requirement_id):
         for link in db.query(RequirementDocument).filter_by(requirement_uid=req.uid, state='active'):
             revision = db.get(DocumentRevision, link.revision_id)
             values.append({**public(revision), 'link_id': link.id, 'role': link.role,
-                'app_ids': link.app_ids, 'relation': link.relation})
+                'app_ids': link.app_ids, 'relation': link.relation,
+                **{k: v for k, v in binding_public(db, link, revision).items() if k not in {'id'}}})
         return {'items': values, 'legacy_documents': deepcopy((req.metadata_json or {}).get('legacy_documents') or [])}
 
 

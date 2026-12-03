@@ -70,7 +70,7 @@ def main():
             with patch.object(rMcp, 'all_tools', return_value=[]):
                 specs = rMcp._catalog_payload()
                 forward = next(spec for spec in specs if spec['name'] == 'nexus_forward')
-                assert 'plugin.im.' not in forward['description'] and '已移除' in forward['description']
+                assert 'plugin.im.' not in forward['description'] and 'have been removed' in forward['description']
         print('PASS: 7 retired HTTP requests return 410 without dependencies; historical text preserved; retired IM has no retry; preferences and MCP specs verified')
 
 

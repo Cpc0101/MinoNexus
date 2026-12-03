@@ -1,10 +1,7 @@
 id: node.channel_program
 version: 1
-title: 安装或更新渠道程序
-description: >-
-  把安装或更新渠道程序转成该用户当前在线节点的下载中心请求。
-  允许 chromium、adb.keyboard，以及 Appium（tool_id 为 appium）。
-  Nexus 不下载、不保存安装包，也不接受临时地址。
+title: "Install or update a channel program"
+description: "Submit channel-program installation/update to the current user's online node download center. Supports chromium, adb.keyboard, and Appium (tool_id=appium). Nexus neither downloads nor stores packages and rejects temporary URLs."
 route: POST /runtime/channel-programs/install
 risk: write
 async: false
@@ -17,11 +14,11 @@ params_schema:
       type: string
       minLength: 1
       maxLength: 128
-      description: 已认证用户名下、当前在线的节点
+      description: "Currently online node owned by the authenticated user."
     tool_id:
       type: string
       enum: [chromium, adb.keyboard, appium]
-      description: 渠道程序。appium 是本批新增项
+      description: "Channel program; appium is the newly added option."
     action:
       type: string
       enum: [install, update]
@@ -29,7 +26,7 @@ params_schema:
     operation_id:
       type: string
       maxLength: 100
-      description: 稳定任务标识。重试沿用同一个，避免重复安装
+      description: "Stable task ID. Retain it on retries to avoid duplicate installation."
   required: [node_id, tool_id]
 result_pick: [data]
 surfaces: [mcp]

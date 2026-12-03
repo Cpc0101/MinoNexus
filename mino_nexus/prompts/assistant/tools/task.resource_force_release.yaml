@@ -1,6 +1,6 @@
 id: task.resource_force_release
-title: 强制释放任务执行资源
-description: 仅释放本人已结束任务的账号租约、设备租约和槽位，不修改业务结论、不重放动作。用于 run/debug 租约残留或过期回收之外的受控人工处置；仍须持久停止证据；仅有终态或 TTL 过期不得释放。
+title: "Force-release task execution resources"
+description: "Release account/device leases and slots only for the current account's ended tasks without changing business verdicts or replaying actions. For controlled human handling of residual run/debug leases beyond expiration recovery. Persistent stop evidence remains required; terminal status or expired TTL alone never permits release."
 route: POST /case-runner/tasks/{task_id}/resources/force-release
 risk: write
 async: false
@@ -15,12 +15,12 @@ params_schema:
       type: string
       minLength: 3
       maxLength: 500
-      description: 强制释放原因，写入资源审计日志。
+      description: "Reason for force release, stored in resource audit logs."
     request_id:
       type: string
       maxLength: 160
       default: ""
-      description: 可选的幂等请求标识；重复释放不会重复写日志。
+      description: "Optional idempotent request ID; repeated releases do not duplicate logs."
   required:
   - task_id
   - reason

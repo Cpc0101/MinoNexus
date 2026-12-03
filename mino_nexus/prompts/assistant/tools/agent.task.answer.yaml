@@ -1,6 +1,6 @@
 id: agent.task.answer
-title: 回答 Agent 问题
-description: 持久化用户答案，不自动宣称Agent已读取或问题已解决；外部Agent需get读取并acknowledge。
+title: "Answer an Agent question"
+description: "Persist the user answer without claiming the Agent has read it or the issue is resolved. External agents must read it with get and acknowledge it."
 route: POST /assistant/agent-tasks/{task_id}/answer
 risk: write
 async: false

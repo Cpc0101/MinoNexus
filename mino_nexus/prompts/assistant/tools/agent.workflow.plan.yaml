@@ -1,6 +1,6 @@
 id: agent.workflow.plan
-title: 绑定业务校验对象
-description: 按锁定原文逐 atom 记录真实观察对象、字段、先行触发和审核来源；关键知识须绑定到业务预期。首次正式准入后不可改计划，不能把计划记录当执行证据。
+title: "Bind business validation objects"
+description: "For each atom in the locked source, record actual observation objects, fields, prerequisite triggers, and review provenance. Bind critical knowledge to business expectations. Plans are immutable after first formal admission and are not execution evidence."
 route: POST /assistant/workflows/{workflow_id}/plan
 risk: write
 async: false

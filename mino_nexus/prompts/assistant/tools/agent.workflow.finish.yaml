@@ -1,6 +1,6 @@
 id: agent.workflow.finish
-title: 记录 Agent 调查结果
-description: 保存调查事实、coverage、耗时和结构化help_request；求助仅用于blocked/deferred，列出缺口、已查来源和受影响原文ID。返回requires_visible_receipt时立即在对话输出，不等最终报告。verification complete必须引用本人原Scout任务，服务端核验该用例所有设备执行的封存原文断言、覆盖与上下文；局部通过、调试或准备不计正式通过。
+title: "Record Agent investigation results"
+description: "Save investigation facts, coverage, elapsed time, and structured help_request. Help is allowed only for blocked/deferred and must list gaps, checked sources, and affected source IDs. If requires_visible_receipt is returned, post it immediately in the conversation rather than waiting for the final report. verification complete must reference the current account's original Scout task; the server verifies sealed source assertions, coverage, and context across all devices for that case. Partial passes, debug, or preparation do not count as formal passes."
 route: POST /assistant/workflows/{workflow_id}/finish
 risk: write
 async: false

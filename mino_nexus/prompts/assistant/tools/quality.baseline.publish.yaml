@@ -1,6 +1,6 @@
 id: quality.baseline.publish
-title: 固定业务测试基线
-description: 发布提测前设计基线时传 kind=design、analysis_summary 及应用/平台/可选渠道，不传脚本 SHA、环境或构建。省略 kind 沿用执行基线原有参数。两者固定资料、规则和用例修订，不代表已执行。
+title: "Freeze a business testing baseline"
+description: "To publish a prerelease design baseline, pass kind=design, analysis_summary, and application/platform/optional channel; omit script SHA, environment, and build. Omitting kind retains execution-baseline parameters. Both kinds freeze materials, rules, and case revisions without proving execution."
 route: POST /project/{project_id}/quality/requirements/{requirement_id}/baselines
 risk: write
 async: false
@@ -130,7 +130,7 @@ params_schema:
     expected_design_baseline_id:
       type: string
       maxLength: 200
-      description: 当前需求最新设计基线 ID；空字符串要求尚无设计基线。
+      description: "Latest design-baseline ID for the requirement; an empty string requires that none exists."
     case_revision_ids:
       type: object
       maxProperties: 10000

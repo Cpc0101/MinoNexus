@@ -1,6 +1,6 @@
 id: quality.memory.list
-title: 团队记忆列表
-description: 按项目、功能、需求、类型和状态读取团队记忆。pending/observation 不可作为当前规范预期。
+title: "List team memories"
+description: "Read team memories by project, feature, requirement, type, and status. pending/observation cannot define current normative expectations."
 route: GET /project/{project_id}/quality/memories
 risk: read
 async: false

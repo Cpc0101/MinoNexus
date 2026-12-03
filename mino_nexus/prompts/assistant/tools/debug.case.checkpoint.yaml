@@ -1,7 +1,7 @@
 {
   "id": "debug.case.checkpoint",
-  "title": "记录用例编写阶段",
-  "description": "记录 draft/implemented/path_validated 与源码版本。完整实现须通过静态检查；路径验证须引用同版本同路径的成功执行请求。阶段不代表正式通过。",
+  "title": "Record case-authoring stage",
+  "description": "Record draft/implemented/path_validated and source revision. Complete implementation requires static checks; path validation must reference a successful execution request for the same revision/path. Stage completion is not a formal pass.",
   "route": "POST /case-runner/debug/{session_id}/checkpoint",
   "risk": "write",
   "async": false,

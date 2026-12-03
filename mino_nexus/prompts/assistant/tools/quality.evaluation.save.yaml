@@ -1,6 +1,6 @@
 id: quality.evaluation.save
-title: 记录质量对照评测
-description: 从人工标签计算直接可用率、关键规则覆盖和变更影响召回；模型/配置不一致时不归因于记忆。声明知识截止时间以检查时间泄漏，结果不是业务测试判定。
+title: "Record a comparative quality evaluation"
+description: "Calculate direct usability, critical-rule coverage, and change-impact recall from human labels. Do not attribute model/configuration differences to memory. Declare the knowledge cutoff to check temporal leakage; results are not business test verdicts."
 route: POST /project/{project_id}/quality/evaluations
 risk: write
 async: false

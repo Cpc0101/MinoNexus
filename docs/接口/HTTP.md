@@ -787,7 +787,7 @@ Agent任务与测试工作流、Scout执行任务分开。真源是 agent_tasks 
 | 方法 | 路径 | 契约 |
 |---|---|---|
 | GET | `/assistant/agent-tasks` | 当前账号列表；project_id 可选、limit≤100、offset、view=tasks/calls/all（默认业务 tasks 排除 tool_call）；活跃业务优先；返回真实 total；无项目表示本人全部，不混入他人 |
-| GET | `/assistant/agent-tasks/{task_id}` | reported_status/status、当前动作、真实心跳、活跃调用、问题与关联；active 状态按宽限派生 unknown（running 600 秒、waiting_tool 90 秒），保留 last_heartbeat_at/reported_status/liveness/heartbeat_state/heartbeat_grace_sec |
+| GET | `/assistant/agent-tasks/{task_id}` | lifecycle_status/runtime_status/task_outcome 与兼容 reported_status/status；当前动作、真实心跳、调用回执、问题与关联；active 状态按宽限派生 unknown（running 600 秒、waiting_tool 90 秒），旧调用不豁免超时；保留 last_heartbeat_at/liveness/heartbeat_state/heartbeat_grace_sec |
 | GET | `/assistant/agent-tasks/{task_id}/events` | limit≤200；缺省最近事件倒序；before_seq 读取更早，after_seq 读取之后事件升序；两游标不能同时使用 |
 | POST | `/assistant/agent-tasks/{task_id}/start` | title/project_id/scope/environment；外部Agent任务登记，重复ID不得改变身份；项目必须真实可见 |
 | POST | `/assistant/agent-tasks/{task_id}/event` | event_id/summary/status/evidence/phase/next_action/scope/environment/startup_delivered；当前动作、等待、暂停、结束等显式客户端事件；活跃工具未核对不能宣称结束 |
@@ -803,7 +803,13 @@ Nexus内置Agent由 handle_utterance / continue_request / run_tool 的真实执�
 
 外部MCP：先 agent_task_start；后续工具 inputSchema 提供 agent_task_id，可关联真实调用。该字段在MCP入口提取，不传入原业务API。测试及工作流入口未传业务 agent_task_id 时返回 agent_task_binding_required，未声明发送时返回 agent_task_startup_required；只读非门禁调用未传时生成 source=tool_call 的诊断记录，不归并令牌下的不同聊天，不声明客户端其他活动。MCP内容JSON返回 agent_task_id；转发入口同样记录。get/list/heartbeat等 Agent管理工具本身不产生伪业务活动。
 
-记录不保存完整参数、模型私密思维链或Scout图片。工具回执保存起止、耗时、状态码、reason_code、已核实对象引用；调用返回成功不代表测试通过。外部客户端本地分析、写文件和其他工具必须显式上报，不由workflow记录推断。服务端不能擅自唤醒外部Agent。
+记录不保存完整参数、模型私密思维链或Scout图片。工具回执保存起止、耗时、状态码、reason_code、已核实对象引用；调用返回成功不代表测试通过。外部客户端本地分析、写文件和其他工具必须显式上报；工作流观测只能标识阶段已开始，不能证明本地操作或阶段完成。服务端不能擅自唤醒外部Agent。
+
+任务生命周期 `lifecycle_status=not_started|running|paused|ended` 独立于执行动态 `runtime_status`；start 即进入 running。工具等待、等待回答及会话失联不自动暂停或结束。只有显式 paused/running 事件暂停/恢复；省略 status 的进度事件、问题及工具回调不恢复已暂停任务。终态 `task_outcome=completed|failed|cancelled` 单独保留结果，已结束不等于测试通过。旧记录按原始 status/started_at 兼容投影，不需迁移；status/reported_status 仍供原消费者使用。列表（含 summary）与需求节点中的 Agent 条目同样返回三个字段，Scout 执行任务仍使用自身执行/结果状态。
+
+`in_flight_tools` 只包含心跳未过期且调用起始时间有效的未返回调用；其余保留在 `active_calls` 并以 `unconfirmed_tools` 标识。心跳过期的外部任务为 running + waiting_agent（待接管），`resume_required=true`，不自动唤醒、清除回执、重放请求、取消执行或释放资源。
+
+活动计划只包含本任务显式登记的阶段，不补齐通用流水线。省略 `activity_status` 的有效 phase 事件在前置依赖均已显式 completed 时记录该阶段 running；不推断前置完成。旧 phase 上报、活跃 workflow attempt、draft action 或正式 Scout 执行可以只读投影当前阶段 running，并返回 `status_source`（phase_report/workflow_attempt/workflow_draft/scout_execution）；权威活动账本返回 activity_event。观测投影不修改依赖或完成门禁，未开始的 execute_only 默认阶段不投影成已开始。`activity_status=completed|failed` 仍必须显式上报且符合活动迁移。
 
 外部 Agent 关联工作流时，failed/cancelled 终态先要求阶段报告，completed 要求封存最终报告。`completed` 另要求每个关联工作流 `coverage.testing_closed=true`、无未知写入且交付不是 `delivered_with_gaps`；待执行、待修脚本和可建立前置不能标完成。`delivered_with_findings` 可完成整项处理但不表示全通过，`all_verified` 仍单独核对。`failed` / `cancelled` 可保留有缺口的阶段报告，不能封存为完整判定。门禁仅约束服务端状态，不证明外部聊天已显示报告，也不能拦截客户端自行输出的收尾文字。
 
@@ -815,7 +821,7 @@ start 后客户端立即可见发送 startup_message，再 event(startup_deliver
 
 presentation 只读取同账号显式关联的工作流和执行记录，提供 scope/environment/phase_label/action/next_action/workflows/execution。完整范围覆盖与最近执行结果分开。工具调用仅变更活跃调用与真实心跳，不覆盖业务动作；问题未回答或答案未读取时保留等待状态。客户端本地未上报的动作始终未知。
 
-需求看板只读展示真实阶段，多个任务阶段并存时逐项展示，不把最高阶段冒充整端完成。waiting_agent 展示“已回答 · Agent 未读取”并给出原任务续接消息；服务端不自动唤醒外部客户端。独立调用诊断 API 保留，Workbench 不再提供独立入口；应用逻辑路由保留但主导航隐藏。
+需求看板只读展示真实阶段，多个任务阶段并存时逐项展示，不把最高阶段冒充整端完成。Agent 主徽标只展示任务生命周期；等待工具/回答、待续接/接管放在执行动态与诊断，结束结果单独展示。已回答未读取给出原任务续接消息，失联给出接管消息；服务端不自动唤醒外部客户端。独立调用诊断 API 保留，Workbench 不再提供独立入口；应用逻辑路由保留但主导航隐藏。
 
 Nexus 新任务创建时间携带 UTC 偏移。旧生产镜像（python:slim 默认 UTC）无偏移的 Nexus 顶层任务时间按 UTC 只读投影；开发环境需显式 MINO_NEXUS_LEGACY_TIMEZONE，否则不猜时区。不解释 Scout 原始记录的无时区值。Workbench 已知偏移的时间统一展示 Asia/Shanghai。
 
@@ -919,3 +925,20 @@ scope条件不全不共享；候选/批准/失效不计业务PASS，affected_uni
 - 评审和变更不修改当前原文或业务 PASS。有效批准只提供另建基线上下文。误阻塞／漏报率分别使用已评审阻塞／缺陷比较样本作分母，未提供样本返回 null。Workbench 写操作不自动重试；受理结果未知时保留原 request_id，先读评审历史核对；明确422拒绝后允许修改。
 
 内部评审同时保存被评审修订和内容hash；批准／驳回／撤销后的对象不允许原地换实际观察或映射，必须建立新校准记录。自动依赖审计达到容量上限时不阻断读取或新事实失效投影，`calibration_metrics.dependency_audit_truncated=true` 明确表示审计详情不完整，旧审计不被覆盖。
+
+
+## 自动任务列回写（执行与调试）
+
+正式派单与 `task_sheet_results` outbox 同事务保存；后台通过原来源绑定的 Scout 飞书 CLI 创建结果列并写回，不在 `record.sync` 回调中等待远端写入。
+
+- 正式执行表头为执行任务 `task_id`；调试表头为 `task_id（调试）`。这里不是 Agent 看板 ID。调试标记只出现在表头，各行不重复“调试”或“非正式结果”。
+- 使用完整 used range 的最右列之后插入一列，保留中间空列及所有历史结果。一个任务只创建一次；同一调试任务多次执行同一用例复用该列、更新同一单元格。
+- `debug.case.execute` 增加 `workflow_id/case_id`，分别绑定已锁定工作流与源用例编号，不能使用调试会话的占位编号 `debug`。这些字段只供 Nexus 映射，不下发 Scout。MCP 要求明确提供；旧 HTTP 无绑定调用仍兼容，但返回 `debug_sheet_case_binding_required`，不猜测源行。
+- 状态、原因代码、失败检查项的预期/实际及反馈放在一个结果单元格内，保留换行、自动换行、顶部对齐。通过绿底、失败红底、跳过黄底；阻塞、取消、仅观察和证据不足另标真实状态并使用黄底，不能假称跳过或通过。
+- 正式绿色沿用完整封存断言/原文覆盖门禁；调试绿色仅表示该请求的有效调试断言通过，不计正式通过率。调试整会话结束或仅观察完成不会产生绿色。
+- `GET /case-runner/tasks/{task_id}/sheet-results` / MCP `task_sheet_results`：本人任务的列与逐条结果回执，包含 pending/ready/confirmed/blocked/unbound/unknown 及具体原因；无需执行或恢复业务任务。
+- `POST /case-runner/tasks/{task_id}/sheet-results/reconcile` / MCP `task_sheet_reconcile`：只读核验原表已提交内容与样式，不重放插列或写入。writing/unknown 未解决之前，后续结果不能越过同一槽位。
+
+原文映射、源快照、目标及正式结论不变。源失效、截断、错表/错行、原文变化、人工写入的非托管反馈均显式阻塞。列插入/表头写入及值/样式不是跨远端事务；中断或 ACK 丢失时只读对账，不能凭空加第二列。文件源需已有审计过的等价飞书输出绑定；没有物理行绑定就返回未绑定，不替换原输入锁。
+
+验证：`python -B tools/check_task_sheet_results.py`，只使用临时库和模拟认证飞书插件，不代表业务用例或真实飞书表已验收。

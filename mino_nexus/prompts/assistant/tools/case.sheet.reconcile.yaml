@@ -1,6 +1,6 @@
 id: case.sheet.reconcile
-title: 查找或只读核对原飞书回写回执
-description: 不发起任何飞书写入。未收到回写 ID 时先按原 workflow 与用例列出回执；再带 writeback_id 核对编号、结果值和颜色。
+title: "Find or reconcile original Feishu writeback receipts read-only"
+description: "Never initiates Feishu writes. If no writeback ID was received, list receipts by original workflow/case first; then pass writeback_id to reconcile case numbers, result values, and colors."
 route: GET /assistant/workflows/{workflow_id}/sheet-writeback/{case_id}
 risk: read
 async: false

@@ -37,6 +37,8 @@ class DebugStartRequest(BaseModel):
 class DebugControlRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client_request_id: str = ""
+    workflow_id: str = ""
+    case_id: str = ""
     code: str = ""
     script_path: str = ""
     workspace_hash: str = ""
@@ -420,13 +422,36 @@ def get_task(task_id: str, _sess: dict = Depends(current_session)):
     return ok(run_store.to_task_json(doc))
 
 
+@router.get("/tasks/{task_id}/sheet-results")
+def task_sheet_results(task_id: str, _sess: dict = Depends(current_session)):
+    from mino_nexus.assistant.task_sheet_results import get_status
+    from mino_nexus.platform.identity import require_user_id
+    try:
+        return ok(get_status(require_user_id(), task_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/tasks/{task_id}/sheet-results/reconcile")
+def reconcile_task_sheet_results(task_id: str, _sess: dict = Depends(current_session)):
+    from mino_nexus.assistant.task_sheet_results import get_status
+    from mino_nexus.platform.identity import require_user_id
+    try:
+        return ok(get_status(require_user_id(), task_id, reconcile=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.get("/tasks/{task_id}/snapshot")
 def task_snapshot(task_id: str, status: str = "", phase: str = "", phase_status: str = "", offset: int = Query(0, ge=0),
                   limit: int = Query(20, ge=1, le=200), view: str = Query("page", pattern="^(summary|page)$"), _sess: dict = Depends(current_session)):
     from mino_nexus.casework.task_snapshot import snapshot
     doc = run_store.get(task_id)
     if doc is None:
-        raise HTTPException(status_code=404, detail="task_not_found")
+        raise HTTPException(status_code=404, detail={'reason_code': 'task_not_found',
+            'task_id_kind': 'scout_execution_task_id',
+            'hint': 'task_id 不是 Agent 看板 ID；若传入 agent_task_id，请用 agent_task_get(task_id=该 ID)。',
+            'agent_task_id_semantics': 'agent_task_id 只绑定所属看板，task_id 仍须来自原 Scout 派发回执。'})
     try:
         return ok(snapshot(doc, status=status, phase=phase, phase_status=phase_status, offset=offset, limit=limit, view=view))
     except ValueError as exc:

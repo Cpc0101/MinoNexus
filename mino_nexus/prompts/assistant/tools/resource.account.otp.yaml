@@ -1,10 +1,6 @@
 id: resource.account.otp
-title: 统一获取账号验证码
-description: >-
-  在指定应用范围内按 account_id 统一解析本次验证码：账号固定 OTP -> 项目环境 otp.fixed ->
-  Gmail 收件箱（当前用户 Scout 节点）-> 人工。只返回本次 code/source/requires_human/hint，
-  不返回账号密码。没有固定码、没有 Gmail 收件箱、也没有真实短信读取通道时，不会伪造验证码；
-  requires_human=true 时必须让用户从手机短信或邮箱读出后填写。
+title: "Resolve the current account OTP"
+description: "Resolve the current OTP by account_id within application scope: account fixed OTP -> project environment otp.fixed -> Gmail inbox on the current user's Scout -> human input. Return only this code/source/requires_human/hint, never account passwords. Without a fixed code, Gmail inbox, or real SMS channel, do not fabricate a code. When requires_human=true, the user must read it from phone SMS/email and enter it."
 route: POST /project/{project_id}/resources/accounts/{account_id}/otp
 risk: read
 async: false
@@ -14,31 +10,31 @@ params_schema:
   properties:
     project_id:
       type: string
-      description: 项目 id 或项目名
+      description: "Project ID or name."
     account_id:
       type: string
-      description: 账号 id，来自 resource.account.list
+      description: "Account ID from resource.account.list."
     app_id:
       type: string
       minLength: 1
       maxLength: 80
-      description: 必填；先校验账号在该应用的生效范围内，再解析验证码
+      description: "Required; verify the account's application scope before resolving the OTP."
     env_profile:
       type: string
-      description: 环境 key；省略时用账号行的 env，再缺省 test
+      description: "Environment key; defaults to the account row's env, then test."
     env_surface:
       type: string
-      description: 渠道 key；用于 channel_secrets 覆盖，例如 Agent/macagent 对应的渠道
+      description: "Channel key for channel_secrets overrides, such as the channel corresponding to Agent/macagent."
     node_id:
       type: string
-      description: 可选；持有 Gmail 配置的本人 Scout 节点 id
+      description: "Optional owned Scout node ID holding Gmail configuration."
     sn:
       type: string
-      description: 可选；优先传 device.list 返回的应用级逻辑 SN，也可传 physical_sn，用于定位 Gmail 节点。不要自行拼接。
+      description: "Optional; prefer the application-level logical SN from device.list, or physical_sn, to locate the Gmail node. Do not construct it."
     since_ts:
       type: number
       minimum: 0
-      description: 可选；只查该 Unix 秒之后的邮件
+      description: "Optional; read only emails after this Unix timestamp in seconds."
     lookback_seconds:
       type: integer
       minimum: 10
@@ -49,7 +45,7 @@ params_schema:
       minimum: 1000
       maximum: 45000
       default: 15000
-      description: Gmail 等待窗口；固定码/人工路径不等
+      description: "Gmail wait window; fixed-code and human-input paths do not wait."
     poll_interval_ms:
       type: integer
       minimum: 500
@@ -60,11 +56,11 @@ params_schema:
       maxItems: 20
       items:
         type: string
-      description: 可选；覆盖项目环境的发件人白名单
+      description: "Optional override of the project environment sender allowlist."
     subject_contains:
       type: string
       maxLength: 200
-      description: 可选；覆盖项目环境的主题过滤
+      description: "Optional override of the project environment subject filter."
   required:
   - project_id
   - account_id

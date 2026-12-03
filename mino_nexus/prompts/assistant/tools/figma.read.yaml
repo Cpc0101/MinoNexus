@@ -1,12 +1,7 @@
 id: figma.read
 version: 1
-title: 读取 Figma 设计与原型
-description: >-
-  通过本人 Scout 的只读 Figma API 读取设计资料。index 返回页面/顶层节点目录和固定 version；
-  index 的 section=flow_starting_points 读取页面级原型起点；complete 是本节分页结束，不表示全文件。
-  snapshot 必须选择节点，用相同 version 按 nodes/interactions/flow_starting_points/gaps 分页；
-  images 必须给节点与固定 version，返回临时 PNG 渲染链接，不是被测应用截图。
-  不从未配置的原型推断点击路径、权限、业务规则或运行通过；保存资料修订使用 quality.document.figma。
+title: "Read Figma designs and prototypes"
+description: "Read design materials through the owned Scout's read-only Figma API. index returns pages/top-level nodes and a fixed version. index section=flow_starting_points reads page-level prototype starts. complete means that section's pagination ended, not the entire file. snapshot requires selected nodes and the same version, paginated by nodes/interactions/flow_starting_points/gaps. images requires nodes and a fixed version; returned temporary PNG render URLs are design images, not target-application screenshots. Do not infer click paths, permissions, business rules, or execution passes from unconfigured prototypes. Save material revisions with quality.document.figma."
 route: POST /runtime/figma/read
 risk: read
 async: false
@@ -21,7 +16,7 @@ params_schema:
     file_key: {type: string, maxLength: 128}
     node_ids: {type: array, items: {type: string}, maxItems: 20}
     version: {type: string, maxLength: 128}
-    cursor: {type: string, maxLength: 128, description: versions 返回的 next_cursor；当前页读完后传 cursor 并把 offset 归零}
+    cursor: {type: string, maxLength: 128, description: "next_cursor from versions. After reading the current page, pass cursor and reset offset to zero."}
     section: {type: string, enum: [nodes, interactions, flow_starting_points, gaps], default: nodes}
     offset: {type: integer, minimum: 0, default: 0}
     limit: {type: integer, minimum: 1, maximum: 50, default: 20}

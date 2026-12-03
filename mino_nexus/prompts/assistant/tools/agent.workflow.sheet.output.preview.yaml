@@ -1,6 +1,6 @@
 id: agent.workflow.sheet.output.preview
-title: 只读预览同一工作流的等价飞书输出绑定
-description: 比较原不可变输入与成功当前 sheets snapshot 的完整 case ID、原文和物理排序；核验原 task scope 及执行已停止且无未知写。返回 proof_hash 和 expected_revision，不替换输入锁，不初始化新工作流，不派发或写表。
+title: "Preview an equivalent Feishu output binding read-only"
+description: "Compare the original immutable input with a successful current sheets snapshot using the full case-ID set, source text, and physical order. Verify original task scope, stopped execution, and absence of unknown writes. Return proof_hash and expected_revision without replacing the input lock, initializing a workflow, dispatching, or writing sheets."
 route: POST /assistant/workflows/{workflow_id}/sheet-output/preview
 risk: read
 async: false
@@ -9,8 +9,8 @@ params_schema:
   additionalProperties: false
   properties:
     workflow_id: {type: string, minLength: 1, maxLength: 128}
-    task_id: {type: string, minLength: 1, maxLength: 128, description: 原 scope 关联的业务 Agent task ID}
-    output_read_id: {type: string, minLength: 1, maxLength: 128, description: 请求输出表的成功完整且当前的 source read ID}
+    task_id: {type: string, minLength: 1, maxLength: 128, description: "Business Agent task ID linked to the original scope."}
+    output_read_id: {type: string, minLength: 1, maxLength: 128, description: "Successful, complete, current source read ID for the requested output sheet."}
   required: [workflow_id, task_id, output_read_id]
 result_pick: [data]
 card: answer

@@ -1,7 +1,6 @@
 id: quality.context.build
-title: 构建业务上下文包
-description: 按明确端、环境、构建与基线固定规则、资料、用例、适用记忆和缺口；Figma 设计节点、原型交互和缺口进入独立设计分区，不当作运行验证或业务规则。所有关键规则加载，不做语义 Top-K 裁剪。design 与 convert_existing
-  分开，后者不能扩原文范围。
+title: "Build a business context package"
+description: "Freeze rules, materials, cases, applicable memories, and gaps for explicit platform/environment/build/baseline. Figma design nodes, prototype interactions, and gaps belong in a separate design section, not runtime verification or business rules. Load every critical rule without semantic Top-K pruning. Separate design from convert_existing; conversion cannot expand source scope."
 route: POST /project/{project_id}/quality/requirements/{requirement_id}/context
 risk: write
 async: false
