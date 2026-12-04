@@ -13,7 +13,7 @@ params_schema:
   properties:
     verdict:
       default: ''
-      enum: ['', passed, failed]
+      enum: ['', passed, failed, blocked]
       description: Required for a linked workflow; must equal the original formal verdict candidate.
       type: string
     workflow_id:

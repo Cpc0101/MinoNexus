@@ -1,7 +1,7 @@
 id: plugin.status
 version: 1
 title: "Read plugin installation status"
-description: "Read supported owned Scout plugin snapshots. Lark/Meegle/Figma source integrations are Agent-native and are excluded; their connections and credentials are not managed here. Built-in case_api, gmail and webhook notification capabilities remain independent. No secret values are returned."
+description: "Read supported owned Scout plugin snapshots and reported capability schemas, permissions and unsupported operations. Gmail implements fetch_otp only, not mailbox list/search/content assertions; installed/configured is not capability evidence. Old nodes without a capability report remain not_reported. Lark/Meegle/Figma connections are Agent-native and excluded. No secret values are returned."
 route: GET /runtime/plugins/status
 risk: read
 async: false

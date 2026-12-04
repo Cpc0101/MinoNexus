@@ -742,6 +742,9 @@ def _plugin_status_row(row: dict[str, Any], tools: dict[str, Any] | None, tools_
             'detail': component.get('detail') or ('' if installed else '需要安装后才能保存配置'),
             'status': _compact_plugin_status(raw.get('status')),
         }
+        entry['capabilities_status'] = 'reported' if isinstance(raw.get('capabilities'), list) else 'not_reported'
+        entry['capabilities'] = [{k: item[k] for k in ('id', 'input_schema', 'execution_required', 'permissions', 'result_fields', 'semantics', 'unsupported') if k in item}
+                                 for item in (raw.get('capabilities') or [])[:16] if isinstance(item, dict)]
         platforms = _compact_platforms(raw.get('platforms'))
         if platforms:
             entry['platforms'] = platforms

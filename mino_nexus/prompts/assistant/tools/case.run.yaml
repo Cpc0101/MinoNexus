@@ -68,6 +68,14 @@ params_schema:
       type: string
       maxLength: 80
       description: "testing_plan part ID. Use the frozen run recipe from workflow_get.recovery.next_actions; do not reduce combinations or replace the SHA."
+    rerun_request_id:
+      type: string
+      maxLength: 128
+      description: "Explicit subset formal rerun identity from workflow execution query; not a diagnostic partial run. Preserve all frozen input combinations of selected cases."
+    rerun_base_run_id:
+      type: string
+      maxLength: 160
+      description: "Original settled run lineage from the same execution recipe. A changed or unconfirmed base rejects admission."
     workflow_id:
       type: string
       description: "Agent workflow ID for formal script execution; required whenever script_targets is provided. The server hard-gates on a successful case_source_read receipt, locked expected_units, and project consistency. Missing bindings or out-of-scope case_ids reject dispatch."

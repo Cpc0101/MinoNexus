@@ -66,12 +66,16 @@ def _full_guide() -> dict[str, Any]:
             "continuation_contract": "required=true 时本轮不得以回答对话消息结束；用户补充/追问是引导不是取消，先吸收再按 next_action 继续。terminal/paused/blocked 或有未回答 help 才允许停。Nexus 不自动启动 Agent（server_can_autostart=false），续接由客户端 Stop/UserPromptSubmit hook 完成，hook 变更需新 Codex 会话并 /hooks 信任。",
             "external_agent_auto_resume": False, "managed_fixed_manifest_dispatch": True, "managed_control": "agent_workflow_execution action=managed", "important_event_notifications": "agent_workflow_execution action=notify", "receipts_destination": "workbench",
             "partial_response_dispatch_allowed": False,
+            "incremental_rerun": "原source/顺序/矩阵不变；rerun_case_ids与稳定rerun_request_id取完整run recipe，保留rerun_base_run_id/固定SHA/选中例全部输入。只显式准入的正式lineage能保留未选中原回执；表格PASS和任意partial不能拼成正式完成。缺原run recipe是绑定缺口，不重init或猜数据。",
+            "scope_preview": "scope_manifest给完整数量/摘要；response_complete=false或pages不完整是预览，不是矩阵缺失。按需分页/导出，不调度裁剪manifest。",
+            "progress": "coverage.business_progress分正式target/input结论、完整断言判定及当前receipt_set_hash写回回读；probe/debug/heartbeat不是正式结论。5分钟有工具活动无新verdict给可见诊断，不自动取消/释放/派单。BLOCKED可记录真实决策但不算testing_closed；final=false可报阶段FAIL/BLOCKED，final=true不要求全PASS。",
         },
         "visible_receipts": {
             "per_case": "testing_plan工作流优先在Workbench展示逐条证据，对话只输出批次摘要、重要问题和报告入口；旧工作流每条回执立即完整输出 case_receipts[].text：身份、环境、预期与实际、证据可用性、原因和下一步，未知不补猜；按 receipt_id 去重，不按 case_id 合并渠道或重跑。按批输出，不等到最终报告；长时间静默违反契约。",
             "help": "缺 OTP、账号、环境、配置、数据或需求歧义，必须在对话流输出 HELP：已查来源、缺失项、需要用户做什么。不得静默等待。",
             "accounts": "禁止编造账号、邮箱、OTP、手机号或业务数据；账号只取 resource.account_*。新账号 0→1 与老账号历史数据分开取证。",
             "alerts": "飞书告警是观察，不是测试证据；没有来源证据不得归因或忽略。",
+            "plugins": "plugin_status返回节点真实capability schema/权限/缺口；Gmail仅fetch_otp，list/search/read_message不支持。OTP筛选/成功不是邮件内容断言，未知参数拒绝而不静默生效。slot跨同debug session片段保留，同slot同账号复用，不同账号用独立slot；冲突按脱敏官方恢复说明处理，不猜release/reset。",
         },
         "agent_workflow": {
             "owner": "agent",

@@ -57,6 +57,21 @@ def _account_id(row: dict[str, Any] | None) -> str:
     return str(value.get("id") or value.get("account_id") or "").strip()
 
 
+def slot_conflict(ctx, slot, account, code="account_slot_already_bound"):
+    from mino_nexus.resources.resource_claim_tx import deny_claim
+    lease = next((r for r in getattr(ctx, 'leased_account_leases', []) or []
+                  if isinstance(r, dict) and normalize_account_slot(r.get('slot')) == slot), {})
+    deny_claim('resource_busy', code, holder_account_id=_account_id(account), holder_slot=slot,
+               holder_run_id=str(lease.get('run_id') or getattr(ctx, 'run_id', '')),
+               holder_session_id=str(lease.get('session_id') or getattr(ctx, 'session_id', '')),
+               request_slot=slot, scope={k: lease.get(k, '') for k in ('app_id', 'platform', 'env', 'env_surface')},
+               retryable=False, automatic_release_allowed=False,
+               recommended_action='Reuse the original account in this slot; use another named slot for a different identity. '
+                                  'Slots persist across debug fragments. reset does not release leases; '
+                                  'close the original debug session and verify stopped/released before reusing its slot.')
+    return code
+
+
 def leased_account_entries(ctx: Any) -> list[dict[str, Any]]:
     """Return every leased account in this execution unit, without mutating ctx."""
     rows = getattr(ctx, "leased_accounts", None)
@@ -1181,7 +1196,7 @@ def _lease_for_context(
         return None, rerr
     if restored and (need_facets or {}).get("idempotent_slot"):
         if not _script_identity_matches(restored, {"account_requirements": requirements}, env_doc):
-            return None, "account_slot_already_bound"
+            return None, slot_conflict(ctx, slot, restored)
     if restored and ident_hints and not account_row_matches_hints(restored, ident_hints):
         SLog.i(
             TAG,
@@ -1568,7 +1583,7 @@ def lease_scoped_script_account(
             existing_lease.get("env_surface") or existing.get("env_surface") or ""
         )
         if not _script_identity_matches(existing, case, {}):
-            return None, None, "account_slot_already_bound"
+            return None, None, slot_conflict(ctx, wanted_slot, existing)
         # This context represents one slot, so compatibility fields must not
         # retain the default or most-recent account from the parent context.
         scoped_ctx.picked_account = dict(existing)

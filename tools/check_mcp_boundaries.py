@@ -82,10 +82,10 @@ def main():
             before = deepcopy(schema)
             compact = rMcp._compact_schema(schema)
             assert schema == before
-            assert compact['properties']['title'] == {'type': 'string'}
+            assert compact['properties']['title'] == schema['properties']['title']
             assert compact['properties']['enum'] == schema['properties']['enum']
-            assert compact['properties']['items']['items'] == {'type': 'string'}
-            assert compact['$defs']['title'] == {'type': 'string'}
+            assert compact['properties']['items']['items'] == schema['properties']['items']['items']
+            assert compact['$defs']['title'] == schema['$defs']['title']
             assert compact['required'] == ['title'] and compact['additionalProperties'] is False
             assert rMcp._result_budget('case.run') == 131072
             assert rMcp._result_budget('session.events') == 65536

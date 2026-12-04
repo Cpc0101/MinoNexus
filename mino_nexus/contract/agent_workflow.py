@@ -463,8 +463,14 @@ def coverage(state: dict) -> dict:
     observed = state.get("observed_dispositions") or {}
     states = {unit: _unit_state(attempts, unit) for unit in expected}
     kinds = {unit: _effective(attempts, unit, observed, state.get("execution_receipts")) for unit in expected}
-    from mino_nexus.contract.workflow_results import obligation_progress, receipt_index
-    receipts = receipt_index(state)
+    from mino_nexus.contract.workflow_results import obligation_progress, current_formal_index, business_progress
+    receipts = current_formal_index(state)
+    if state.get('testing_plan'):
+        for unit, rows in receipts.items():
+            if rows and all(r.get('status') == 'passed' and r.get('disposition') == 'verified' for r in rows):
+                kinds[unit] = 'verified'
+            elif rows and all(r.get('judged') for r in rows) and any(r.get('disposition') in {'product_mismatch', 'bug'} for r in rows):
+                kinds[unit] = 'product_mismatch'
     from mino_nexus.contract.testing_plan import progress as testing_progress
     planned = testing_progress(state)
     repairs = _pending_script_repairs(state, receipts, planned)
@@ -562,6 +568,7 @@ def coverage(state: dict) -> dict:
     next_units = [a['unit'] for a in next_actions if a['action'] not in {'wait_dependency', 'waiting_business_answer'}][:10]
     testing_closed = testing_closed and not business_gaps
     return {
+        'business_progress': business_progress(state, by_unit=receipts),
         **({'testing_plan': planned, 'cumulative_all_verified': not business_gaps and not smoke and bool(expected) and formal_verified == len(expected) and not blocked,
             'requirement_all_verified': planned['requirement_all_verified'], 'next_plan_actions': planned['next_actions']} if planned else {}),
         "scope_kind": scope["kind"],
@@ -715,7 +722,7 @@ def continuation(state: dict, progress: dict | None = None, requests: list | Non
 
 
 def summary(state: dict, now: str | None = None) -> dict:
-    from mino_nexus.contract.workflow_results import receipt_index
+    from mino_nexus.contract.workflow_results import current_formal_index
     attempts = state["attempts"]
     stages = {stage: {status: 0 for status in ("pending", "in_progress", *OUTCOMES)} for stage in STAGES}
     rows, independent = [], []
@@ -767,7 +774,7 @@ def summary(state: dict, now: str | None = None) -> dict:
     if native_writes:
         delivery_blockers.append({'reason_code': 'native_write_original_reconciliation_required', 'count': len(native_writes)})
     locked_scope = _scope(state)
-    current_receipts = receipt_index(state)
+    current_receipts = current_formal_index(state)
     repairs = _script_repair_attempts(state)
     _mask_script_receipts(state, current_receipts, {u: repairs[u] for u in progress['script_repairs_pending']})
     from mino_nexus.contract.workflow_calibration import project as calibration_view, metrics as calibration_metrics

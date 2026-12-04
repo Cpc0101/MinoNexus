@@ -228,12 +228,12 @@ def main():
             subset = client.get(base, params={'section': 'execution', 'rerun_case_ids': ['A'],
                                              'rerun_request_id': 'subset'}).json()['data']['next_action']
             check('rerun never silently widens authorized batch',
-                  subset['reason_code'] == 'workflow_rerun_full_manifest_scope_required'
-                  and subset['required_action']['required_case_ids'] == ['A', 'B'])
+                  subset['action'] == 'run_formal' and subset['run']['script_targets'][0]['case_ids'] == ['A']
+                  and subset['run']['rerun_base_run_id'] == 'full-failed')
             ordered = client.get(base, params={'section': 'execution', 'rerun_case_ids': ['B', 'A'],
                 'rerun_request_id': 'physical-order', 'case_order': 'source_desc'}).json()['data']['next_action']
-            check('physical ordering cannot bypass full manifest case serialization',
-                  ordered['reason_code'] == 'sealed_plan_not_case_serial')
+            check('physical order exposes one frozen case without widening',
+                  ordered['action'] == 'run_formal' and ordered['run']['script_targets'][0]['case_ids'] == ['B'])
             with session_scope() as db:
                 check('rerun GET dispatches and persists nothing', db.query(AppRegressionRun).count() == run_count
                       and db.get(AgentWorkflow, ('fixture-owner', 'fixture-workflow')).revision == revision
@@ -354,8 +354,8 @@ def main():
                     uncertain = sheet_view()['next_action']
                     check('unknown rerun writeback uses original read-only receipt ' + cid,
                           uncertain['action'] == 'reconcile_writeback'
-                          and uncertain['required_action']['tool'] == 'case_sheet_reconcile'
-                          and uncertain['required_action']['arguments']['writeback_id'] == ident)
+                          and uncertain['required_action']['tool'] == 'integration_entries'
+                          and uncertain['required_action']['receipt_context']['reconciles_request_id'] == ident)
                     stored.status = 'confirmed'; db.flush()
                 final_sheet = sheet_view()
                 check('confirmed rerun writebacks terminate with stable report',
@@ -365,7 +365,7 @@ def main():
                     reason_code='prior-timeout', updated_at='2026-12-01T00:00:00Z')
                 db.add(prior_write); db.flush()
                 check('confirmed current receipt cannot bypass earlier unknown slot write',
-                      sheet_view()['next_action']['required_action']['arguments']['writeback_id'] == 'older-unknown')
+                      sheet_view()['next_action']['required_action']['receipt_context']['reconciles_request_id'] == 'older-unknown')
                 db.delete(prior_write)
                 for row in records:
                     db.delete(row)

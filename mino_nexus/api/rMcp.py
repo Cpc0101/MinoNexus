@@ -118,11 +118,9 @@ def _annotations(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# 这些关键字只影响服务端参数校验，客户端每次请求都要重传，不必写进 inputSchema。
+# Bounds are part of the caller contract, not optional server-only metadata.
 _SCHEMA_VALIDATION_ONLY = frozenset({
-    "minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum",
-    "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "pattern", "uniqueItems",
-    "minProperties", "maxProperties", "$schema", "title",
+    "$schema", "title",
 })
 # 这些键下面是「名字 -> 子 schema」的映射，名字不是 schema 关键字，不能当关键字裁掉。
 _SCHEMA_KEY_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
@@ -197,7 +195,7 @@ def _tools_payload() -> list[dict[str, Any]]:
 
 
 def _discovery_call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
-    from mino_nexus.assistant.tool_discovery import invocation, search
+    from mino_nexus.assistant.tool_discovery import entry_tools, invocation, search
     try:
         if name == "tool_search":
             import time
@@ -217,7 +215,9 @@ def _discovery_call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]
         target, arguments = invocation(_catalog_payload(), args)
     except ValueError as exc:
         return {"isError": True, "content": [{"type": "text", "text": json.dumps({"code": str(exc), "retryable": False,
-                "hint": "重新查询当前工具schema并修正参数；本次未执行。"}, ensure_ascii=False)}]}
+                "operation_executed": False, "legal_arguments": entry_tools()[0]["inputSchema"] if name == "tool_search" else entry_tools()[1]["inputSchema"],
+                "example": {"name": "debug_case_wait"} if name == "tool_search" else {"name": "task_snapshot", "arguments": {"task_id": "<original-task-id>"}},
+                "hint": "按返回的合法范围修正参数；本次未执行，不是产品 FAIL 或永久 BLOCKED。"}, ensure_ascii=False)}]}
     # Resolve before tracked_mcp so the target's original binding and write gates apply.
     return _call(uid, target, arguments)
 
@@ -346,6 +346,9 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
         body["code"] = code
         body["retryable"] = code in {"conflict", "rate_limited"} or (code == "result_uncertain" and spec.get("risk") == "read")
         body["hint"] = _error_hint(code)
+    if out.status == 422:
+        body['parameter_contract'] = _compact_schema(spec.get('params_schema') or {})
+        body['business_verdict'] = 'not_evaluated'
     if code == 'rate_limited':
         _rate_hint(body, out.data)
     if code == 'not_found' and spec['id'] in {'task.snapshot', 'task.wait'}:

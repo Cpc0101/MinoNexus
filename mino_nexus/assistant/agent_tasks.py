@@ -768,6 +768,8 @@ def tool_begin(owner, task_id, call_id, name, label, *, allow_paused=False):
         if len(state["active_calls"]) >= 64:
             raise ValueError("Agent active call limit reached")
         _append(db, row, call_id + ":start", {"kind": "tool_started", "tool": name, "call_id": call_id, "summary": label}, timestamp)
+        state['last_tool_activity_at'] = timestamp
+        state['tool_activity_count'] = int(state.get('tool_activity_count', 0)) + 1
         state["active_calls"][call_id] = {"tool": name, "started_at": timestamp, "return_status": state["status"]}
         state.update(status="paused" if state["status"] == "paused" else "waiting_tool", last_heartbeat_at=timestamp)
         row.state = state
@@ -842,9 +844,24 @@ def _supervision(state, presentation, current):
     seconds = None
     if last:
         seconds = max(0, (current - datetime.fromisoformat(last.replace('Z', '+00:00'))).total_seconds())
+    measured = [f for f in flows if (f.get('business_progress') or {}).get('authority') == 'original_admitted_formal_receipts']
+    formal_at = max(((f.get('business_progress') or {}).get('last_decision_at') or '' for f in measured), default='')
+    start = max(formal_at, state.get('started_at', ''))
+    formal_seconds = None
+    if start and measured:
+        formal_seconds = max(0, (current - datetime.fromisoformat(start.replace('Z', '+00:00'))).total_seconds())
+    tool_at = state.get('last_tool_activity_at', '')
+    eligible = state['status'] not in TERMINAL | {'paused'} and any(
+        f.get('source_status') != 'drafting' and not f['business_progress'].get('all_targets_decided') for f in measured)
+    stalled = bool(eligible and tool_at and tool_at > start and formal_seconds is not None and formal_seconds >= 300)
     return {'last_progress_at': last, 'stagnant_seconds': round(seconds) if seconds is not None else None,
+            'last_formal_verdict_at': formal_at or None,
+            'verdict_stagnant_seconds': round(formal_seconds) if formal_seconds is not None else None,
+            'verdict_stalled': stalled, 'verdict_stall_reason': 'tool_activity_without_new_formal_verdict' if stalled else '',
+            'diagnostic_only': True, 'automatic_action': None,
             'progress_source': 'evidence_backed_activity_not_heartbeat',
             'validation': [{'workflow_id': f['workflow_id'], 'expected': f['coverage']['expected'],
+                            'business_progress': f.get('business_progress'),
                             'implemented': f['coverage']['implemented'], 'judged': f['coverage'].get('fully_judged'),
                             'passed': f['coverage']['formal_verified'], 'blocked': f['coverage']['blocked'],
                             'business_gaps': f['coverage'].get('unresolved_business_gaps', 0),

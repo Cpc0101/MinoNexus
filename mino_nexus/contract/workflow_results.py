@@ -22,6 +22,50 @@ def receipt_index(state):
     return rows
 
 
+def terminal_decision(row):
+    safe = bool(row.get('receipt_id') and row.get('finished_at')
+                and not row.get('script_repair_stale') and not row.get('resource_isolated') and not row.get('business_baseline_pending')
+                and row.get('execution_started') != 'unknown')
+    if row.get('status') == 'blocked':
+        return safe and row.get('admission_valid') is True and row.get('record_sealed') is True and bool(row.get('reason_code'))
+    return row.get('status') in {'passed', 'failed'} and safe and bool(row.get('judged') and row.get('executed') and row.get('evidence_bound'))
+
+
+def current_formal_index(state):
+    if not state.get('testing_plan'):
+        return receipt_index(state)
+    from mino_nexus.contract.testing_rerun import current_rows
+    result = {}
+    for part in state['testing_plan']['parts']:
+        rows = current_rows(state, part)['rows']
+        actual = {(r['unit'], r.get('inputs_hash', '')): r for r in rows}
+        for expected in part['rows']:
+            result.setdefault(expected['case_id'], []).append(actual.get((expected['case_id'], expected['inputs_hash']),
+                {'status': 'pending', 'target': part['target'], 'inputs_hash': expected['inputs_hash']}))
+    return result
+
+
+def business_progress(state, *, by_unit=None):
+    from mino_nexus.contract.quality import digest
+    by_unit = current_formal_index(state) if by_unit is None else by_unit
+    rows = [r for values in by_unit.values() for r in values]
+    judged = [r['receipt_id'] for r in rows if terminal_decision(r) and r.get('judged')]
+    decisions = [r['receipt_id'] for r in rows if terminal_decision(r)]
+    from mino_nexus.contract.testing_plan import required_units
+    scope_complete = required_units(state) <= set(by_unit)
+    written = {r['case_id'] for r in state.get('native_writes', {}).values()
+               if r.get('status') == 'verified' and r.get('case_id') in by_unit
+               and all(terminal_decision(v) for v in by_unit[r['case_id']])
+               and r.get('receipt_set_hash') == digest(sorted(v['receipt_id'] for v in by_unit[r['case_id']]))}
+    return {'authority': 'original_admitted_formal_receipts', 'formal_case_verdicts': len(decisions),
+            'assertions_judged_cases': len(judged), 'judgment_fingerprint': digest(sorted(judged)),
+            'decision_fingerprint': digest(sorted(decisions)), 'source_writeback_verified': len(written),
+            'dispatch_accepted': sum(len(c.get('executions', [])) for c in state.get('task_contexts', {}).values()),
+            'all_targets_decided': scope_complete and bool(rows) and all(terminal_decision(r) for r in rows),
+            'last_decision_at': max((r['finished_at'] for r in rows if terminal_decision(r)), default=''),
+            'debug_is_formal': False, 'heartbeat_is_progress': False}
+
+
 def source_index(sources):
     from mino_nexus.core.protocol import expectation_obligations
     return {unit: [{'id': part['id'], 'source_ref': ref, 'text': part['text']}
@@ -31,7 +75,7 @@ def source_index(sources):
 
 def obligation_progress(state):
     results, pending = [], []
-    by_unit = receipt_index(state)
+    by_unit = current_formal_index(state)
     for unit in state.get('expected_units', state.get('units', [])):
         receipts = by_unit.get(unit, [])
         originals = (state.get('obligation_index') or {}).get(unit, [])
@@ -77,7 +121,7 @@ def conclusion(view):
         executed = bool(receipts) and all(r.get('executed') for r in receipts)
         pending = unit in pending_units
         if planned:
-            pending = any(not p['testing_closed'] for p in applicable_parts)
+            pending = not receipts or any(not terminal_decision(r) or not r.get('judged') for r in receipts)
         dependency = unit in dependency_units
         judged = bool(receipts) and not pending and not dependency and all(r.get('judged') and not r.get('resource_isolated') and r.get('execution_started') != 'unknown' and not r.get('business_baseline_pending') for r in receipts)
         passed = judged and all(r.get('status') == 'passed' and r.get('disposition') == 'verified' for r in receipts)

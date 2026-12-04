@@ -2,6 +2,14 @@
 
 Nexus 发布变更日志真源；版本真源为 `mino_nexus/VERSION`。只记录源码与实际验证，部署及真实业务验收另行确认。
 
+## 0.1.184 — 2026-12-04
+
+- 正式增量续跑新增 rerun_request_id/rerun_base_run_id：只重跑显式非 PASS 子集，保留未选中历史正式回执与固定目标、顺序、哈希和输入；错误 base、越界目标、输入缺失、预算或未知写不派单，partial/debug 永远不能拼成正式完成。
+- 将 all_targets_decided、testing_closed、all_verified 与 source writeback/readback 分离；真实 FAIL/BLOCKED 是合法结论，阶段报告不要求全部 PASS。coverage、范围清单、报告和写回统一读取 canonical 正式 lineage。
+- 增加正式结论监督时钟：工具活动、心跳、list/get/schema 不刷新业务进展，5 分钟无新增逐条 verdict 给出可见诊断；响应预算截断明确标记，不能把矩阵预览当完整 scope。
+- 账号 slot 冲突返回脱敏的 slot/run/session/scope、冲突身份和官方恢复动作且不自动释放；schema 错误保留边界并提供合法调用，plugin capability 暴露真实有界元数据，Gmail fetch_otp 不再暗示不存在的 list/search。
+- 隔离回归覆盖 51 PASS 保留 + 65 条续跑、固定 scope/order/SHA、输入与预算拒绝、无断言 probe、支付断链独立用例、resume 不漂移、多账号切换、停滞检测与写回/readback 独立状态。
+
 ## 0.1.183 — 2026-12-04
 
 - 修复已存在的 Scout 固定版本维护工具被整段过滤并返回 410，导致 Agent 无法自更新在线节点的问题；MCP 重新暴露 scout_update / scout_update_status / scout_update_cancel，不恢复 Nexus/Workbench 的通用升级代理。

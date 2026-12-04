@@ -8,6 +8,24 @@ from mino_nexus.core.protocol import execution_digest
 PAGE_BYTES = 120000
 
 
+def scope_manifest(view):
+    expected = view.get('expected_units', [])
+    selected = (view.get('selection') or {}).get('case_ids', expected)
+    targets = view.get('target_matrix', [])
+    covered = {u for t in targets for u in t['case_ids']}
+    from mino_nexus.contract.testing_plan import required_units
+    required = required_units(view) if view.get('testing_plan') else set(selected)
+    return {'authority': 'full_locked_state_not_preview',
+            'expected': {'count': len(expected), 'hash': execution_digest(expected), 'section': 'expected_units'},
+            'selected': {'count': len(selected), 'hash': execution_digest(selected)},
+            'targets': [{**{k: t.get(k, '') for k in ('app_id', 'platform', 'environment', 'surface', 'build', 'inputs_hash')},
+                         'case_count': len(t['case_ids']), 'case_ids_hash': execution_digest(t['case_ids'])} for t in targets[:8]],
+            'target_count': len(targets), 'matrix_hash': execution_digest(targets),
+            'target_preview_complete': len(targets) <= 8,
+            'missing_target_count': len(required - covered), 'target_section': 'target_matrix',
+            'preview_is_not_admission_input': True}
+
+
 def _size(value):
     return len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
 
@@ -62,6 +80,9 @@ def compact(view, *, preview_limit=20, maximum=PAGE_BYTES):
         result.update(closeout='', task_contexts={}, execution_receipts={}, coverage={**{k: v for k, v in coverage.items() if isinstance(v, (bool, int))}, 'missing': [], 'verification_missing': [], 'blocked_units': []},
                       pages={k: {'total': len(v), 'preview_limit': 0, 'complete': False} for k, v in values.items()},
                       response_complete=False, detail_required=True)
+    result['scope_manifest'] = scope_manifest(view)
+    if 'business_progress' in view.get('coverage', {}):
+        result.setdefault('coverage', {})['business_progress'] = deepcopy(view['coverage']['business_progress'])
     return result
 
 

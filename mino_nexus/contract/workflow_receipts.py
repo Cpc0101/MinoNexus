@@ -53,6 +53,7 @@ def reduce_receipts(state, tasks, *, owner):
                     valid = (purpose(case, task) == 'formal' and digest(contract) == execution.get('contract_hash', digest(execution.get('contract', {})))
                              and (case.get('revision') or task.get('revision')) == execution.get('script_commit', (execution.get('contract') or {}).get('script_commit')))
                     if valid:
+                        row.update(admission_valid=True, record_sealed=case.get('sealed') is True and case.get('record_source') == 'scout')
                         row['status'] = result(case, task)
                         receipt = next((r for r in project(task)['case_receipts']
                                         if r['case_id'] == unit and r['sn'] == execution['sn']

@@ -38,7 +38,8 @@ def project(state, coverage):
             if unit not in pending:
                 continue
             action = pending[unit]
-            waiting = unit in unanswered or action.get('action') in {'wait_dependency', 'reconcile_unknown_write'} or action.get('stage') == 'blocked'
+            waiting = unit in unanswered or action.get('action') in {'wait_dependency', 'waiting_business_answer',
+                      'reconcile_unknown_write', 'reconcile_original_attempt'} or action.get('stage') == 'blocked'
             if waiting:
                 blocked.append(unit)
                 if options['blocked_policy'] == 'strict_wait':

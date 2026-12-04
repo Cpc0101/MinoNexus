@@ -1,6 +1,6 @@
 id: agent.workflow.get
 title: "Read Agent workflow progress"
-description: "Read a bounded progress preview. When response_complete=false, use section/cursor for full details. Cursors bind the account and workflow revision or report hash; restart from the first page after changes. export returns concatenable JSON chunks; report history is never overwritten. For execution only, use section=execution to get the first pending unit, fixed bindings, or an exact gap; pass case_order=source_desc to process bottom-up. section=work_package returns the first source row, trusted project facts, evidence, and gaps. For explicitly authorized reruns, pass rerun_case_ids sorted by case_order and a stable rerun_request_id. This read-only operation returns the full fixed-manifest recipe without dispatching. Completed units remain filtered by default."
+description: "Read a bounded progress preview. When response_complete=false, use section/cursor for full details. Cursors bind the account and workflow revision or report hash; restart from the first page after changes. export returns concatenable JSON chunks; report history is never overwritten. For execution only, use section=execution to get the first pending unit, fixed bindings, or an exact gap; pass case_order=source_desc to process bottom-up. section=work_package returns the first source row, trusted project facts, evidence, and gaps. For explicitly authorized reruns, pass rerun_case_ids sorted by case_order and a stable rerun_request_id. This read-only operation returns an original fixed-revision recipe for the exact authorized subset without dispatching. Completed units remain filtered by default."
 route: GET /assistant/workflows/{workflow_id}
 risk: read
 async: false
@@ -46,7 +46,7 @@ params_schema:
         type: string
         minLength: 1
         maxLength: 128
-      description: "Locked case IDs explicitly authorized for this rerun, sorted by case_order. Must cover the full part manifest without extending to unauthorized cases."
+      description: "Locked case IDs explicitly authorized for this rerun, sorted by case_order. Preserve the full locked source; rerun only selected cases with every frozen input combination. Existing PASS receipts remain unchanged."
     rerun_request_id:
       type: string
       minLength: 1
@@ -55,6 +55,7 @@ params_schema:
     section:
       type: string
       maxLength: 64
+      enum: ['', execution, work_package, export, units, attempts, contexts, help_requests, reports, dependencies, calibrations, target_matrix, findings, decisions, expected_units, draft_actions, unresolved_writes, wakes, testing_diagnoses, testing_impacts, testing_plan_history, atoms, remaining, receipts, plans, recovery_actions, diagnosis_candidates, testing_parts, testing_scopes, testing_preparations, task_contexts]
     cursor:
       type: string
       maxLength: 2048

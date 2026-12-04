@@ -64,6 +64,8 @@ jobs:
         run: |
           python -B tools/check_agent_task_board.py
           python -B tools/check_exec_startup_contract.py
+          python -B tools/check_testing_plan.py
+          python -B tools/check_hi3d_recovery_contracts.py
       - name: Check requirement progress contracts
         run: python -B tools/check_requirement_board.py
       - name: Check Web authentication contracts

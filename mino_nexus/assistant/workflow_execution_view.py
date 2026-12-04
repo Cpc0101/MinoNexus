@@ -173,22 +173,20 @@ def _recovery(state, step, args):
 
 
 def _writeback(rows, position, source):
+    from mino_nexus.contract.workflow_results import terminal_decision
     native = bool(source.get('provider')) or source.get('kind') == 'sheets'
     if not native:
         return None
     # One spreadsheet row represents the case across all required targets.
-    if not rows or any(not (r.get('judged') and r.get('executed') and r.get('evidence_bound')
-                            and r.get('receipt_id') and r.get('finished_at')) or r.get('resource_isolated')
-                       or r.get('business_baseline_pending') or r.get('execution_started') == 'unknown'
-                       for r in rows):
+    if not rows or not all(terminal_decision(r) for r in rows):
         return None
     outcomes = [(r.get('status'), r.get('disposition')) for r in rows]
     allowed = {('passed', 'verified'), ('failed', 'product_mismatch'), ('failed', 'bug')}
-    if not set(outcomes) <= allowed:
+    if any(pair not in allowed and pair[0] != 'blocked' for pair in outcomes):
         return None
-    return {'verdict': 'passed' if all(s == 'passed' for s, _ in outcomes) else 'failed',
+    return {'verdict': 'blocked' if any(s == 'blocked' for s, _ in outcomes) else 'passed' if all(s == 'passed' for s, _ in outcomes) else 'failed',
             'provider': source.get('provider') or 'lark', 'source_ref': source['reference'],
-            'source_revision': source['revision'], **({'spreadsheet_token': source['spreadsheet_token']} if source.get('spreadsheet_token') else {}), **position,
+            'source_revision': source.get('revision', ''), **({'spreadsheet_token': source['spreadsheet_token']} if source.get('spreadsheet_token') else {}), **position,
             'receipt_ids': [r['receipt_id'] for r in rows[:10]], 'receipt_count': len(rows),
             'receipt_set_hash': digest(sorted(r['receipt_id'] for r in rows)),
             'task_ids': sorted({r['task_id'] for r in rows if r.get('task_id')})[:10]}
@@ -274,26 +272,16 @@ def validate_rerun_query(args):
 def _rerun(state, item, requested, request, part_progress, receipts, *, owner, db, case_serial, active, unknown):
     unit, target = item['case_id'], item['target']
     if not state.get('testing_plan'):
-        if unit in unknown or any(r.get('resource_isolated') or r.get('business_baseline_pending')
-                                 or r.get('execution_started') == 'unknown' for r in receipts):
-            return {'action': 'blocked', 'reason_code': 'reconcile_original_attempt'}
-        pending = next((r for r in receipts if r.get('task_id') and r.get('status') in {'pending', 'queued', 'running'}), None)
-        if pending:
-            return {'action': 'wait_formal', 'task_id': pending['task_id']}
-        prior = [tid for tid, ctx in state.get('task_contexts', {}).items()
-                 if any(e.get('unit') == unit and target_matches(target, e.get('target') or {}, e.get('inputs_hash', ''))
-                        for e in ctx.get('executions', []))]
-        return {'action': 'blocked', 'reason_code': 'legacy_rerun_requires_original_run_recipe',
-                'required_action': {'action': 'read_original_admitted_recipe', 'tool': 'task_get',
-                                    'task_ids': sorted(prior)[:8], 'task_count': len(prior),
-                                    'instruction': 'Read the original admitted task configuration and fixed inputs/revision; '
-                                                   'explicit case_run may reuse that verified recipe with a new client_request_id. '
-                                                   'No sealed manifest or bounded full-run admission can be inferred here.'}}
+        from mino_nexus.assistant.workflow_rerun import legacy
+        return legacy(state, item, request, receipts, owner=owner, db=db, active=active, unknown=unknown)
     parts = [p for p in state['testing_plan']['parts'] if target_key(p['target']) == target_key(target)
              and any(r['case_id'] == unit for r in p['rows'])]
     if len(parts) != 1:
         return {'action': 'blocked', 'reason_code': 'workflow_rerun_part_ambiguous'}
     part = parts[0]
+    if case_serial or not {r['case_id'] for r in part['rows']} <= set(requested):
+        from mino_nexus.assistant.workflow_rerun import subset
+        return subset(state, item, requested, request, part, owner=owner, db=db, active=active, unknown=unknown, case_serial=case_serial)
     part_units = {r['case_id'] for r in part['rows']}
     contexts = {tid: ctx for tid, ctx in state.get('task_contexts', {}).items()
                 if ctx.get('plan_part_id') == part['part_id']}
@@ -328,15 +316,19 @@ def _rerun(state, item, requested, request, part_progress, receipts, *, owner, d
         settled = (len(original_rows) == len(expected)
                    and {(r['unit'], r['inputs_hash']) for r in original_rows} == expected
                    and all(r.get('finished_at') for r in original_rows))
+        from mino_nexus.contract.workflow_results import terminal_decision
         reviewed = settled and all(
-            r.get('judged') and r.get('executed') and r.get('evidence_bound') and r.get('receipt_id')
+            terminal_decision(r)
             and r.get('task_id') == admitted.run_id and r.get('script_commit') == part['script_commit']
             and target_matches(target, r.get('target') or {}, r.get('inputs_hash', ''))
             and not r.get('script_repair_stale') for r in original_rows)
         return {'action': 'reviewed_formal' if reviewed else 'review_formal' if settled else 'wait_formal',
                 'task_id': admitted.run_id, 'part_id': part['part_id'], 'client_request_id': client_id,
                 'reason_code': 'rerun_request_already_admitted'}
-    if not part_progress.get(part['part_id'], {}).get('testing_closed'):
+    from mino_nexus.contract.testing_rerun import current_rows
+    from mino_nexus.contract.workflow_results import terminal_decision
+    original = current_rows(state, part)
+    if not original['valid'] or not all(terminal_decision(r) for r in original['rows']):
         return {'action': 'blocked', 'reason_code': 'workflow_rerun_part_not_settled'}
     full_contexts = [c for c in contexts.values() if c.get('plan_hash') == state['testing_plan']['plan_hash']]
     from mino_nexus.contract.testing_plan import run_budget_exhausted
@@ -356,7 +348,7 @@ def _rerun(state, item, requested, request, part_progress, receipts, *, owner, d
 
 
 def formal_writebacks(state, source, output=None, case_id=''):
-    """Aggregate the latest full receipts across every required target."""
+    """Aggregate the current admitted formal lineage across every required target."""
     from mino_nexus.contract.agent_workflow import coverage
     from mino_nexus.contract.workflow_results import receipt_index
     progress = coverage(state)
@@ -366,15 +358,14 @@ def formal_writebacks(state, source, output=None, case_id=''):
         by_unit = {}
         parts = {p['part_id']: p for p in (progress.get('testing_plan') or {}).get('parts', [])}
         for part in state['testing_plan']['parts']:
-            task_id = parts.get(part['part_id'], {}).get('run_id')
-            actual = {(r['unit'], r['inputs_hash']): r for r in state.get('testing_run_receipts', {}).get(task_id, [])
+            actual = {(r['unit'], r['inputs_hash']): r for r in parts.get(part['part_id'], {}).get('receipts', [])
                       if r.get('target') and target_key(r['target']) == target_key(part['target'])}
             for row in part['rows']:
                 receipt = actual.get((row['case_id'], row['inputs_hash']))
                 by_unit.setdefault(row['case_id'], []).append(receipt or {})
     result = []
     for unit in state['expected_units']:
-        if case_id and unit != case_id or unit in progress['verification_missing']:
+        if case_id and unit != case_id:
             continue
         candidate = _writeback(by_unit.get(unit, []), output['source_positions'].get(unit, {}), output['source'])
         if candidate:
@@ -395,6 +386,17 @@ def project(state, summary, *, owner, db, args):
     if rerun_units:
         base.update(rerun_case_ids=list(rerun_units), rerun_request_id=args['rerun_request_id'])
     def finish(view, source=None):
+        from mino_nexus.contract.workflow_paging import scope_manifest
+        view['scope_manifest'] = scope_manifest(state)
+        view['business_progress'] = deepcopy(summary['coverage'].get('business_progress', {}))
+        if rerun_units:
+            from mino_nexus.contract.workflow_results import current_formal_index
+            retained = [r for unit, rows in current_formal_index(state).items() if unit not in set(rerun_units) for r in rows
+                        if r.get('status') == 'passed' and r.get('judged') and r.get('receipt_id')]
+            view['rerun_scope'] = {'case_ids': list(rerun_units), 'request_id': args['rerun_request_id'],
+                                   'expected_source_count': len(state['expected_units']),
+                                   'retained_pass_receipts': len(retained), 'retained_receipts_hash': digest(sorted(r['receipt_id'] for r in retained)),
+                                   'source_and_matrix_unchanged': True}
         active = [a for a in state.get('attempts', []) if not a.get('outcome')]
         unknown = summary.get('unresolved_writes') or []
         task_ids = sorted(state.get('task_contexts', {}))
@@ -509,21 +511,18 @@ def project(state, summary, *, owner, db, args):
     unknown_units = {a['unit'] for a in summary.get('unresolved_writes', [])}
     closed -= active_units | unknown_units
     receipts = receipt_index(state)
-    # For each case use the latest full execution of each required part, never
-    # assemble a verdict from partial executions or an older complete run.
+    # Only an admitted incremental lineage may overlay a frozen full execution.
     part_progress = {p['part_id']: p for p in (progress.get('testing_plan') or {}).get('parts', [])}
     planned_rows = {}
     unfinished = set()
     for part in (state.get('testing_plan') or {}).get('parts', []):
-        task_id = part_progress.get(part['part_id'], {}).get('run_id')
-        actual = {(r['unit'], r['inputs_hash']): r for r in state.get('testing_run_receipts', {}).get(task_id, [])
+        actual = {(r['unit'], r['inputs_hash']): r for r in part_progress.get(part['part_id'], {}).get('receipts', [])
                   if r.get('target') and target_key(r['target']) == target_key(part['target'])}
         for row in part['rows']:
             unit = row['case_id']
             receipt = actual.get((unit, row['inputs_hash']))
-            if receipt and receipt.get('judged') and receipt.get('evidence_bound'):
-                planned_rows.setdefault(unit, []).append(receipt)
-            else:
+            planned_rows.setdefault(unit, []).append(receipt or {})
+            if not receipt or not receipt.get('judged') or not receipt.get('evidence_bound'):
                 unfinished.add(unit)
     closed -= unfinished
     items, writebacks, emitted_parts = [], [], set()
@@ -538,7 +537,10 @@ def project(state, summary, *, owner, db, args):
                 'target': {k: target[k] for k in TARGET_KEYS}}
         rows = receipts.get(unit, [])
         verdict_rows = planned_rows.get(unit, []) if state.get('testing_plan') else rows
-        writeback = _writeback(verdict_rows, output['source_positions'].get(unit, {}), output_info) if unit in closed else None
+        writeback = _writeback(verdict_rows, output['source_positions'].get(unit, {}), output_info) if unit not in active_units | unknown_units else None
+        if (writeback and not rerun_units and unit not in closed and len(writebacks) < limit
+                and (not writeback_case_id or unit == writeback_case_id)):
+            writebacks.append({'case_id': unit, **writeback})
         if unit in closed and not rerun_units:
             if writeback and len(writebacks) < limit and (not writeback_case_id or unit == writeback_case_id):
                 writebacks.append({'case_id': unit, **writeback})
@@ -551,17 +553,14 @@ def project(state, summary, *, owner, db, args):
                                owner=owner, db=db, case_serial=case_order != 'locked',
                                active=active_units, unknown=unknown_units))
             if item['action'] == 'reviewed_formal':
-                # An old admission never supplies the verdict for a newer full run.
-                part = next(p for p in state['testing_plan']['parts'] if p['part_id'] == item['part_id'])
-                current_part = part_progress.get(item['part_id'], {})
-                if (current_part.get('run_id') == item['task_id'] and current_part.get('testing_closed')
-                        and {r['case_id'] for r in part['rows']} <= closed):
+                current_verdicts = [r for r in verdict_rows if r.get('task_id') == item['task_id']]
+                if current_verdicts and writeback:
                     item.update(action='report', rerun_reviewed=True)
                     item.pop('reason_code', None)
-                    if writeback:
-                        writebacks.append({'case_id': unit, **writeback})
-                    elif output_info.get('kind') == 'sheets' and not writeback:
-                        item.update(action='blocked', reason_code='rerun_writeback_verdict_unavailable')
+                    writebacks.append({'case_id': unit, **writeback})
+                elif current_verdicts and output_info.get('kind') != 'sheets' and not output_info.get('provider'):
+                    item.update(action='report', rerun_reviewed=True)
+                    item.pop('reason_code', None)
                 else:
                     item.update(action='blocked', reason_code='rerun_review_requires_current_workflow_review')
                 if item['action'] == 'blocked':
@@ -574,10 +573,11 @@ def project(state, summary, *, owner, db, args):
                                        'never dispatch again with this admitted request identity.'}
             if item['action'] != 'report':
                 pending_rerun_units.add(unit)
-            if item.get('part_id') in emitted_parts:
+            emission = item.get('client_request_id') or item.get('part_id')
+            if emission and emission in emitted_parts and item['action'] in {'run_formal', 'run_full_manifest', 'wait_formal'}:
                 continue
-            if item.get('part_id'):
-                emitted_parts.add(item['part_id'])
+            if emission:
+                emitted_parts.add(emission)
         else:
             item.update(_next(state, item, actions, ready_parts, current, case_serial=case_order != 'locked'))
         gaps = [g for g in state.get('business_gaps', {}).values() if unit in g['affected_units'] and g['status'] != 'resolved']
@@ -645,7 +645,8 @@ def project(state, summary, *, owner, db, args):
                     and all(r.binding.get(k) == candidate.get(k)
                             for k in ('spreadsheet_token', 'sheet_id', 'row'))), None)
                 if unresolved:
-                    original_snapshot = db.get(CaseSourceSnapshot, unresolved.binding.get('source_read_id'))
+                    read_id = unresolved.binding.get('source_read_id')
+                    original_snapshot = db.get(CaseSourceSnapshot, read_id) if read_id else None
                     original = legacy_context(unresolved.id, unresolved.binding, original_snapshot.configuration) if original_snapshot else {}
                     candidate['unresolved_writeback'] = {'writeback_id': unresolved.id, 'status': unresolved.status,
                                                          'reason_code': unresolved.reason_code, 'original': original}
@@ -655,7 +656,7 @@ def project(state, summary, *, owner, db, args):
                                   or (c.get('writeback') or {}).get('status') != 'confirmed')
         pending = len(pending_rerun_units)
         # Keep the bounded preview actionable as earlier rows/parts finish.
-        items.sort(key=lambda i: i['action'] == 'report')
+        items.sort(key=lambda i: (i['action'] == 'report', i['action'] in {'blocked', 'waiting_business_answer'}))
         writebacks.sort(key=lambda c: not (c.get('unresolved_writeback')
                         or (c.get('writeback') or {}).get('status') != 'confirmed'))
         items, writebacks = items[:limit], writebacks[:limit]

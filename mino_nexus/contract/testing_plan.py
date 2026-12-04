@@ -186,7 +186,7 @@ def part_for(state, part_id):
 def run_budget_exhausted(state, part, contexts, *, full):
     overrides = state.get('testing_control', {}).get('run_budgets', {})
     limit = overrides.get(part['part_id'], part.get('max_full_runs'))
-    return full and limit is not None and sum(bool(c.get('full_manifest')) for c in contexts) >= limit
+    return full and limit is not None and sum(bool(c.get('full_manifest') or c.get('incremental_rerun')) for c in contexts) >= limit
 
 
 def admission(state, task):
@@ -228,14 +228,22 @@ def admission(state, task):
     if len(set(actual)) != len(actual) or not set(actual) <= expected:
         raise ValueError('testing_plan_execution_manifest_mismatch')
     full = bool(actual) and set(actual) == expected
+    from mino_nexus.contract.testing_rerun import validate as validate_rerun
+    rerun = validate_rerun(state, part, task, actual)
+    if rerun and task.get('run_id') not in state.get('task_contexts', {}):
+        selected = {unit for unit, _ in actual}
+        current_parts = {p['part_id']: p for p in progress(state)['parts']}
+        dependencies = any(d['unit'] in selected and d['status'] in {'waiting', 'failed', 'unknown'} for d in state.get('dependencies', []))
+        ready = (not preparation_blocked(state, part) and not dependencies
+                 and all(current_parts[pid]['testing_closed'] for pid in part['depends_on']))
     if task.get('run_id') not in state.get('task_contexts', {}):
         contexts = [c for c in state.get('task_contexts', {}).values() if c.get('plan_part_id') == part['part_id'] and c.get('plan_hash') == state['testing_plan']['plan_hash']]
-        if run_budget_exhausted(state, part, contexts, full=full):
+        if run_budget_exhausted(state, part, contexts, full=full or bool(rerun)):
             raise ValueError('testing_plan_retry_budget_exhausted')
         if not ready:
             raise ValueError('testing_plan_part_not_ready')
     return {'plan_part_id': part['part_id'], 'plan_hash': state['testing_plan']['plan_hash'],
-            'manifest_hash': part['manifest_hash'], 'full_manifest': full}
+            'manifest_hash': part['manifest_hash'], 'full_manifest': full, **rerun}
 
 
 def run_recipe(state, part):
@@ -261,11 +269,10 @@ def progress(state):
     for part in plan['parts']:
         contexts = [(tid, c) for tid, c in admissions.items() if c.get('plan_part_id') == part['part_id'] and c.get('plan_hash') == plan['plan_hash']]
         full = [(tid, c) for tid, c in contexts if c.get('full_manifest') and c.get('manifest_hash') == part['manifest_hash']]
-        tid, context = max(full, key=lambda item: item[1]['sequence']) if full else ('', {})
-        rows = runs.get(tid, [])
+        from mino_nexus.contract.testing_rerun import current_rows
+        current = current_rows(state, part)
+        tid, rows, valid = current['run_id'], current['rows'], current['valid']
         expected = {(r['case_id'], r['inputs_hash']) for r in part['rows']}
-        actual = {(r['unit'], r.get('inputs_hash', '')) for r in rows}
-        valid = bool(tid) and actual == expected and len(rows) == len(expected)
         executed = sum(bool(r.get('executed')) for r in rows) if valid else 0
         judged = sum(bool(r.get('judged') and r.get('evidence_bound') and not r.get('resource_isolated') and r.get('execution_started') != 'unknown' and not r.get('business_baseline_pending')) for r in rows) if valid else 0
         passed = sum(bool(r.get('judged') and r.get('evidence_bound') and r.get('status') == 'passed' and r.get('disposition') == 'verified') for r in rows) if valid else 0
@@ -273,10 +280,11 @@ def progress(state):
         counts = Counter(r.get('status', 'pending') for r in rows) if valid else Counter()
         parts.append({'part_id': part['part_id'], 'title': part['title'], 'kind': part['kind'], 'priority': state.get('testing_control', {}).get('priorities', {}).get(part['part_id'], part['priority']),
             'target': deepcopy(part['target']), 'depends_on': part['depends_on'], 'manifest_hash': part['manifest_hash'],
-            'run_id': tid, 'expected': len(expected), 'executed': executed, 'judged': judged, 'passed': passed,
+            'run_id': tid, 'base_full_run_id': current['base_full_run_id'], 'aggregation_mode': current['aggregation_mode'], 'expected': len(expected), 'executed': executed, 'judged': judged, 'passed': passed,
             'failed': counts['failed'], 'blocked': counts['blocked'], 'remaining': len(expected) - judged,
             'testing_closed': completed, 'all_verified': completed and passed == len(expected),
-            'partial_run_ids': [t for t, c in contexts if not c.get('full_manifest')],
+            'partial_run_ids': [t for t, c in contexts if not c.get('full_manifest') and not c.get('incremental_rerun')],
+            'incremental_run_ids': [t for t, c in contexts if c.get('incremental_rerun')],
             'superseded_full_run_ids': [t for t, _ in full if t != tid], 'receipts': deepcopy(rows)})
     from datetime import datetime, timezone
     from mino_nexus.contract.agent_workflow import _time
@@ -361,7 +369,7 @@ def brief_progress(value):
         return None
     return {**{k: deepcopy(v) for k, v in value.items() if k not in {'parts', 'next_actions', 'control'}},
             'control': {k: deepcopy(v) for k, v in value['control'].items() if k != 'history'},
-            'parts': [{k: deepcopy(v) for k, v in p.items() if k not in {'receipts', 'partial_run_ids', 'superseded_full_run_ids'}} for p in value['parts']],
+            'parts': [{k: deepcopy(v) for k, v in p.items() if k not in {'receipts', 'partial_run_ids', 'incremental_run_ids', 'superseded_full_run_ids'}} for p in value['parts']],
             'next_actions': [{k: v for k, v in r.items() if k != 'run'} for r in value['next_actions']]}
 
 

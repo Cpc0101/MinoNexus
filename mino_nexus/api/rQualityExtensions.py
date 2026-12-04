@@ -73,7 +73,7 @@ class NativeSourceBody(StrictBody):
 
 
 class WriteReceiptBody(StrictBody):
-    verdict: Literal['', 'passed', 'failed'] = ''
+    verdict: Literal['', 'passed', 'failed', 'blocked'] = ''
     workflow_id: str = Field(default='', max_length=128)
     case_id: str = Field(default='', max_length=128)
     receipt_set_hash: str = Field(default='', pattern='^$|^[a-f0-9]{64}$')

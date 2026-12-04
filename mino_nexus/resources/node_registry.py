@@ -206,6 +206,10 @@ def sanitize_plugins(raw: Any) -> list[dict[str, Any]] | None:
             "installed": bool(row.get("installed")),
             "configured": bool(row.get("configured")),
         }
+        from mino_nexus.contract.plugin_capabilities import public_capabilities
+        capabilities = public_capabilities(kind, pid, row.get('capabilities'))
+        if capabilities is not None:
+            item['capabilities'] = capabilities
         status = _plugin_status(row.get("status"))
         if kind == 'cli' and pid == 'meego' and type(row.get('attachment_upload_version')) is int and row['attachment_upload_version'] == 1:
             item['attachment_upload_version'] = 1

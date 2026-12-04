@@ -67,6 +67,7 @@ def main():
              patch.object(lease.ps, 'project_env', return_value={'channels': [{'id': 'web.app', 'app_id': 'app', 'platform': 'web', 'kind': 'web', 'field': 'base_url'}], 'profiles': {'test': {'web.app': {'base_url': 'https://example.invalid'}}}}), \
              patch.object(lease, 'list_test_accounts', side_effect=rows), \
              patch.object(app_scope, 'validate_project_apps'), \
+             patch('mino_nexus.resources.app_automation.package_for_app', return_value='https://example.invalid'), \
              patch.object(store, 'read_leased_account_credentials', return_value={'password': 'fixture', 'otp': '123456'}):
             parent = ctx()
             restored, error = lease.restore_leases_for_run(parent, 'old')
@@ -79,7 +80,30 @@ def main():
             changed, _, error = lease.lease_scoped_script_account(parent, {'account_requirements': {
                 'all': [{'facet': 'account_id', 'op': 'eq', 'value': 'b'}]}}, slot='buyer')
             assert changed is None and error == 'account_slot_already_bound'
+            detail = tx.claim_failure_detail()
+            assert detail['holder_account_id'] == 'a' and detail['holder_slot'] == 'buyer'
+            assert detail['holder_session_id'] == 'old-session' and detail['retryable'] is False
+            assert detail['automatic_release_allowed'] is False
+            assert 'another named slot' in detail['recommended_action']
+            assert 'password' not in json.dumps(detail) and 'a@example.invalid' not in json.dumps(detail)
             assert parent.leased_accounts == before and store.get_account('p', 'b')['lease'] == {}
+            with session_scope() as db:
+                for ident in ('c', 'd'):
+                    db.add(PoolAccount(id=ident, project_id='p', app_ids=['app'], env='test', email=ident + '@example.invalid',
+                                       phone='15900000003' if ident == 'c' else '15900000004', password='not-readable-fixture'))
+            fragment = ctx('multi-debug', 'multi-session')
+            for slot, ident in [('free', 'c'), ('winner', 'd')]:
+                account, _, error = lease.lease_scoped_script_account(fragment, {'account_requirements': {
+                    'all': [{'facet': 'id', 'op': 'eq', 'value': ident}]}}, slot=slot)
+                assert not error and account['id'] == ident, (error, tx.claim_failure_detail())
+            resumed_fragment = ctx('multi-debug', 'multi-session')
+            restored, error = lease.restore_leases_for_run(resumed_fragment, 'multi-debug')
+            assert not error and {r['id'] for r in restored} == {'c', 'd'}
+            for slot, ident in [('winner', 'd'), ('free', 'c')]:
+                account, _, error = lease.lease_scoped_script_account(resumed_fragment, {'account_requirements': {
+                    'all': [{'facet': 'id', 'op': 'eq', 'value': ident}]}}, slot=slot)
+                assert not error and account['id'] == ident
+                assert store.get_account('p', ident)['lease']['session_id'] == 'multi-session'
             assert lease.restore_leases_for_run(ctx('new', 'new-session'), 'old')[1] == 'account_restore_run_mismatch'
             wrong = ctx(); wrong.env_profile = 'prod'
             assert lease.restore_leases_for_run(wrong, 'old')[1] == 'account_slot_scope_mismatch'
@@ -138,7 +162,7 @@ def main():
             else:
                 raise AssertionError('admission ignored lease restore failure')
             registered.assert_not_called()
-        print('PASS: cold restore, identity-change rejection, env/run/session guards, expired isolation, typed callback error, restore failure stops allocation')
+        print('PASS: cold restore, multi-account cross-fragment reuse, actionable redacted slot conflicts, env/run/session guards, expired isolation, typed callback error, restore failure stops allocation')
 
         identity = {'task_id': 'debug-run', 'run_id': 'debug-run', 'session_id': 'debug-session',
                     'attempt_id': 'debug-attempt', 'case_id': 'debug-case', 'owner_user_id': 'owner',

@@ -74,7 +74,8 @@ def project(db, row):
             if ref['kind'] == 'workflow':
                 related = db.get(AgentWorkflow, (row.owner_user_id, ref['id']))
                 if related:
-                    related_workflows.append({'workflow_id': ref['id'], 'scope': related.state.get('scope', ''),
+                    related_workflows.append({'workflow_id': ref['id'],
+                    'business_progress': deepcopy(full['coverage'].get('business_progress')), 'scope': related.state.get('scope', ''),
                                               'relation': ref['relation']})
             continue
         if ref['kind'] == 'workflow':
@@ -98,6 +99,7 @@ def project(db, row):
                 full = summary(workflow_state, datetime.now(timezone.utc).isoformat())
                 facts = compact(full, preview_limit=3, maximum=15000)
                 workflows.append({'workflow_id': ref['id'],
+                    'business_progress': deepcopy(full['coverage'].get('business_progress')),
                     'testing_plan_progress': brief_progress(full['coverage'].get('testing_plan')),
                     'last_evidence_at': max((receipt.get('finished_at', '') for rows in full.get('execution_receipts', {}).values() for receipt in rows if receipt.get('evidence_bound')), default=''), 'attention': deepcopy(full.get('attention')), 'standards': deepcopy(full.get('standards')), 'recovery': facts.get('recovery'), **{k: facts.get(k) for k in
                     ('scope', 'source_status', 'coverage', 'units', 'help_requests', 'delivery_status', 'delivery_blockers', 'business_gaps', 'unresolved_business_gaps', 'native_writes', 'draft_actions', 'findings', 'calibrations', 'calibration_metrics', 'closeout', 'dependencies')},
