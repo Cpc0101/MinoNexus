@@ -56,7 +56,7 @@ def _tool_routes(spec: dict[str, Any]) -> list[tuple[str, str]]:
 def all_tools() -> list[dict[str, Any]]:
     rows = []
     for spec in list_assistant_tools():
-        if spec.get("workspace_only") or spec.get("enabled") is False or str(spec.get("id") or "").startswith(("scout.update", "nexus.update", "workbench.update")):
+        if spec.get("workspace_only") or spec.get("enabled") is False or str(spec.get("id") or "").startswith(("nexus.update", "workbench.update")):
             continue
         assert_no_delete(spec)
         if spec.get("risk") not in ("read", "write"):
@@ -450,7 +450,11 @@ def _asgi_request(method: str, url: str, rest: dict[str, Any], headers: dict[str
 def run_tool(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, profile: dict[str, Any] | None = None, surface: str = "im", target: dict[str, Any] | None = None) -> ToolOutcome:
     from mino_nexus.platform.identity import execution_user
 
-    if str(spec.get("id") or "").startswith(("scout.update", "nexus.update", "workbench.update")):
+    if str(spec.get('id') or '').startswith('scout.update') and surface != 'mcp':
+        return ToolOutcome(ok=False, status=403, summary='Scout maintenance uses the authenticated MCP surface only.',
+                           tool_id=str(spec.get('id') or ''))
+
+    if str(spec.get("id") or "").startswith(("nexus.update", "workbench.update")):
         return ToolOutcome(ok=False, status=410, summary="升级与回退功能已取消", tool_id=str(spec.get("id") or ""))
 
     if spec.get('id') in {'cli.query', 'cli.execute', 'cli.capabilities', 'figma.read', 'quality.document.figma', 'plugin.install', 'case.sheet.writeback', 'case.sheet.reconcile'}:

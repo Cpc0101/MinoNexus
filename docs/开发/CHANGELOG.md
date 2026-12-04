@@ -2,6 +2,12 @@
 
 Nexus 发布变更日志真源；版本真源为 `mino_nexus/VERSION`。只记录源码与实际验证，部署及真实业务验收另行确认。
 
+## 0.1.183 — 2026-12-04
+
+- 修复已存在的 Scout 固定版本维护工具被整段过滤并返回 410，导致 Agent 无法自更新在线节点的问题；MCP 重新暴露 scout_update / scout_update_status / scout_update_cancel，不恢复 Nexus/Workbench 的通用升级代理。
+- 继续使用已有账号归属、固定 build/release、持久原 operation_id、等待空闲和准入门禁；不打断既有运行，不在未知状态重派更新，成功须有实际运行 build 核验。
+- 增加 MCP-only 的执行边界及隔离回归；覆盖忙碌不派发、原操作只读恢复、参数/归属冲突、不可强制取消安装和未经运行验证不放行。
+
 ## 0.1.182 — 2026-12-04
 
 - 抽离飞书/Lark、Meego、Figma 执行代理；Agent 原生连接，Nexus 接收完整来源、固定顺序/哈希及外部写入读回回执，保留历史未知写。
