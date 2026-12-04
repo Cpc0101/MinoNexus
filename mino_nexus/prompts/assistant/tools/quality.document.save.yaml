@@ -1,6 +1,6 @@
 id: quality.document.save
 title: "Save a material revision"
-description: "Save complete machine-read text/tables with provenance. Set completeness truthfully for unknown/partial/failed content; read Feishu content through cli_query first. Updates require document_id and expected_revision; old revisions are not overwritten. Chunked bodies use content_offset/content_total_chars/content_sha256 and a stable request_id. Advance expected_revision using the returned revision. Mark complete only after validating all characters and SHA256."
+description: "Save complete machine-read text/tables with provenance. Set completeness truthfully for unknown/partial/failed content; read external content through the official native provider skill first. Updates require document_id and expected_revision; old revisions are not overwritten. Chunked bodies use content_offset/content_total_chars/content_sha256 and a stable request_id. Advance expected_revision using the returned revision. Mark complete only after validating all characters and SHA256."
 route: POST /project/{project_id}/quality/documents
 risk: write
 async: false

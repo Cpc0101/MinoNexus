@@ -1,0 +1,46 @@
+id: quality.standard.select
+title: Select default standard
+description: Pin a user default to an exact profile revision. Running tasks keep their
+  frozen profiles.
+route: POST /project/{project_id}/quality/standards/select
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    kind:
+      enum:
+      - case
+      - defect
+      title: Kind
+      type: string
+    profile_id:
+      maxLength: 128
+      minLength: 1
+      title: Profile Id
+      type: string
+    revision:
+      minimum: 1
+      title: Revision
+      type: integer
+    personal:
+      default: false
+      title: Personal
+      type: boolean
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - kind
+  - profile_id
+  - revision
+  - project_id
+  type: object
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

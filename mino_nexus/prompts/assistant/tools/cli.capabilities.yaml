@@ -16,4 +16,4 @@ params_schema:
   required: [plugin]
 result_pick: [data]
 surfaces: [im, mcp]
-enabled: true
+enabled: false

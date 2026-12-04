@@ -93,6 +93,12 @@ class CaseDeleteBody(BaseModel):
 
 
 class CaseUpdateBody(BaseModel):
+    expected_updated_at: str | None = Field(default=None, max_length=80)
+    updated_at: str | None = Field(default=None, max_length=80)
+    standard_profile_id: str = ""
+    standard_profile_revision: int | None = None
+    standard_fields: dict[str, Any] = Field(default_factory=dict)
+    standard_reason: str = ""
     requirement_id: str = ""
     name: str = ""
     module: str = ""
@@ -472,7 +478,7 @@ def update_one_case(
     body: CaseUpdateBody,
     _sess: dict = Depends(current_session),
 ):
-    from mino_nexus.casework.case_store import get_case, save_case
+    from mino_nexus.casework.case_store import _client_updated_at, get_case, save_case
 
     _project(project_id)
     cid = str(case_id or "").strip()
@@ -480,6 +486,12 @@ def update_one_case(
     if not existing:
         raise HTTPException(status_code=404, detail="用例不存在")
     patch = body.model_dump(exclude_unset=True)
+    try:
+        expected_updated_at = _client_updated_at(patch)
+    except ValueError as exc:
+        raise _case_error(exc) from exc
+    patch.pop("expected_updated_at", None)
+    patch.pop("updated_at", None)
     patch.pop("script_platform", None)
     script_path = patch.pop("script_path", None)
     if any(key in patch for key in ("script", "pretest", "posttest")):
@@ -489,7 +501,8 @@ def update_one_case(
         })
     for key in ("script", "pretest", "posttest"):
         patch.pop(key, None)
-    merged = {**existing, **patch, "case_id": cid}
+    merged = {**existing, **patch, "case_id": cid, "expected_updated_at": expected_updated_at}
+    merged.pop("updated_at", None)
     if script_path is not None:
         from mino_nexus.casework.script_workspace import safe_script_path
         try:

@@ -1,0 +1,111 @@
+id: source.write.receipt
+title: Record native write readback
+description: Record original provider write/readback references and matching hashes.
+  Unknown writes require a stable write_reference and expected_hash for original-request
+  reconciliation. Reconcile the immutable original even if later source or run progress
+  changes. This is not a Scout verdict.
+route: POST /project/{project_id}/quality/external/writes
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    verdict:
+      default: ''
+      enum: ['', passed, failed]
+      description: Required for a linked workflow; must equal the original formal verdict candidate.
+      type: string
+    workflow_id:
+      default: ''
+      maxLength: 128
+      title: Workflow Id
+      type: string
+    case_id:
+      default: ''
+      maxLength: 128
+      title: Case Id
+      type: string
+    receipt_set_hash:
+      default: ''
+      pattern: ^$|^[a-f0-9]{64}$
+      title: Receipt Set Hash
+      type: string
+    reconciles_request_id:
+      default: ''
+      maxLength: 128
+      title: Reconciles Request Id
+      type: string
+    request_id:
+      maxLength: 128
+      minLength: 1
+      title: Request Id
+      type: string
+    provider:
+      enum:
+      - lark
+      - meego
+      - figma
+      - custom
+      title: Provider
+      type: string
+    source_ref:
+      maxLength: 2000
+      minLength: 1
+      title: Source Ref
+      type: string
+    operation:
+      enum:
+      - create
+      - update
+      - delete
+      - archive
+      title: Operation
+      type: string
+    status:
+      enum:
+      - verified
+      - unknown
+      - failed
+      title: Status
+      type: string
+    write_reference:
+      description: Stable original write identity; required for unknown and verified receipts.
+      default: ''
+      maxLength: 2000
+      title: Write Reference
+      type: string
+    readback_reference:
+      default: ''
+      maxLength: 2000
+      title: Readback Reference
+      type: string
+    expected_hash:
+      description: SHA256 of the expected original readback; required for unknown and verified receipts.
+      default: ''
+      pattern: ^$|^[a-f0-9]{64}$
+      title: Expected Hash
+      type: string
+    actual_hash:
+      default: ''
+      pattern: ^$|^[a-f0-9]{64}$
+      title: Actual Hash
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - request_id
+  - provider
+  - source_ref
+  - operation
+  - status
+  - project_id
+  type: object
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

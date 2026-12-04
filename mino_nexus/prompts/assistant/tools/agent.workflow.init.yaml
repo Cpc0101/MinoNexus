@@ -1,6 +1,11 @@
 id: agent.workflow.init
-title: "Initialize Agent workflow progress"
-description: "Lock the complete requirement-source set, current selection, full target matrix, and per-environment reuse plans from a successful source_read_id. A smoke subset cannot close full requirement coverage; budgets do not close untested scope."
+title: Initialize Agent workflow progress
+description: 'Lock the complete requirement-source set, current selection, full target
+  matrix, and per-environment reuse plans from a successful source_read_id. A smoke
+  subset cannot close full requirement coverage; budgets do not close untested scope.
+  Defaults to case_first: lock whole source but analyze/prepare only current case.
+  Freeze user-selected case/defect standards and source order; existing bindings are
+  immutable.'
 route: POST /assistant/workflows/{workflow_id}/init
 risk: write
 async: false
@@ -175,7 +180,8 @@ params_schema:
                 type: integer
                 minimum: 1
                 maximum: 20
-                description: "Optional full-dispatch limit. Omit for no cumulative limit; partial diagnostics do not count as a full pass."
+                description: Optional full-dispatch limit. Omit for no cumulative
+                  limit; partial diagnostics do not count as a full pass.
             preparation_requirements:
               type: array
               maxItems: 100
@@ -217,7 +223,10 @@ params_schema:
       - ordering
       - scopes
       - parts
-      description: "Versioned part plan. scopes lists applicability of the full source set per target; parts freezes case/exploration inputs. Enabled only for new workflows. Each full pass is evaluated within the same run per part; historical cumulative passes cannot be combined."
+      description: Versioned part plan. scopes lists applicability of the full source
+        set per target; parts freezes case/exploration inputs. Enabled only for new
+        workflows. Each full pass is evaluated within the same run per part; historical
+        cumulative passes cannot be combined.
     scope:
       type: string
       minLength: 1
@@ -226,22 +235,27 @@ params_schema:
       type: string
       minLength: 1
       maxLength: 128
-      description: "read_id from a successful case.source.read receipt. Nexus verifies owner, generation, content hash, and complete case rows."
+      description: read_id from a successful case.source.read receipt. Nexus verifies
+        owner, generation, content hash, and complete case rows.
     requirement_id:
       type: string
       maxLength: 128
-      description: "Requirement ID matching requirement_id bound by case.source.save. Each requirement may have only one unique case source."
+      description: Requirement ID matching requirement_id bound by case.source.save.
+        Each requirement may have only one unique case source.
     selection:
       type: object
       additionalProperties: false
-      description: "Current execution scope. expected_units always contains the full requirement-source set; selection may narrow this run, never the locked source set."
+      description: Current execution scope. expected_units always contains the full
+        requirement-source set; selection may narrow this run, never the locked source
+        set.
       properties:
         kind:
           type: string
           enum:
           - full
           - smoke
-          description: "full runs all expected_units; smoke runs only an explicit subset and can never close full coverage."
+          description: full runs all expected_units; smoke runs only an explicit subset
+            and can never close full coverage.
         case_ids:
           type: array
           maxItems: 1000
@@ -250,11 +264,12 @@ params_schema:
             type: string
             minLength: 1
             maxLength: 128
-          description: "Required for smoke and must be a subset of expected_units. For full, omit or pass all expected_units."
+          description: Required for smoke and must be a subset of expected_units.
+            For full, omit or pass all expected_units.
         reason:
           type: string
           maxLength: 500
-          description: "Required for smoke; explain why only this subset is being run."
+          description: Required for smoke; explain why only this subset is being run.
       required:
       - kind
     units:
@@ -264,27 +279,33 @@ params_schema:
         type: string
         minLength: 1
         maxLength: 128
-      description: "Initial delivery hint, restricted to server expected_units. Omit to register all; subsequent start calls may append units within expected_units."
+      description: Initial delivery hint, restricted to server expected_units. Omit
+        to register all; subsequent start calls may append units within expected_units.
     stage_budget:
       type: integer
       minimum: 1
       maximum: 10000
-      description: "An explicit value is a hard limit. When omitted, the reference is 6 and attempts with new evidence are not rejected."
+      description: An explicit value is a hard limit. When omitted, the reference
+        is 6 and attempts with new evidence are not rejected.
     total_budget:
       type: integer
       minimum: 1
       maximum: 10000
-      description: "An explicit value is a hard limit; an omitted value is advisory."
+      description: An explicit value is a hard limit; an omitted value is advisory.
     stage_time_budget_sec:
       type: integer
       minimum: 1
       maximum: 604800
-      description: "Cumulative investigation seconds per case per stage; default 1800, advisory to the Agent. Includes waits within that investigation, not an execution rejection or device cancellation deadline."
+      description: Cumulative investigation seconds per case per stage; default 1800,
+        advisory to the Agent. Includes waits within that investigation, not an execution
+        rejection or device cancellation deadline.
     total_time_budget_sec:
       type: integer
       minimum: 1
       maximum: 604800
-      description: "Cumulative workflow investigation seconds; default max(14400, expected_total * 600), advisory to the Agent. Continue based on progress after exceeding it; do not recreate workflows to reset budgets."
+      description: Cumulative workflow investigation seconds; default max(14400, expected_total
+        * 600), advisory to the Agent. Continue based on progress after exceeding
+        it; do not recreate workflows to reset budgets.
     target_matrix:
       type: array
       minItems: 1
@@ -319,7 +340,9 @@ params_schema:
             minItems: 0
             maxItems: 1000
             uniqueItems: true
-            description: "With testing_plan, equals this target's applicable set. Otherwise every environment/app target group must contain all selection.case_ids; 31 cases cannot represent an 80-case complete source set."
+            description: With testing_plan, equals this target's applicable set. Otherwise
+              every environment/app target group must contain all selection.case_ids;
+              31 cases cannot represent an 80-case complete source set.
             items:
               type: string
               minLength: 1
@@ -327,7 +350,8 @@ params_schema:
           inputs_hash:
             type: string
             pattern: ^[0-9a-f]{64}$
-            description: "Hash of complete execution inputs for language/input variants. If provided, it must match the actual dispatch."
+            description: Hash of complete execution inputs for language/input variants.
+              If provided, it must match the actual dispatch.
         required:
         - case_ids
         - app_id
@@ -336,7 +360,11 @@ params_schema:
         - surface
         - build
     reuse_plan:
-      description: "Per-environment reuse plans from mino-scout reuse-plan --env <env> --requirement <REQ> --json. Exactly one plan per target_matrix.environment. source.content_sha256 must equal the current source_read_id content hash; cases must cover selection. Missing plans fail the hard gate before formal dispatch."
+      description: Per-environment reuse plans from mino-scout reuse-plan --env <env>
+        --requirement <REQ> --json. Exactly one plan per target_matrix.environment.
+        source.content_sha256 must equal the current source_read_id content hash;
+        cases must cover selection. Missing plans fail the hard gate before formal
+        dispatch.
       oneOf:
       - type: object
         additionalProperties: false
@@ -689,7 +717,53 @@ params_schema:
       enum:
       - hard
       - advisory
-      description: "New workflows default to advisory. init does not change an existing policy; use execution.adjust_budget for an audited adjustment of a locked workflow. Only hard timeout rejects new investigations."
+      description: New workflows default to advisory. init does not change an existing
+        policy; use execution.adjust_budget for an audited adjustment of a locked
+        workflow. Only hard timeout rejects new investigations.
+    execution_policy:
+      type: object
+      additionalProperties: false
+      properties:
+        execution_strategy:
+          enum:
+          - case_first
+          - batch_first
+          - plan_first
+        lookahead_cases:
+          type: integer
+          minimum: 1
+          maximum: 20
+        preparation_scope:
+          enum:
+          - current_case
+          - current_batch
+          - full
+        blocked_policy:
+          enum:
+          - ask_and_continue_independent
+          - strict_wait
+    standards:
+      type: object
+      additionalProperties: false
+      properties:
+        case:
+          type: object
+          additionalProperties: false
+          properties:
+            profile_id:
+              type: string
+            revision:
+              type: integer
+              minimum: 1
+        defect:
+          type: object
+          additionalProperties: false
+          properties:
+            profile_id:
+              type: string
+            revision:
+              type: integer
+              minimum: 1
   required:
   - workflow_id
   - scope

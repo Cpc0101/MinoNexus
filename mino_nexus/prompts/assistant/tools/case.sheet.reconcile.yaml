@@ -17,3 +17,5 @@ result_pick: [data]
 card: answer
 surfaces: [mcp]
 enabled: true
+
+enabled: false

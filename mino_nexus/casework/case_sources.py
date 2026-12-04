@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from contextlib import contextmanager
 import time
 
 from sqlalchemy import text
@@ -53,11 +54,20 @@ def validate_configuration(kind, config):
     return config
 
 
-def save(project_id, body, source_id=""):
+@contextmanager
+def _write_transaction(db=None):
+    if db is not None:
+        yield db
+    else:
+        with session_scope() as own:
+            own.execute(text('BEGIN IMMEDIATE'))
+            yield own
+
+
+def save(project_id, body, source_id="", *, db=None):
     configuration = validate_configuration(body.kind, body.configuration)
     requirement_id = str(getattr(body, "requirement_id", "") or "").strip()
-    with session_scope() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+    with _write_transaction(db) as db:
         actor = owned(db, project_id)
         if requirement_id:
             from mino_nexus.resources import requirement_store
@@ -177,6 +187,8 @@ def _canonical_source(source):
     config = source.configuration or {}
     if source.kind == "file":
         reference = str(config.get("path") or "")
+    elif source.kind == "upload" and config.get("native"):
+        reference = config["native"]["reference"]
     elif source.kind == "sheets":
         reference = f"{config.get('spreadsheet_token', '')}#{config.get('sheet_id', '')}!{config.get('range', '')}"
     elif source.kind == "case_api":
@@ -188,9 +200,11 @@ def _canonical_source(source):
         "kind": source.kind,
         "requirement_id": str(getattr(source, "requirement_id", "") or ""),
         "reference": reference,
-        "revision": str(source.generation),
+        "revision": str((config.get("native") or {}).get("revision") or source.generation),
         "content_hash": source.content_digest,
     }
+    if config.get('native'):
+        out['provider'] = config['native']['provider']
     for key in ("spreadsheet_token", "sheet_id", "range"):
         if config.get(key):
             out[key] = str(config[key])
@@ -280,9 +294,8 @@ def resolve_successful_read(read_id, owner_user_id, *, db=None):
         return _resolve_successful_read(own_db, read_id, owner_user_id)
 
 
-def claim(project_id, source_id, expected_generation):
-    with session_scope() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+def claim(project_id, source_id, expected_generation, *, db=None):
+    with _write_transaction(db) as db:
         row = _get(db, project_id, source_id)
         if row.generation != expected_generation:
             raise ValueError("source_generation_conflict")
@@ -341,7 +354,7 @@ def normalize_table(table, configuration):
     return rows
 
 
-def finish(snapshot, result=None, *, error_code=""):
+def finish(snapshot, result=None, *, error_code="", db=None):
     rows = None
     if not error_code:
         try:
@@ -354,8 +367,7 @@ def finish(snapshot, result=None, *, error_code=""):
                 rows = normalize_table(result.get("table"), snapshot["configuration"])
         except (ValueError, TypeError) as exc:
             error_code = str(exc) if isinstance(exc, ValueError) else "source_result_invalid"
-    with session_scope() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+    with _write_transaction(db) as db:
         source = db.get(CaseSource, snapshot["source_id"])
         read = db.get(CaseSourceRead, snapshot["read_id"])
         if read is None:
@@ -422,6 +434,7 @@ def finish(snapshot, result=None, *, error_code=""):
                     retired.append(mapping.case_id)
             source.failures = 0
             source.content_digest = digest(sorted((item["number"], digest(item["fields"])) for item in rows))
+            db.flush()
             units = sorted({item.external_case_no for item in db.query(CaseSourceRow).filter(
                 CaseSourceRow.source_id == source.source_id,
                 CaseSourceRow.detached == 0,

@@ -1,0 +1,24 @@
+id: integration.entries
+title: Official external tool entrypoints
+description: Agent installs/connects official Lark, Meegle and Figma skills directly.
+  Mino only receives immutable sources and original write/readback receipts.
+route: GET /project/{project_id}/quality/integrations
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - project_id
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

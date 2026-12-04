@@ -1,0 +1,24 @@
+id: quality.standard.list
+title: Read effective standards
+description: Read user/project default and preset tailoring profiles. Task revisions
+  freeze the selected rules; do not rewrite execute-only originals.
+route: GET /project/{project_id}/quality/standards
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - project_id
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

@@ -1,0 +1,48 @@
+id: quality.case.lifecycle
+title: Archive or restore a case
+description: Revisioned archive/restore with a reason; preserve original scripts,
+  source and revisions.
+route: POST /project/{project_id}/quality/cases/{case_id}/lifecycle
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    expected_updated_at:
+      maxLength: 80
+      minLength: 1
+      title: Expected Updated At
+      type: string
+    operation:
+      enum:
+      - archive
+      - restore
+      title: Operation
+      type: string
+    reason:
+      maxLength: 4000
+      minLength: 1
+      title: Reason
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    case_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - expected_updated_at
+  - operation
+  - reason
+  - project_id
+  - case_id
+  type: object
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

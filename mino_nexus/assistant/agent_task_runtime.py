@@ -210,7 +210,7 @@ def tracked_mcp(fn):
                     payload["agent_task_id"] = task_id
                     try:
                         state = tasks.get(uid, task_id)
-                        payload.update({key: state[key] for key in ("board_url", "startup_message", "requires_visible_startup", "startup_protocol")})
+                        payload.update({key: state[key] for key in ("board_url", "startup_message", "requires_visible_startup", "startup_protocol", "answer_inbox")})
                     except Exception:
                         payload["agent_board_sync_failed"] = True
                         logging.getLogger(__name__).exception("MCP task reference recording failed: %s", task_id)

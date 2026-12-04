@@ -111,9 +111,19 @@ def main():
                     self.state = state
                     self.owner_user_id = 'plan-owner'
 
+            class _EmptyQuery:
+                def filter_by(self, **kwargs):
+                    return self
+                def filter(self, *args):
+                    return self
+                def all(self):
+                    return []
+
             class _FlowDB:
+                def query(self, *args):
+                    return _EmptyQuery()
                 def get(self, model, key):
-                    return _Flow({'expected_units': ['U1'], 'units': ['U1'], 'source_read_id': 'read',
+                    return _Flow({'workflow_id': 'sealed', 'expected_units': ['U1'], 'units': ['U1'], 'source_read_id': 'read',
                                   'attempts': [], 'resolutions': [], 'stage_budget': 3}) \
                         if model.__name__ == 'AgentWorkflow' else None
 
@@ -132,7 +142,7 @@ def main():
             flow_summary = {'scope': 'S', 'source_status': 'locked', 'coverage': {}, 'units': [],
                             'attempts': [], 'help_requests': [], 'draft_actions': [],
                             'findings': [], 'dependencies': [], 'closeout': '',
-                            'delivery_status': 'in_progress', 'recovery': None}
+                            'delivery_status': 'in_progress', 'recovery': None, 'delivery_blocked': False}
             with patch.object(projection_module, 'summary', return_value=flow_summary):
                 projected = project_task(_FlowDB(), _DeclaredRow())
             assert projected['phase'] == 'preparation', projected
@@ -355,7 +365,7 @@ def main():
                     'phase': '', 'current_action': '', 'next_action': ''})
                 observed_flow = _FlowDB().get(AgentWorkflow, None)
                 observed_flow.state['attempts'] = [{'unit': 'U1', 'stage': 'authoring', 'action': 'Write U1', 'outcome': ''}]
-                observed_db = SimpleNamespace(get=lambda model, key: observed_flow if model is AgentWorkflow else None)
+                observed_db = SimpleNamespace(get=lambda model, key: observed_flow if model is AgentWorkflow else None, query=lambda *_: _EmptyQuery())
                 observed = project_task(observed_db, observed_row)
                 assert observed['activities'][1]['status_source'] == 'workflow_attempt', observed
                 assert observed['activities'][0]['status'] == 'pending', observed

@@ -59,11 +59,10 @@ def _plugin_result(
     node_id: str = "",
     timeout: float = 60,
 ):
+    if kind in {'cli', 'mcp'} and (plugin_id in {'feishu', 'lark', 'meego', 'meegle', 'figma'}
+            or capability_id.rsplit('.', 1)[-1] in {'feishu', 'lark', 'meego', 'meegle', 'figma'}):
+        raise PluginCallError('integration_agent_native: use official agent skill and deliver snapshots/receipts')
     node = node_for_plugin(kind, plugin_id, node_id)
-    if capability_id == 'plugin.cli.meego' and (params.get('attachments') or params.get('attachment_ref')):
-        if not any(row.get('class') == 'cli' and row.get('id') == 'meego' and row.get('attachment_upload_version') == 1
-                   for row in node.plugins or []):
-            raise PluginCapabilityError('当前 Scout 尚未声明受控附件上传能力，请更新 Scout 并等待重新上报；本次没有上传或创建工作项。')
     payload = P.Execute(
         run_id="",
         step_idx=-1,
@@ -101,6 +100,8 @@ def call_plugin(
     node_id: str = "",
     timeout: float = 60,
 ) -> dict[str, Any]:
+    if plugin_id in {'feishu', 'meego', 'figma'}:
+        raise PluginCallError('integration_agent_native: use official agent skill and deliver snapshots/receipts')
     result, _node, _summary = _plugin_result(
         kind=kind, plugin_id=plugin_id, capability_id=capability_id, params=params,
         node_id=node_id, timeout=timeout,

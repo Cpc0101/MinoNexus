@@ -30,11 +30,11 @@ def main():
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from mino_nexus.api.deps import current_session
-        from mino_nexus.api.rAssistant import router, SheetWritebackBody
+        from mino_nexus.api.rAssistant import router
         from mino_nexus.assistant.agent_workflow import operate as workflow
         from mino_nexus.assistant.agent_task_runtime import current
         from mino_nexus.assistant.workflow_sheet_binding import operate, resolve_output, get_binding
-        from mino_nexus.assistant.workflow_sheet_writeback import _candidate_row, receipt_identity
+        from mino_nexus.assistant.workflow_sheet_writeback import apply, receipt_identity
         from mino_nexus.casework.case_sources import resolve_successful_read
         from mino_nexus.contract.agent_task_policy import requires_task
         from mino_nexus.contract.quality import digest
@@ -262,20 +262,18 @@ def main():
             candidate = projected['writeback_candidates'][0]
             assert candidate['row'] == 234 and candidate['sheet_id'] == 'HawW12'
             assert candidate['result_binding'] == {'result_column': 'I', 'result_header': '自测结果'}
-            body = SheetWritebackBody(app_id='app', environment='cn', surface='web', sheet_id='HawW12',
-                                     spreadsheet_token='book', result_column='I', result_header='自测结果')
-            with patch('mino_nexus.assistant.agent_workflow.operate', return_value=projected):
-                candidate_row = _candidate_row('owner', 'w', units[-1], body)
-            assert candidate_row['source_read_id'] == 'output-read'
-            assert candidate_row['input_source_read_id'] == 'input-read'
-            assert candidate_row['result_cell'] == 'I234'
-            identity = receipt_identity('owner', 'w', units[-1], candidate_row['source_read_id'], candidate['receipt_set_hash'])
+            assert candidate['provider'] == 'lark' and candidate['source_ref'] == output['source']['reference']
+            expect(lambda: apply('owner', 'w', units[-1], {}), 'integration_agent_native')
+            identity = receipt_identity('owner', 'w', units[-1], 'output-read', candidate['receipt_set_hash'])
             assert identity != receipt_identity('owner', 'w', units[-1], 'input-read', candidate['receipt_set_hash'])
             edit(CaseSourceSnapshot, 'output-read', 'rows', changed)
             with session_scope() as db:
                 expect(lambda: resolve_output(db, 'owner', state, original), 'sheet_output_binding_proof_changed')
             blocked = workflow('owner', 'w', 'get', {'section': 'execution', 'limit': 1})
-            assert blocked['next_action']['reason_code'] == 'workflow_sheet_output_unverified'
+            assert blocked['output_gap'] == {'reason_code': 'native_output_rebinding_required', 'detail': 'sheet_output_binding_proof_changed'}
+            assert blocked['output_source_read_id'] == 'input-read' and not blocked['writeback_candidates']
+            constrained = workflow('owner', 'w', 'get', {'section': 'execution', 'expected_sheet_id': 'HawW12', 'limit': 1})
+            assert constrained['next_action']['reason_code'] == 'workflow_writeback_source_mismatch'
             edit(CaseSourceSnapshot, 'output-read', 'rows', original_rows)
         print('PASS: 233-case equivalence, ownership/scope, immutable input/history, preview, transaction proof/revision,')
         print('      idempotence/conflicts, unknown/active guards, HTTP/schema/catalog, output projection and durable identity; no dispatch/write.')

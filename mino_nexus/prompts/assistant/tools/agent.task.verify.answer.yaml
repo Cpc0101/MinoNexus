@@ -1,0 +1,67 @@
+id: agent.task.verify.answer
+title: Verify a business answer
+description: After acknowledgement, record evidence-backed acceptance/rejection. Acceptance
+  releases only the corresponding business gap, not unknown-write isolation.
+route: POST /assistant/agent-tasks/{task_id}/verify_answer
+risk: write
+async: false
+version: 1
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    accepted:
+      anyOf:
+      - type: boolean
+      - type: 'null'
+      default: null
+      title: Accepted
+    question_revision:
+      anyOf:
+      - type: integer
+      - type: 'null'
+      default: null
+      title: Question Revision
+    event_id:
+      anyOf:
+      - type: string
+      - type: 'null'
+      default: null
+      title: Event Id
+    summary:
+      anyOf:
+      - type: string
+      - type: 'null'
+      default: null
+      title: Summary
+    evidence:
+      anyOf:
+      - items:
+          type: string
+        type: array
+      - type: 'null'
+      default: null
+      title: Evidence
+    question_id:
+      anyOf:
+      - type: string
+      - type: 'null'
+      default: null
+      title: Question Id
+    task_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - task_id
+  - event_id
+  - question_id
+  - accepted
+  - summary
+  - evidence
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

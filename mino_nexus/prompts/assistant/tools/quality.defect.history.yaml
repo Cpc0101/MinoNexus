@@ -1,0 +1,28 @@
+id: quality.defect.history
+title: Read defect history
+description: Read immutable defect revisions and frozen standards.
+route: GET /project/{project_id}/quality/defects/{artifact_id}
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    artifact_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - project_id
+  - artifact_id
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

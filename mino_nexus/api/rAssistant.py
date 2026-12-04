@@ -69,6 +69,13 @@ class WorkflowBody(BaseModel):
     wake: dict[str, Any] | None = None
     testing_plan: dict[str, Any] | None = None
     execution: dict[str, Any] | None = None
+    script_path: str | None = None
+    script_revision: str | None = None
+    environment: str | None = None
+    request_id: str | None = None
+    expected_revision: int | None = None
+    execution_policy: dict[str, Any] | None = None
+    standards: dict[str, Any] | None = None
 
 
 def _workflow(uid: str, workflow_id: str, operation: str, args: dict):
@@ -128,14 +135,8 @@ class SheetWritebackBody(BaseModel):
 @router.post("/workflows/{workflow_id}/sheet-writeback/{case_id}")
 def apply_sheet_writeback(workflow_id: str, case_id: str, body: SheetWritebackBody,
                          sess: dict = Depends(current_session)):
-    from mino_nexus.assistant.workflow_sheet_writeback import apply
-    from mino_nexus.platform.identity import execution_user
-    owner = _uid(sess)
-    try:
-        with execution_user(owner):
-            return ok(apply(owner, workflow_id, case_id, body))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    from mino_nexus.contract.native_integrations import retired
+    raise HTTPException(status_code=410, detail=retired())
 
 
 @router.get("/workflows/{workflow_id}/sheet-writeback/{case_id}")
@@ -233,7 +234,7 @@ def calibration_candidates(workflow_id: str, body: CalibrationCandidatesBody,
 
 @router.post("/workflows/{workflow_id}/{operation}")
 def update_workflow(workflow_id: str, operation: str, body: WorkflowBody, request: Request, sess: dict = Depends(current_session)):
-    if operation not in {"bootstrap", "draft", "init", "start", "finish", "resolve", "answer", "context", "report", "finding", "calibration", "calibration-review", "calibration-change", "calibration-reuse", "dependency", "plan", "schedule", "execution"}:
+    if operation not in {"bootstrap", "draft", "init", "start", "finish", "resolve", "answer", "context", "report", "finding", "calibration", "calibration-review", "calibration-change", "calibration-reuse", "dependency", "plan", "schedule", "execution", "script-binding"}:
         raise HTTPException(status_code=404, detail="Unknown operation")
     if operation == 'calibration-review':
         from mino_nexus.core.http_util import bearer

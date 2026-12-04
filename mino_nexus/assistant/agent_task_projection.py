@@ -93,12 +93,15 @@ def project(db, row):
                     sync_receipts(workflow_state, tasks, row.owner_user_id)
                 from mino_nexus.assistant.workflow_calibration_reuse import refresh_dependencies
                 refresh_dependencies(db, workflow_state, row.owner_user_id, datetime.now(timezone.utc).isoformat())
+                from mino_nexus.assistant.workflow_sheet_writeback import sync_native_uncertainty
+                sync_native_uncertainty(db, row.owner_user_id, workflow_state)
                 full = summary(workflow_state, datetime.now(timezone.utc).isoformat())
                 facts = compact(full, preview_limit=3, maximum=15000)
                 workflows.append({'workflow_id': ref['id'],
                     'testing_plan_progress': brief_progress(full['coverage'].get('testing_plan')),
-                    'recovery': facts.get('recovery'), **{k: facts.get(k) for k in
-                    ('scope', 'source_status', 'coverage', 'units', 'help_requests', 'delivery_status', 'draft_actions', 'findings', 'calibrations', 'calibration_metrics', 'closeout', 'dependencies')},
+                    'last_evidence_at': max((receipt.get('finished_at', '') for rows in full.get('execution_receipts', {}).values() for receipt in rows if receipt.get('evidence_bound')), default=''), 'attention': deepcopy(full.get('attention')), 'standards': deepcopy(full.get('standards')), 'recovery': facts.get('recovery'), **{k: facts.get(k) for k in
+                    ('scope', 'source_status', 'coverage', 'units', 'help_requests', 'delivery_status', 'delivery_blockers', 'business_gaps', 'unresolved_business_gaps', 'native_writes', 'draft_actions', 'findings', 'calibrations', 'calibration_metrics', 'closeout', 'dependencies')},
+                    'delivery_blocked': full['delivery_blocked'],
                     'pages': facts['pages'], 'response_complete': facts['response_complete'],
                     'pending_questions': sum(not q.get('answer') for q in full['help_requests']),
                     'active_attempts': [a for a in full['attempts'] if not a['outcome']][-10:]})
@@ -172,10 +175,14 @@ def project(db, row):
         next_action = '任务已结束；沟通记录仅作历史保留，未读取不代表仍需回答。'
     elif questions or any(flow['pending_questions'] for flow in workflows):
         next_action = f"请回答下方 {len(questions) + sum(flow['pending_questions'] for flow in workflows)} 个问题；答案提交后等待 Agent 读取并核验"
+        if questions and not workflow_questions and not any(q.get('blocks_task', True) for q in questions):
+            next_action += '；仅受影响用例等待，Agent 继续独立工作'
     elif any(internal_question(q.get('missing')) and q['status'] != 'acknowledged' for q in state.get('questions', [])):
         next_action = '内部工具参数由 Agent 查询配置并修正，无需用户补充。'
     elif any(q['status'] == 'answered' for q in actionable):
         next_action = '答案已提交，等待 Agent 读取并核验'
+        if not any(q.get('blocks_task', True) and q['status'] != 'resolved' for q in actionable):
+            next_action += '；Agent 继续独立工作'
     target = state.get('target') or {}
     environment = state.get('environment') or ''
     if target.get('app_id'):

@@ -1,0 +1,24 @@
+id: quality.defect.list
+title: List defect revisions
+description: List latest drafts, closed and archived defects. These are not external
+  submitted defects.
+route: GET /project/{project_id}/quality/defects
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - project_id
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

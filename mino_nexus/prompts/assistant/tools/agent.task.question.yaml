@@ -1,12 +1,98 @@
 id: agent.task.question
-title: "Register a runtime question"
-description: "Immediately record missing environment/configuration information or business ambiguities on the Agent board. Waiting for a user answer is not task failure."
+title: Register a runtime question
+description: Ask immediately for missing business requirements, expectations, UI,
+  resources, environment, configuration or data. Scope affected_units to a linked
+  workflow; blocks_task=false permits independent cases. Identical gaps are deduplicated.
+  Internal tool parameters are agent repairs.
 route: POST /assistant/agent-tasks/{task_id}/question
 risk: write
 async: false
 version: 1
-params_schema: {"type": "object", "additionalProperties": false, "properties": {"task_id": {"type": "string", "minLength": 1, "maxLength": 128}, "event_id": {"type": "string", "minLength": 1, "maxLength": 128}, "question_id": {"type": "string", "minLength": 1, "maxLength": 128}, "question": {"type": "string", "minLength": 1, "maxLength": 2000}, "missing": {"type": "string", "minLength": 1, "maxLength": 2000}, "evidence": {"type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 2000}}}, "required": ["task_id", "event_id", "question_id", "question"]}
-result_pick: [data]
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    task_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    event_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    question_id:
+      type: string
+      minLength: 1
+      maxLength: 128
+    question:
+      type: string
+      minLength: 1
+      maxLength: 2000
+    missing:
+      type: string
+      minLength: 1
+      maxLength: 2000
+    evidence:
+      type: array
+      maxItems: 64
+      items:
+        type: string
+        minLength: 1
+        maxLength: 2000
+    category:
+      anyOf:
+      - type: string
+      - type: 'null'
+      default: null
+      title: Category
+    workflow_id:
+      anyOf:
+      - type: string
+      - type: 'null'
+      default: null
+      title: Workflow Id
+    affected_units:
+      anyOf:
+      - items:
+          type: string
+        type: array
+      - type: 'null'
+      default: null
+      title: Affected Units
+    needed_answer:
+      anyOf:
+      - type: string
+      - type: 'null'
+      default: null
+      title: Needed Answer
+    independent_actions:
+      anyOf:
+      - items:
+          type: string
+        type: array
+      - type: 'null'
+      default: null
+      title: Independent Actions
+    conditions:
+      anyOf:
+      - type: string
+      - type: 'null'
+      default: null
+      title: Conditions
+    blocks_task:
+      anyOf:
+      - type: boolean
+      - type: 'null'
+      default: null
+      title: Blocks Task
+  required:
+  - task_id
+  - event_id
+  - question_id
+  - question
+result_pick:
+- data
 card: answer
-surfaces: [mcp]
+surfaces:
+- mcp
 enabled: true

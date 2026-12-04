@@ -60,7 +60,7 @@ def _ask_json(job: str, user: str) -> tuple[dict[str, Any] | None, dict[str, Any
     if not provider:
         return None, {"error": gate.get("reason") or "未配置可用的大模型", "enabled": False}
     cover_jobs.report(phase=job, label=f"正在调用模型：{job}")
-    slots = assemble_json_chat_slots(user_payload=user[:24000])
+    slots = assemble_json_chat_slots(user_payload=user)
     try:
         messages, job_meta = render(job, slots)
     except JobRenderError as e:
@@ -172,11 +172,52 @@ def _apply_cases(req: dict, payload: dict, *, project_id: str = "", replace: boo
                 existing.append(row)
                 seen.add(row["case_id"])
         req["draft_cases"] = existing
+    req["draft_questions"] = payload.get("questions") or []
     req["cases_updated_at"] = _now()
     return req
 
 
-def run_llm_job(job: str, *, requirement: dict, cases: list | None = None, qa_process: dict | None = None) -> dict[str, Any]:
+def _standard_drafts(payload: dict, profile: dict, cases: list | None, reason: str) -> dict:
+    from copy import deepcopy
+    from mino_nexus.contract.quality_standards import canonical_content, case_content, validate
+
+    existing = {str(row.get('case_id')): row for row in cases or [] if isinstance(row, dict)}
+    questions = [q for q in payload.get('questions', []) if isinstance(q, dict)]
+    ready = []
+    for index, draft in enumerate(payload.get('cases', [])):
+        if not isinstance(draft, dict):
+            questions.append({'category': 'other', 'missing': 'case_content', 'question': '模型返回了无效的用例结构', 'affected_units': []})
+            continue
+        previous = existing.get(str(draft.get('case_id') or ''))
+        frozen = (previous or {}).get('standard') or profile
+        content = {**draft, **(draft.get('standard_fields') or {})}
+        for key, value in case_content(draft).items():
+            content.setdefault(key, value)
+        canonical = canonical_content(frozen, content)
+        raw = {**draft, 'name': canonical.get('title', ''), 'steps': canonical.get('steps', []),
+               'expected': canonical.get('expected', []), 'precondition': canonical.get('preconditions', ''),
+               'standard_fields': content, 'standard_profile_id': frozen['profile_id'],
+               'standard_profile_revision': frozen['revision'], 'standard_reason': reason,
+               'expected_updated_at': (previous or {}).get('updated_at', '')}
+        if isinstance(raw['precondition'], list):
+            raw['precondition'] = '\n'.join(raw['precondition'])
+        validation = validate(frozen, content, 'update' if previous else 'create', reason)
+        issues = list(validation['issues'])
+        if not str(canonical.get('title') or '').strip() or not canonical.get('steps') or not canonical.get('expected'):
+            issues.append({'field': 'canonical_mapping', 'code': 'required'})
+        if raw.get('platform') not in {'android', 'ios', 'web', 'pc', 'harmony'}:
+            issues.append({'field': 'platform', 'code': 'required'})
+        if issues:
+            questions.append({'category': 'expectation', 'missing': ', '.join(dict.fromkeys(i['field'] for i in issues)),
+                              'question': '请补充当前用例的业务事实或修正规范字段后再生成。',
+                              'needed_answer': 'source-grounded field values', 'affected_units': [str(draft.get('case_id') or f'draft:{index}')],
+                              'validation': issues, 'standard': {'profile_id': frozen['profile_id'], 'revision': frozen['revision'], 'hash': frozen['hash']}})
+            continue
+        ready.append(_norm_case(raw, index))
+    return {**deepcopy(payload), 'cases': ready, 'questions': questions, 'standard': deepcopy(profile)}
+
+
+def run_llm_job(job: str, *, requirement: dict, cases: list | None = None, qa_process: dict | None = None, case_standard: dict | None = None) -> dict[str, Any]:
     req = dict(requirement or {})
     title = str(req.get("title") or req.get("external_id") or "需求")
     src = _source_text(req)
@@ -198,16 +239,26 @@ def run_llm_job(job: str, *, requirement: dict, cases: list | None = None, qa_pr
             return {"job": job, "status": "error", "error": meta.get("error") or "模型未返回脑图", "engine": "llm", "meta": meta}
         return {"job": job, "status": "ok", "engine": "llm", "payload": parsed, "meta": meta}
     if job == "draft_cases":
+        if case_standard is None:
+            from mino_nexus.contract.quality_standards import presets, freeze
+            case_standard = freeze(next(p for p in presets() if p['profile_id'] == 'case:minimal'))
         user = json.dumps({
             "title": title,
+            "source_text": src[:12000],
             "understanding": req.get("understanding") or {},
             "mindmap": req.get("mindmap") or {},
+            "human_feedback": req.get("human_feedback") or "",
+            "case_standard": case_standard,
+            "existing_standards": {row['case_id']: row['standard'] for row in cases or [] if isinstance(row, dict) and row.get('standard')},
             "existing_cases": _slim_cases_for_llm(cases),
         }, ensure_ascii=False)
         parsed, meta = _ask_json(job, user)
         if parsed is None:
             return {"job": job, "status": "error", "error": meta.get("error") or "模型未返回用例", "engine": "llm", "meta": meta}
-        return {"job": job, "status": "ok", "engine": "llm", "payload": parsed, "meta": meta}
+        if not isinstance(parsed.get('cases', []), list) or not isinstance(parsed.get('questions', []), list):
+            return {"job": job, "status": "error", "error": "模型返回的用例或问题不是列表", "engine": "llm", "meta": meta}
+        payload = _standard_drafts(parsed, case_standard, cases, str(req.get('human_feedback') or f"Requirement revision: {req.get('id', title)}"))
+        return {"job": job, "status": "ok", "engine": "llm", "payload": payload, "meta": meta}
     if job == "propose_atlas":
         user = json.dumps({
             "qa_process": {"app_atlas": (qa_process or {}).get("app_atlas"), "requirements": [(qa_process or {}).get("requirements") or []]},
@@ -271,13 +322,17 @@ def tick(
     note = str(user_note or "").strip()
     cover_jobs.report(phase="running", label="开始推进", total=max(1, len(working) * 3))
 
+    case_standard = None
+    if project_id:
+        from mino_nexus.casework.quality_standards import listing
+        case_standard = listing(project_id)['effective']['case']
     for req in working:
         job_list = _default_jobs(req, list(jobs or []), project_id=project_id)
         if note:
             req["human_feedback"] = note
         for job in job_list:
             cover_jobs.check()
-            art = run_llm_job(job, requirement=req, cases=cases or [], qa_process=doc)
+            art = run_llm_job(job, requirement=req, cases=cases or [], qa_process=doc, case_standard=case_standard)
             meta = art.get("meta") if isinstance(art.get("meta"), dict) else {}
             for k in usage:
                 usage[k] = int(usage.get(k) or 0) + int((meta.get(k) or 0) or (meta.get("usage") or {}).get(k) or 0)
@@ -292,6 +347,8 @@ def tick(
                 req = _apply_mindmap(req, payload)
             elif job == "draft_cases":
                 req = _apply_cases(req, payload, project_id=project_id, replace=replace_cases)
+                if payload.get('questions'):
+                    actions.append({'role': job, 'action': 'ask_user', 'detail': '存在业务缺口；已保留可生成的用例，其余等待补充', 'questions': payload['questions']})
             elif job == "propose_atlas":
                 patches = list(doc.get("atlas_patches") or [])
                 patches.append({

@@ -122,11 +122,12 @@ def main():
             tools = {tool['name']: tool['inputSchema'] for tool in rMcp._catalog_payload()}
             assert {'tool_search', 'tool_invoke'} <= {tool['name'] for tool in rMcp._tools_payload()}
             assert 'quality_context_id' in tools['agent_workflow_get']['properties']
-            assert 'agent_task_id' in tools['case_sheet_writeback']['required']
-            assert 'agent_task_id' not in tools['case_sheet_reconcile']['required']
-            denied = rMcp._call('fixture-owner', 'case_sheet_writeback', {})
+            assert not {'case_sheet_writeback', 'case_sheet_reconcile', 'cli_query', 'cli_execute', 'figma_read'} & tools.keys()
+            assert 'agent_task_id' in tools['case_run']['required']
+            assert 'agent_task_id' not in tools['source_delivery_receipt']['required']
+            denied = rMcp._call('fixture-owner', 'case_run', {})
             assert denied['isError'] and json.loads(denied['content'][0]['text'])['reason_code'] == 'agent_task_binding_required'
-            assert 'writeback_id' in tools['case_sheet_reconcile']['properties']
+            assert 'request_id' in tools['source_delivery_receipt']['properties']
             brief, full = agent_guide('brief'), agent_guide('full')
             assert 'execution_reuse' in brief and 'context_budget' in brief
             assert 'environment_boundary' in brief

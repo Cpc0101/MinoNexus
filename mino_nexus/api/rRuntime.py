@@ -156,14 +156,14 @@ def _read_plugin(kind, plugin, capability, params, node_id, sess):
 
 @router.post('/cli/capabilities')
 def cli_capabilities(body: CliCapabilitiesBody, sess: dict = Depends(current_session)):
-    return ok(_read_plugin('cli', body.plugin, 'plugin.cli.' + body.plugin,
-        {'action': 'capabilities', 'command': body.command}, body.node_id, sess))
+    from mino_nexus.contract.native_integrations import retired
+    raise HTTPException(status_code=410, detail=retired())
 
 
 @router.post('/figma/read')
 def read_figma(body: FigmaReadBody, sess: dict = Depends(current_session)):
-    return ok(_read_plugin('mcp', 'figma', 'plugin.mcp.figma',
-        body.model_dump(exclude={'node_id'}), body.node_id, sess))
+    from mino_nexus.contract.native_integrations import retired
+    raise HTTPException(status_code=410, detail=retired())
 
 
 class CaseApiReadBody(BaseModel):
@@ -189,41 +189,8 @@ class ImSendBody(BaseModel):
 
 
 async def _cli_command(body: CliCommandBody, sess: dict, mode: str):
-    from mino_nexus.platform.identity import execution_user
-    from mino_nexus.resources.node_plugin_call import PluginCallError, PluginCapabilityError, call_plugin
-    import asyncio
-
-    def execute():
-        with execution_user(str(sess.get('user_id') or '')):
-            params = {'action': 'command', 'mode': mode, 'command': body.command, 'options': body.options}
-            node_id = body.node_id
-            if body.attachment_ref or body.attachments:
-                from mino_nexus.platform.llm.dispatch_log import ctx
-                from mino_nexus.assistant.store import require_im_binding
-                origin = ctx().get('assistant_origin') or {}
-                if (mode != 'write' or body.plugin != 'meego' or not origin.get('channel')
-                        or not origin.get('node_id') or (node_id and node_id != origin['node_id'])):
-                    raise HTTPException(status_code=422, detail='附件必须来自当前已绑定会话，并在持有原附件的节点上传。')
-                require_im_binding(str(sess.get('user_id') or ''), origin['channel'], origin['node_id'], origin)
-                node_id = origin['node_id']
-                params.update(attachment_origin=origin, attachment_ref=body.attachment_ref,
-                              attachments=[item.model_dump() for item in body.attachments])
-            return call_plugin(kind='cli', plugin_id=body.plugin, node_id=node_id,
-                               capability_id='plugin.cli.' + body.plugin,
-                               params=params, timeout=110 + 100 * len(body.attachments))
-    try:
-        data = await asyncio.to_thread(execute)
-        data = {key: value for key, value in data.items() if key != 'plugins'}
-        if data.get('ok') is False and not data.get('needs_input'):
-            status = data.get('status')
-            raise HTTPException(status_code=status if status in (403, 409, 422, 429, 503) else 503,
-                                detail={**data, 'message': str(data.get('summary') or 'CLI 操作未完成')})
-        return ok(data, msg=str(data.get('summary') or ''))
-    except PluginCapabilityError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except PluginCallError as exc:
-        # 写入可能已抵达第三方（含超时、CLI 部分成功），保留 uncertain 回执，禁止自动重放。
-        raise HTTPException(status_code=503 if mode == 'write' else 409, detail=str(exc)) from exc
+    from mino_nexus.contract.native_integrations import retired
+    raise HTTPException(status_code=410, detail=retired())
 
 
 @router.post('/cli/query')
@@ -572,6 +539,7 @@ async def _relay_plugin(
     params: dict[str, Any],
     timeout: float,
 ) -> dict[str, Any]:
+    _require_supported_capability(capability_id, params)
     payload = P.Execute(
         run_id="",
         step_idx=-1,
@@ -645,6 +613,23 @@ async def import_node_configuration(node_id: str, body: NodeConfigImportBody, re
     return ok(out["data"])
 
 
+def _require_supported_provider(kind: str, plugin_id: str) -> None:
+    if kind in {'cli', 'mcp'} and plugin_id in {'feishu', 'lark', 'meego', 'meegle', 'figma'}:
+        from mino_nexus.contract.native_integrations import retired
+        raise HTTPException(status_code=410, detail=retired())
+
+
+
+def _require_supported_capability(capability_id: str, params: dict[str, Any]) -> None:
+    if capability_id.startswith(('plugin.cli.', 'plugin.mcp.')):
+        _require_supported_provider('cli', capability_id.rsplit('.', 1)[-1])
+    if capability_id in {'node.plugin_config', 'node.plugin_install', 'node.plugin_remove'}:
+        _require_supported_provider(str(params.get('class', '')), str(params.get('id', '')))
+    if capability_id == 'node.tool_task_submit':
+        kind, _, plugin_id = str(params.get('tool_id', '')).partition('.')
+        _require_supported_provider(kind, plugin_id)
+
+
 @router.post("/nodes/{node_id}/plugins/config")
 async def config_node_plugin(
     node_id: str,
@@ -655,6 +640,7 @@ async def config_node_plugin(
     _node_row_for_session(node_id, studio_id=studio_id, sess=sess)
     kind = str(body.kind or "").strip()
     plugin_id = str(body.plugin_id or "").strip()
+    _require_supported_provider(kind, plugin_id)
     if not kind or not plugin_id:
         raise HTTPException(status_code=400, detail="缺少插件分类或 id")
     live = _require_live_node(node_id, sess, studio_id)
@@ -719,7 +705,7 @@ def _compact_task(raw: Any) -> dict[str, Any]:
 
 
 def _plugin_status_row(row: dict[str, Any], tools: dict[str, Any] | None, tools_error: str) -> dict[str, Any]:
-    plugin_tool_ids = {'cli.feishu', 'cli.meego'}
+    plugin_tool_ids = set()
     components = [
         _compact_component(item) for item in (tools or {}).get('items', [])
         if isinstance(item, dict) and item.get('tool_id') in plugin_tool_ids
@@ -735,6 +721,8 @@ def _plugin_status_row(row: dict[str, Any], tools: dict[str, Any] | None, tools_
             continue
         kind = str(raw.get('class') or '')
         plugin_id = str(raw.get('id') or '')
+        if plugin_id in {'feishu', 'meego', 'figma'}:
+            continue
         if not kind or not plugin_id:
             continue
         component = by_plugin.get((kind, plugin_id), {})
@@ -832,46 +820,9 @@ async def install_channel_program(body: ChannelProgramBody, sess: dict = Depends
 
 @router.post('/plugins/install', status_code=202)
 async def install_plugin(body: PluginInstallBody, sess: dict = Depends(current_session)):
-    """提交插件安装/更新任务；真正下载和安装由 Scout 下载中心执行。"""
-    import asyncio
-    import re
-    import time
-    import uuid
-    from mino_nexus.resources import node_tools as service
-
-    operation_id = str(body.operation_id or '').strip() or uuid.uuid4().hex
-    if not re.fullmatch(r'[A-Za-z0-9_-]{8,100}', operation_id):
-        raise HTTPException(status_code=422, detail='operation_id 必须为 8-100 位字母、数字、下划线或短横线')
-    task = await service.submit(str(body.node_id), str(sess.get('user_id') or ''), operation_id,
-                                body.plugin, body.action)
-    deadline = time.monotonic() + body.wait_ms / 1000.0
-    while body.wait_ms and task.get('state') in service.ACTIVE:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        await asyncio.sleep(min(1.0, remaining))
-        try:
-            task = await service.refresh_task(str(body.node_id), str(sess.get('user_id') or ''), str(task['task_id']))
-        except Exception:
-            # 任务已提交，轮询失败不能把已完成/进行中的安装变成请求失败。
-            break
-    state = str(task.get('state') or '')
-    if state == 'succeeded':
-        message = '插件安装完成' if body.action == 'install' else '插件更新完成'
-    elif state == 'failed':
-        message = '插件任务失败，请查看任务 error'
-    elif state == 'unknown':
-        message = '插件任务结果待确认，请按 task_id 查询'
-    else:
-        message = '已提交安装任务' if body.action == 'install' else '已提交更新任务'
-    return ok({
-        'task_id': str(task.get('task_id') or ''),
-        'state': state,
-        'active': bool(task.get('active')),
-        'plugin': body.plugin,
-        'action': body.action,
-        'task': task,
-    }, msg=message)
+    from mino_nexus.contract.native_integrations import retired
+    _node_row_for_session(body.node_id, studio_id='', sess=sess)
+    raise HTTPException(status_code=410, detail=retired())
 
 
 @router.post("/nodes/{node_id}/plugins/install")
@@ -884,6 +835,7 @@ async def install_node_plugin(
     _node_row_for_session(node_id, studio_id=studio_id, sess=sess)
     kind = str(body.kind or "").strip()
     plugin_id = str(body.plugin_id or "").strip()
+    _require_supported_provider(kind, plugin_id)
     if kind not in ("cli", "mcp"):
         raise HTTPException(status_code=400, detail="只有 CLI、MCP 需要安装")
     live = _require_live_node(node_id, sess, studio_id)
@@ -907,6 +859,7 @@ async def remove_node_plugin(
     _node_row_for_session(node_id, studio_id=studio_id, sess=sess)
     kind = str(body.kind or "").strip()
     plugin_id = str(body.plugin_id or "").strip()
+    _require_supported_provider(kind, plugin_id)
     live = _require_live_node(node_id, sess, studio_id)
     out = await _relay_plugin(
         node_id,
@@ -930,8 +883,12 @@ async def call_node_plugin(
     cap = str(body.capability_id or "").strip()
     if not cap:
         raise HTTPException(status_code=400, detail="capability_id 不能为空")
+    _require_supported_capability(cap, body.params or {})
     kind = 'mcp' if cap == 'plugin.mcp.figma' else "cli" if cap.startswith("plugin.cli.") else "bot"
     plugin_id = cap.rsplit(".", 1)[-1]
+    if plugin_id in {'feishu', 'meego', 'figma'}:
+        from mino_nexus.contract.native_integrations import retired
+        raise HTTPException(status_code=410, detail=retired())
     if cap == "plugin.bot.send":
         plugin_id = str((body.params or {}).get("kind") or "")
     if cap == "plugin.bot.wechat" or cap.startswith("plugin.im."):
@@ -1049,7 +1006,7 @@ def cancel_scout_update(node_id: str, operation_id: str, sess: dict = Depends(cu
 class NodeToolTaskBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,100}$")
-    tool_id: str = Field(pattern=r"^(cli\.(feishu|meego)|chromium|adb\.keyboard|appium)$")
+    tool_id: str = Field(pattern=r"^(chromium|adb\.keyboard|appium)$")
     action: str = Field(pattern=r"^(install|update)$")
 
 

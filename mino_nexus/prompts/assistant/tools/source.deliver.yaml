@@ -1,0 +1,125 @@
+id: source.deliver
+title: Receive an external source snapshot
+description: After native official tool reading, deliver complete table, original
+  revision, SHA256 and exact ordered case-ID manifest. Partial reads fail. Stable
+  request_id; receipt.read_id feeds agent_workflow_init. No provider credentials.
+route: POST /project/{project_id}/quality/external/sources
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    request_id:
+      maxLength: 128
+      minLength: 1
+      title: Request Id
+      type: string
+    provider:
+      enum:
+      - lark
+      - meego
+      - figma
+      - custom
+      title: Provider
+      type: string
+    source_ref:
+      maxLength: 2000
+      minLength: 1
+      title: Source Ref
+      type: string
+    source_revision:
+      maxLength: 200
+      minLength: 1
+      title: Source Revision
+      type: string
+    content_hash:
+      pattern: ^[a-f0-9]{64}$
+      title: Content Hash
+      type: string
+    completeness:
+      enum:
+      - complete
+      - partial
+      - unknown
+      title: Completeness
+      type: string
+    expected_units:
+      items:
+        type: string
+      maxItems: 1000
+      title: Expected Units
+      type: array
+    table:
+      items:
+        items: {}
+        type: array
+      maxItems: 10000
+      title: Table
+      type: array
+    columns:
+      additionalProperties:
+        type: integer
+      title: Columns
+      type: object
+    header_rows:
+      default: 1
+      maximum: 100
+      minimum: 0
+      title: Header Rows
+      type: integer
+    requirement_id:
+      default: ''
+      maxLength: 128
+      title: Requirement Id
+      type: string
+    app_id:
+      default: ''
+      maxLength: 200
+      title: App Id
+      type: string
+    platform:
+      default: ''
+      maxLength: 20
+      title: Platform
+      type: string
+    provenance:
+      additionalProperties: true
+      title: Provenance
+      type: object
+    source_id:
+      default: ''
+      maxLength: 128
+      title: Source Id
+      type: string
+    expected_generation:
+      default: 0
+      minimum: 0
+      title: Expected Generation
+      type: integer
+    confirm_rebind:
+      default: false
+      title: Confirm Rebind
+      type: boolean
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - request_id
+  - provider
+  - source_ref
+  - source_revision
+  - content_hash
+  - completeness
+  - expected_units
+  - table
+  - columns
+  - project_id
+  type: object
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

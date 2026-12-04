@@ -150,3 +150,8 @@ def _models_ready() -> None:
 
 
 _register_model_loader(_models_ready)
+
+from mino_nexus.models.quality_standard import QualityStandard
+from mino_nexus.models.quality_standard_default import QualityStandardDefault
+from mino_nexus.models.quality_artifact import QualityArtifact
+from mino_nexus.models.native_delivery import NativeDelivery

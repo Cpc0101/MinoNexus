@@ -1,27 +1,112 @@
 # HTTP 接口
 
-## Figma 设计资料与工具知识
+## 原生 quality 交付与 provider 退役（2026-12-04 工作树）
 
-| 接口 | 请求 | 回执 |
+以下为当前源码接口，**开发回归结果已登记，非线上/业务验收**，不表示已发布、认证已完成或真实业务验证通过。Lark/Meegle/Figma 由 Agent 官方原生工具连接、读取、写入及读回；Nexus 只接收资料和回执，目标 UI/执行证据仍在 Scout。实现细节见 [原生资料与质量规范](../架构/原生资料与质量规范.md)。参考入口未取得本轮 web 校验结果，不能写成官网已核验。
+
+新增 quality 扩展统一前缀 `Q=/project/{project_id}/quality`，要求 current_session，owner 来自当前执行身份并校验项目可见性。严格请求体拒绝额外字段、隐式类型转换及非有限数；成功为 `ok(...).data`。服务 ValueError：以 missing 结尾为 404，包含 conflict 为 409，其余 422；请求体校验失败为 422。
+
+| HTTP（Q 为上述前缀） | MCP 工具 | 请求 / 回执 |
 |---|---|---|
-| `POST /runtime/cli/capabilities` | `plugin=feishu|meego`、可选node_id、command数组（默认help） | 当前安装版本、命令帮助与支持参数、help_complete、schema_hash |
-| `POST /runtime/figma/read` | operation（默认index）、url或file_key、node_id、node_ids、version、section、offset/limit、versions可选cursor | 节点/原型/起点/缺口分页，图片临时链接或当前评论/版本列表 |
-| `POST /project/{project_id}/quality/documents/figma` | request_id、title、url、固定version、node_ids或链接node-id、可选node_id；更新时document_id及expected_revision | 不可变资料修订；沿原document关联接口绑定role=design |
+| `GET Q/integrations` | `integration_entries` | project_id 必须真实可见；返回 entries 与 `contract=native_delivery.v1`，只给参考入口，不做安装、授权或联网检查 |
+| `POST Q/external/sources` | `source_deliver` | 完整原始二维表和精确 ID 清单；返回 status/receipt/retryable=false，成功 receipt.read_id 用于锁源 |
+| `GET Q/external/receipts/{request_id}` | `source_delivery_receipt` | 查本人同项目原请求；原生项返回status/receipt/reconciliations/request_id/updated_at；旧writing/unknown可返回legacy=true及原身份，不重读provider |
+| `POST Q/external/writes` | `source_write_receipt` | 原写入与读回引用/哈希；保存 Agent 外部报告，不是 Scout verdict |
 
-以上接口要求当前会话；资料导入要求项目维护权限，插件只能使用当前执行账号已配置且在线的Scout。PAT不进入Nexus请求或文档；工作台“节点→设计资料”使用既有插件配置/检查接口。节点离线、未配置或多节点未指定返回409与具体原因；上游401/403/404/409/422/429/502/503/504保留原因及retry_after，不切换账号/节点绕过权限。
+来源必填：request_id（1–128）、provider（lark/meego/figma/custom）、source_ref（1–2000）、source_revision（1–200）、content_hash（64 位小写 SHA-256）、completeness、expected_units（≤1000）、table（≤10000 行）、columns（字段→0 起列号）。header_rows 默认 1、0–100；requirement_id/app_id/platform/provenance/source_id/expected_generation/confirm_rebind 可选。
 
-Figma目录后续页固定首个返回版本。快照要求所选根范围，标准化正文上限1.5 MB；所选子树完整不等于全文件、全部交互或业务规则完整。comments/versions是当前列表；versions本页读完后沿next_cursor重置offset，all_pages_complete才表示上游列表耗尽。固定版本缓存不代表实时授权，图片URL会过期。
+虽然请求体允许 complete/partial/unknown，保存只接受 complete。content_hash 须等于原始 table 的 canonical JSON SHA-256；归一化后的非空用例 ID 及顺序须等于 expected_units。`provenance` 递归拒绝敏感键。`native_source_incomplete/native_source_hash_mismatch/native_source_manifest_order_mismatch/native_credentials_not_accepted` 为具体失败，不猜原文、全集或凭据。成功保存到既有 upload 来源及 CaseSourceSnapshot；收据 content_hash 是归一化源摘要，**不是**请求 table 哈希，receipt.units 排序集合与原 source_order 分开。
 
-导入重放同request_id返回原修订，不重新请求Figma；同ID换参数返回409。更新使用原document_id与expected_revision CAS。发布前验证快照SHA256、请求file/version/root scope及节点来源锚点；不满足时422，不发布部分或错源资料。无ORM迁移，不增加JSON业务真源。
+来源接收为单个外层 `BEGIN IMMEDIATE` 事务，source/save、claim/read、finish/snapshot 位于导入 savepoint；成功与 received 回执同提交，导入失败仅回滚 savepoint，保留 failed 原请求回执。前置校验失败直接 422；导入阶段被捕获的失败则返回 data.status=failed，不能仅凭 HTTP 200 判断已收到完整来源。新路径 receiving 为事务中间态，不正常提交 reconciliation_required；历史中间/不确定记录仍不算成功。相同 request_id/input 返回原回执，不同输入 `native_request_conflict`。响应丢失先 GET 原收据，不通过新 ID 重建来源。
 
-`quality_context_build`的固定包增加design_nodes、design_interactions、design_flows、design_gaps section_counts；既有GET上下文接口按section/offset分页读取。设计缺口独立于需求规则就绪，不代表测试失败或通过。`quality_impact`增加design_changes，比较节点、显式交互及起点；不同文件/根范围或无效资料落unknown_impacts，不能据此缩小回归范围。
+外部写必填 request_id/provider/source_ref/operation/status；operation=create/update/delete/archive，status=verified/unknown/failed。可选 write_reference/readback_reference（≤2000）、expected_hash/actual_hash（空或64位小写）、workflow_id/case_id、receipt_set_hash、`verdict=""|passed|failed`、reconciles_request_id。unknown要求非空write_reference/expected_hash，否则native_write_original_identity_required（422）；verified 要求非空写/读回引用与匹配的非空 expected/actual hash，否则 `native_write_readback_required`。
+
+新交付正式关联要求workflow_id与case_id同时给出，并且 **provider/source_ref/receipt_set_hash/verdict四项均等于服务端当前formal writeback candidate**。候选由formal_writebacks聚合全部所需正式目标，有testing_plan时使用各分项当前完整run；不依赖执行导航单目标过滤或有界预览，不满足返回 `native_write_current_formal_verdict_required`。回执固定 `verification=external_agent_reported_not_scout_verdict`；verified 不是 Nexus 亲自读回、业务 PASS 或远端缺陷已提交的独立证明。
+
+结果未知时原生工具只读核对原写；新回执用 reconciles_request_id 指向原 unknown/failed，直接核对原NativeDelivery的同owner/project及provider/source_ref/operation/write_reference/expected_hash/workflow_id/case_id/receipt_set_hash/verdict不可变身份。该核对不刷新后来source current/formal候选，仍校验工作流范围；身份不同native_write_original_identity_conflict（409），缺原不确定收据native_write_original_uncertain_receipt_required（422）。原记录不覆盖。同request同内容在刷新工作流/候选前返回原receipt，不同内容native_request_conflict（409）。未解决的同例 unknown 阻挡后续外部写登记与正式准入；不能重放，也不能用用户回答解除未知写隔离。
+
+历史workflow_sheet_writebacks的writing/unknown可通过legacy_original/legacy_context查原请求：校验同owner/project及原快照，投影原provider/source_ref/receipt_set_hash/verdict、operation=update、write_reference=原ID、expected_readback={cell,value}与expected_hash。以原ID为reconciles_request_id追加新核对回执时匹配**原历史正式身份**，而非当前新run候选；不覆盖旧行，不将旧写核对算作新交付确认。缺原快照/身份返回native_legacy_write_source_snapshot_missing/native_legacy_write_identity_incomplete等错误。
+
+`next_action.required_action` 在需外部写/核对时给 `tool=integration_entries` 和完整有效 `arguments={project_id}`；`receipt_context` 另保存 workflow_id/case_id/provider/source_ref/receipt_set_hash/verdict，核对时附 reconciles_request_id。它不是可直接调用 receipt 的完整参数：Agent 先操作原生工具，再补稳定 request_id、operation/status、写/读回引用和哈希，通过 `source_write_receipt` 提交。多环境formal candidate聚合、历史writing/unknown桥接及原NativeDelivery核对/刷新前幂等已由核心128 HTTP覆盖；只读旧SQL回执本身不证明原生远端核对完成。
+
+### 设计资料交付
+
+`POST Q/documents` / `quality_document_save` 继续保存实际正文/table/source_url/provenance；更新需 document_id/expected_revision，稳定 request_id 保护重放。Figma 完整标准化正文须通过 file/version/root scope/hash 校验，provenance.kind=figma、version 与正文一致；不符为 figma_native_snapshot_identity_mismatch 等具体错误。保存后用既有 requirement document bind 关联 role=design。
+
+设计上下文仍有 design_nodes/design_interactions/design_flows/design_gaps，impact 仍比较已登记的同 file/root 资料。所选子树完整不等于全文件/业务规则完整，设计渲染不作为运行截图或 PASS；Nexus 不再现场读取 Figma，也不声称监听未登记外部改动。
+
+### 交付快照与Scout来源绑定
+
+成功source_deliver的receipt.read_id及归一化content_hash用于脚本native_snapshot的source_read_id/content_sha256；逐例source_text/source_text_hash来自同一冻结来源，不能填原始table交付hash替代归一化摘要。CASE_SOURCE字面量另带kind=native_snapshot、url、case_id，可选requirement_id，不新增HTTP端点或协议字段。
+
+Scout debug解析同次捕获脚本字节中的字面量；formal核对来源read_id/content_sha256与execution_contract，并核对逐例原文/hash及条目。旧feishu_sheet formal从execution_contract.source_text加载，不再provider读取；无契约旧字面量debug明确source_agent_native_snapshot_required。source_case工作包同时保留content_hash/source_ref/read_id/text_hash，完整原文供prepare_case_binding.py生成字面量；省略/partial不猜测。详见 [Scout来源绑定](../../../MinoScout/docs/CASE_SOURCE.md)，native来源回归已通过，helper新增6项计入总14。
+
+### 退役入口与历史读取
+
+| 入口 | 当前行为 |
+|---|---|
+| `POST /runtime/cli/query`、`/runtime/cli/execute`、`/runtime/cli/capabilities`、`/runtime/figma/read` | 410；旧 MCP cli_query/cli_execute/cli_capabilities/figma_read 已 disabled |
+| `POST Q/documents/figma`、`POST /settings/docs/sync-feishu` | 410；自动 provider 导入不再执行 |
+| `POST /assistant/workflows/{workflow_id}/sheet-writeback/{case_id}` | 410；case_sheet_writeback 已 disabled |
+| `GET /assistant/workflows/{workflow_id}/sheet-writeback/{case_id}` | 仅历史 SQL 收据，read_only=true/remote_reconciled=false；不是远端对账，case_sheet_reconcile 已 disabled |
+| `POST /runtime/plugins/install` | 校验本人节点后 410；plugin_status 不再显示 feishu/meego/figma |
+| `POST /runtime/nodes/{node_id}/plugins/call` 的退役 provider | 410，底层 call_plugin 同时拒绝；配置/安装/删除旧 provider 不可用，不自动删除历史凭据 |
+
+410 detail 为 `{reason_code:integration_agent_native, entry_tool:integration_entries, execution:agent_native, retryable:false, credentials_required_by_mino:false}`。某些历史来源/同步兼容入口仍用原状态码返回退役原因，见各节，不能假称所有退役路径统一 410。
+
+## 质量规范、标准化用例与内部缺陷
+
+| HTTP（同 Q 前缀） | MCP 工具 | 主要请求 / 回执 |
+|---|---|---|
+| `GET Q/standards` | `quality_standard_list` | presets/profiles/scopes/personal_defaults/effective；profiles 投影最新修订 |
+| `POST Q/standards` | `quality_standard_save` | request_id/kind/name/rules；可选 profile_id、expected_revision=0、reference、personal=false；追加不可变快照 |
+| `POST Q/standards/select` | `quality_standard_select` | kind/profile_id/revision≥1/personal=false；选择固定个人或用户×项目默认 |
+| `POST Q/standards/validate` | `quality_standard_validate` | kind/content；可选 profile_id/revision、operation=create、reason；valid/issues/profile/semantic_review_required=true，不写资产 |
+| `POST Q/cases` | `quality_case_save` | request_id/content；可选 case_id/expected_updated_at/requirement_id/profile_id/profile_revision/reason；返回既有 ProjectCase |
+| `POST Q/cases/{case_id}/lifecycle` | `quality_case_lifecycle` | expected_updated_at、operation=archive/restore、非空 reason；保留脚本和历史 |
+| `GET Q/defects` | `quality_defect_list` | items 为每个 artifact 最新修订，不只列 draft |
+| `GET Q/defects/{artifact_id}` | `quality_defect_history` | history 倒序；无对应项可为空历史，不制造修订 |
+| `POST Q/defects` | `quality_defect_save` | request_id；可选 artifact_id/expected_revision=0/operation=create/content/profile_id/profile_revision/reason；追加 snapshot |
+
+kind=case/defect。规则允许 required/fields/quality/operations/instructions/mapping，规则≤64,000字节、content≤256,000字节；字段类型 text/list/text_or_list/number/boolean，支持 enum/min_items。profile hash 固定所有规范内容。预设是**不同的本地裁剪**，不是标准原文、条款认证或官网核验；实际字段差异表见[规范架构](../架构/原生资料与质量规范.md#3-用户可编辑的本地裁剪规范)。
+
+选择优先级为显式修订 → 当前用户项目默认 → 个人默认 → minimal。personal=true 用 project_id 空串保存，但仍由当前项目入口校验用户。内置 preset ID 不可覆盖，自定义 kind/scope 锁定；相同请求不同内容、过期 expected_revision 拒绝。选择不会改已有任务/资产 standard。
+
+用例 content 按 mapping 转 title/steps/expected/preconditions 等 canonical 字段，保留 standard_fields；缺 canonical 映射、来源绑定原文或过期 expected_updated_at 拒绝。已有规范继续用原冻结快照，归档用例先 restore；有 standard 的用例拒绝硬删除与 replace 隐式删除。公共旧PUT更新body支持standard_profile_id/standard_profile_revision/standard_fields/standard_reason，并接受客户端expected_updated_at及兼容updated_at；两时间不同或标准化更新缺/过期CAS返回case_revision_conflict，不拿服务端读到的当前时间替客户端CAS。lifecycle更改须走版本化archive/restore，deprecated先restore；preconditions的合法list映射转为换行文本用于canonical核对而保留原standard_fields。新旧公共保存边界43 HTTP + 9公共写检查通过，原始日志见开发实现记录。
+
+内部缺陷 draft 允许 update/close/archive，closed 允许 reopen/archive，archived 允许 restore；每次 expected_revision CAS，沿用首次 standard，保留 operation/reason/actor/request_hash/previous_hash。预设非 create 要 reason，close 要 evidence；`submitted=false`，内部 close 不代表外部提交、修复确认或测试通过。工作流 bug finding 另有 expected_revision/standard_fields/reason 和 history，仍为 editing，不自动映射到 quality_artifacts。
+
+### 内置 draft_cases
+
+当前 tick 在循环前读取一次当前用户 effective case 标准（项目覆盖优先，否则个人），将冻结 case_standard 和历史 existing_standards 注入生成输入；新建按本次快照，修改按原用例标准。`_standard_drafts` 对模型输出实际执行规则、canonical 和已知平台检查，局部不合格项转 questions，不保存空占位例；ready case 继续保存。结果包含需求 draft_questions 与 ask_user actions。
+
+该业务澄清输出不是自动写入 AgentTask 的 question/inbox，也不自动唤醒客户端。来源输入当前裁至 12,000 字符，不能声称完整原文读入；生成 status=ok 不表示全部用例完成或规范语义正确。核心128 HTTP已覆盖冻结规范注入及局部questions/ready保存；这些开发fixture不证明真实模型语义或生成澄清自动接入看板。
+
+## case_first 与逐例脚本绑定
+
+`POST /assistant/workflows/{workflow_id}/init` 接受 execution_policy 与 standards。新工作流默认 `{execution_strategy:case_first, lookahead_cases:5, preparation_scope:current_case, blocked_policy:ask_and_continue_independent}`；策略另支持 batch_first/plan_first、lookahead 1–20、current_batch/full、strict_wait。完整来源清单、目标矩阵与规范先锁定，source_order/attention 只是当前处理顺序与注意力投影，不缩小覆盖；已保存策略不原地改写。
+
+`POST /assistant/workflows/{workflow_id}/script-binding` / MCP `agent_workflow_script_binding`，要求当前身份和原工作流归属，返回 `data.binding` 与 `data.coverage`：
+
+| body 字段 | 校验与含义 |
+|---|---|
+| unit、environment | 非空；unit 必须在 expected_units 且属于该 environment 的 target_matrix |
+| script_path | tests/ 下相对 .py 路径；拒绝绝对路径、..、反斜杠，不表示 Nexus 已读取仓库文件 |
+| script_revision | 40或64位小写十六进制固定 commit；不能以分支名或 latest 代替 |
+| request_id | 稳定非空请求身份，≤128；同 environment/unit 历史中相同 ID/内容幂等，不同内容拒绝 |
+| expected_revision | 默认0；比较该 environment/unit 的绑定 revision，不是 workflow revision；成功 +1 |
+| evidence | 非空引用列表；按 facts 校验，保留原 authoring/debug/静态检查依据，不等于 Nexus 核验了引用正文 |
+
+binding 固定 source_read_id/source_content_hash 并追加 history。非 case_first、越界、活动 attempt 或未解决 unknown attempt 拒绝；具体原因包括 case_first_binding_policy_required、case_script_binding_scope_invalid、case_script_binding_fixed_revision_required、case_script_binding_revision_conflict、case_script_binding_original_attempt_pending。当前通用 workflow HTTP 适配对 ValueError 返回422（Unknown workflow/source_read_missing 为404），不能套用 quality 扩展的409错误映射。
+
+无 testing_plan 时可据 requested 集合的 incremental bindings 准入，不要求后续全套脚本/数据 ready；本次仍需对应 obligation、verification plan、源哈希/固定提交、资源/业务答案门禁。已有 testing_plan 仍要求其完整分项，不能用逐例绑定拆计划。显式倒序、20项阻塞预览不裁全集、smoke增量准入和strict_wait边界已由核心128 HTTP回归覆盖，不由预览条数推断覆盖完成。
 
 ## 停用接口收口（2026-12-01）
 
 - `GET/PUT /assistant/group-policies`、`GET /assistant/capabilities`、`GET/PUT /assistant/media-settings` 返回 410，不读取旧渠道、不保存配置。展示偏好、MCP 授权、执行记录与通知订阅保留。
 - `GET /assistant/turns/{id}/messages` 只读取已有正文；缺正文的历史 IM 记录返回 `available=false`、`reason_code=im_channel_retired`、`retryable=false`，不请求 Scout IM 历史、不误报离线。已有正文及发送确认标记保留。
 - `POST /nav-fsm/{app_id}/alias-governance/apply` 返回 410，不读取或改写 draft；Atlas 命名及手动编辑保留。
-- MCP 通用转发工具说明不再推荐 `plugin.im.*`，明确该功能已移除。飞书文档/表格读取与 Meego 工作项能力不在本次移除范围。
+- MCP 通用转发工具说明不再推荐 `plugin.im.*`，明确该功能已移除。此为 2026-12-01 的收口范围；当前 provider 读取/写入另外退役，见本文开头，不再推荐旧 CLI 入口。
 
 
 ## 等价飞书输出绑定
@@ -32,7 +117,7 @@ Figma目录后续页固定首个返回版本。快照要求所选根范围，标
 - `POST /assistant/workflows/{workflow_id}/sheet-output/bind`：上述字段及 `event_id/expected_revision/proof_hash/confirm_equivalent_output=true`。单个 `BEGIN IMMEDIATE` 事务重算并只追加 `sheet_output_binding`，revision +1，不写表/派发/改锁。原任务绑定、结果列/表头须明确；活跃尝试/任务/未闭合调试、未知写与隔离拒绝。相同事件/请求幂等；不同事件/内容或替换输出拒绝；revision/proof/event 冲突返回409，条件缺口422。
 - `GET /assistant/workflows/{workflow_id}/sheet-output`：只读原提交收据；可在后续活跃执行或来源过期时读取，`stored_binding_only` 不证明当前源或业务结果。未知提交先对照原 event_id/request_hash，不猜新请求重试。
 
-绑定保存全部原输入、选集、目标、脚本、尝试、任务上下文和证据。execution 保持输入 `source_read_id/source/source_position`；新增 `output_source_read_id/output_source`，候选行/结果列与 durable identity 使用输出快照。后续原源或输出证明变化返回 `workflow_sheet_output_unverified`，不退回 CSV。原本直接 sheets 输入兼容。仅正式封存判定可生成回写候选；已有 durable 回写/只读 reconcile 规则不变。
+绑定保存全部原输入、选集、目标、脚本、尝试、任务上下文和证据。execution 保持输入 `source_read_id/source/source_position`；新增 `output_source_read_id/output_source`，候选行/结果列与 durable identity 使用输出快照。此为保留的等价输出元数据接口，不恢复 provider 执行。当前 execution 的输出证明缺口投影为 `output_gap.reason_code=native_output_rebinding_required`；执行仍使用原输入锁，Agent 核实目标后做原生交付，不猜物理行或改原文。正式候选与 `source_write_receipt` 使用当前 provider/source_ref/receipt_set_hash/verdict；旧回写 GET 仅查 SQL，不做远端 reconcile。
 
 ## 测试账号可用环境
 
@@ -83,17 +168,16 @@ PNG、JPEG、WebP 截图最大 8MB，校验解码后转存 PNG；普通文件最
 Workbench 输入框附件按钮用于聊天文件；用例导入通过工作区顶部菜单「导入用例…」进入，
 仍需明确核对并确认才写入用例。
 
-Workbench 的项目用例页只保留「导入」，弹窗选择本地文件、飞书表格或用例接口。
+项目用例手动导入沿用既有预览/确认流程。当前服务端远端读取仅保留用例 API；旧飞书表格读取已退役，外部用例表先由 Agent 原生读取并经 `source_deliver` 交付。
 独立来源配置页、定时读取循环、失败退避调度、自动解析和每日预算调度已删除。
-所有远端读取均由用户点击触发，不创建来源配置或绑定，不自动改写用例。
+手动 API 导入读取由用户触发，不自动改写用例；native 来源交付则明确创建/更新来源快照，两条入口不能混同。
 
 - `GET /project/{project_id}/cases/import/sources`：返回本人在线且支持读取的节点
   `{items:[{id,label,kinds}]}`，单节点自动选择。要求项目维护权限。
 - `POST /project/{project_id}/cases/import/read-source`：
-  `{kind:"sheets"|"case_api",operation:"read"|"projects"|"sessions",configuration:{...}}`。
+  `{kind:"case_api",operation:"read"|"projects"|"sessions",configuration:{...}}`。
   认证会话决定 owner，Scout 必须属于该账号。复用现有 `node.source_read` 协议。
-- 飞书配置 `{node_id,spreadsheet_url,range}`，链接需带工作表 `sheet` 参数，单元格范围
-  默认 `A1:Z1000`，可修改。读取返回 `{table,filename}`。
+- 历史 `kind=sheets` 请求返回 `integration_agent_native` 参数错误；sources 节点清单不再声明 sheets 支持。不从残留前端选项推断读取仍可用。
 - 用例接口项目发现只需 `{node_id}`，会话发现还需 `service_url/remote_project_id`。
   返回 `{items:[{id,label}],service_url}`；读取配置包含 `node_id/service_url/remote_project_id`、
   `scope=project|session`，会话范围还需 `session_id`，返回 `{table,filename}`。
@@ -193,8 +277,8 @@ https://github.com/<owner>/MinoScout/releases/latest/download/manifest.json
 | PATCH | `/runtime/nodes/{node_id}` | 仅本人节点；拒绝转移 owner、共享节点或重新关联 studio，本轮不提供节点转移 |
 | POST | `/runtime/nodes/{node_id}/command` | Workbench 对已连接节点下发 `stop` / `restart` / `update` / `sleep` / `wake`。离线 409。`start` 400（进程已退出时不能远程拉起） |
 | POST | `/runtime/nodes/{node_id}/plugins/config` | 把该节点的插件参数转到 Scout。body：`kind`、`plugin_id`、`values`、`clear`。Nexus 不落库。离线 409 |
-| POST | `/runtime/nodes/{node_id}/plugins/install` | 让 Scout 按发布清单安装 CLI / MCP。body：`kind`、`plugin_id` |
-| POST | `/runtime/nodes/{node_id}/plugins/remove` | 卸掉该节点上的插件并删除本机密钥 |
+| POST | `/runtime/nodes/{node_id}/plugins/install` | 历史兼容入口；Lark/Meegle/Figma provider 已退役，不再安装；渠道程序用 channel-programs 或 node tools |
+| POST | `/runtime/nodes/{node_id}/plugins/remove` | 历史兼容入口；退役 provider 不可通过此入口删除，既有凭据保持原样 |
 | GET | `/runtime/nodes/{node_id}/workload` | 合并 Scout `device_workload` 与 Nexus 在途 run（按 sn） |
 | GET | `/runtime/nodes/{node_id}/logs?lines=` | `EXECUTE node.log_tail`（Scout ≥ 下一版含该指令） |
 | POST | `/device/{sn}/ime/system` | Android 设备恢复系统输入法（关闭 ADB Keyboard） |
@@ -206,7 +290,7 @@ Workbench 不提供 Scout 安装或包配置。
 
 HITL 问人界面、排期 cron、基线库、从设计稿/定位抽登录图标（CLIP/视觉）、完整 3500 行 Agent 恢复/拟人化路径。
 
-已经可联：登录、概览、账号、发信、模型 Key、**技能**（`/settings/ai/skills`）与 **Jobs**（`/settings/ai/jobs`）prompt 编辑、角色 prompt / 对话、扩展包只读、节点列表、项目/应用/环境/号池、自动化配置、**Case Runner 下发与轮询**（无 Scout / 无 Key 时任务失败并带中文原因，不再 501）、**项目用例库导入 preview/commit**、Figma 同步（无 Token 时 400）。脑图和草稿推进已关闭。
+已经可联：登录、概览、账号、发信、模型 Key、**技能**（`/settings/ai/skills`）与 **Jobs**（`/settings/ai/jobs`）prompt 编辑、角色 prompt / 对话、扩展包只读、节点列表、项目/应用/环境/号池、自动化配置、**Case Runner 下发与轮询**（无 Scout / 无 Key 时任务失败并带中文原因，不再 501）、**项目用例库导入 preview/commit**。Figma 自动同步已退役，资料改为原生交付；内置 draft_cases 的规范注入与局部澄清见本文开头，不据此推断旧 UI 推进入口已恢复。
 
 ## 项目用例库与导入
 
@@ -291,9 +375,9 @@ Workbench **Jobs** 页读写下列 API。Workbench 写入口经 `client_gate` �
 | GET | `/settings/docs/{source_id}/chunks` | 分片列表 |
 | DELETE | `/settings/docs/{source_id}` | 删除文档及索引 |
 | POST | `/settings/docs/{source_id}/extract` | DOC_LEARN：抽取执行知识条（`review_status=pending`）。query：`app_id` / `project_id` |
-| PATCH | `/settings/docs/{source_id}/sync` | 飞书文档定时同步开关。body：`auto_sync` / `sync_interval_sec`（≥300） |
-| POST | `/settings/docs/{source_id}/sync-now` | 立即重拉飞书正文 |
-| POST | `/settings/docs/sync-feishu` | 从飞书 wiki/docx 链接同步。body：`url` + `app_id` + 可选 `bot_id` |
+| PATCH | `/settings/docs/{source_id}/sync` | 保留历史 auto_sync/sync_interval_sec 配置；当前没有同步 worker，不触发读取 |
+| POST | `/settings/docs/{source_id}/sync-now` | 历史状态码 400，原因 integration_agent_native；不重拉正文 |
+| POST | `/settings/docs/sync-feishu` | 410，改为 Agent 原生读取后 quality_document_save |
 
 ## 执行知识库
 
@@ -611,68 +695,24 @@ Workbench 的“预检所选用例”按当前完整选择逐条调用；选择�
 
 `/sys/server_info` 保留实例与版本信息，`deployment_managed=false` 表示没有内置维护助手；专用 probe token 仍仅允许 MCP 的 initialize/ping/tools/list。Scout 下载和安装入口保持原合同。
 
-## IM 调用 Scout CLI
+## 原 IM / Scout CLI 代理入口已退役
 
-助手新增 `cli.query`（read）和 `cli.execute`（write）两个通用入口；不逐个登记 CLI 子命令，不新增账号/动作授权设置。复用现有 IM 绑定、节点归属、群聊启用/执行权限；CLI 使用节点的外部服务，不额外要求选择 Mino 项目，原有 Mino 项目工具仍检查项目范围。写操作沿用请求回执去重。默认使用当前 IM 会话的 Scout，没有会话节点时选本人唯一已配置的在线节点；多个候选必须传 `node_id`。
+`POST /runtime/cli/query`、`/execute`、`/capabilities` 当前均返回 410，不再调用节点 Lark/Meegle 程序或旧 OpenAPI 桥接，也不接受通过保存配置恢复 provider 授权。旧 MCP YAML 已 disabled。历史请求/不确定回执保留；原生工具负责外部业务身份、字段/模板发现、写入与只读核对，Nexus 只接收快照和原回执，见本文开头。
 
-- `POST /runtime/cli/query`：固定以只读模式调用现有 `plugin.cli.feishu` / `plugin.cli.meego` 能力，不允许创建、修改。
-- `POST /runtime/cli/execute`：固定以写模式执行。body 同查询：`{plugin: "feishu"|"meego", node_id?: string, command: string[], options?: object}`；`command` 不含程序名，长参数在 `options` 中不带 `--`。模型无法用请求参数改写读写模式。
-- HTTP 继续要求现有账号认证；IM 的绑定和群策略在助手入口复核。执行只到该账号可用的 Scout，通过插件固定入口和参数数组运行，不启动任意 Shell，不开放删除、CLI 登录/配置、任意本地文件参数。飞书使用该插件的扫码授权，不借用操作系统默认账号；Meego 原生命令使用独立 HOME/profile。
-- 成功回执保留业务 ID，IM 可展示查询内容与创建结果；`dry-run=true` 只预览，不表示已创建。写调用失败/超时保守记为结果未知，不自动重放，先查询第三方业务状态。
+这里的退役不移除 Gmail、用例服务 API 或 Webhook 群通知，也不表示这些保留能力已在本轮完成真实验证。
 
-飞书原生命令要求该 Scout 已完成飞书 CLI 扫码授权。Meego 现有 Plugin ID / Plugin Secret / User Key 为插件 OpenAPI 认证，不等于官方 CLI OAuth 用户登录：已配置插件凭据时兼容 `workitem meta-types`、`meta-fields`、`meta-templates`、`get`、`create`，其中查询工作项需明确实际类型；创建先查询目标空间的工作项类型、字段和模板，不猜测 `bug` 类型或字段/模板 ID。`workitem create` 使用 `POST /open_api/{project_key}/work_item/create`，仅收到工作项 ID 才报告创建成功。其他 Meego 原生命令仍要求该节点独立 CLI 用户授权，授权缺失时如实返回失败，不使用其他账号兜底。
+## 保留的节点配置能力与渠道程序
 
-### Meego 空间发现、追问与错误（2026-10-21）
+| MCP 工具 | 路由 | 当前边界 |
+|---|---|---|
+| `case_api` | `POST /runtime/case-api/read` | 当前账号节点的用例 API 只读；projects/sessions/cases，configuration.node_id 必填，受项目权限约束，分页截断明确标记 |
+| `gmail_otp` | `POST /runtime/gmail/otp` | 当前账号节点 Gmail；max_wait_ms≤45000、since_ts 最近7天，只回验证码和有限诊断，不回正文/密码 |
+| `plugin_status` | `GET /runtime/plugins/status?node_id=` | 保留节点插件状态；过滤退役 feishu/meego/figma，不返回密钥；未知快照不当未安装 |
+| 原 `plugin_install` | `POST /runtime/plugins/install` | 当前退役 410，不再提交第三方 CLI 安装任务 |
 
-`cli.query` 的插件凭据模式增加 `project list`（`POST /open_api/projects`）和 `project get`（`POST /open_api/projects/detail`）。用户身份 `user_key` 从当前 Scout 的 Meego 配置读取并放在请求体中；详情支持 `options.project-keys` / `options.simple-names` 字符串数组。空间链接中的别名不直接作为已验证的 `project_key`：先查详情，使用返回的真实 key。缺少 User Key 时提示在 Scout 配置补齐，不在聊天中收集密钥。
+`POST /runtime/channel-programs/install` 与节点下载中心保留 chromium/adb.keyboard/appium 的 install/update。`POST /runtime/nodes/{node_id}/tools/tasks` 请求 body 的 tool_id 同样仅允许这三项；Scout core 仅在状态清单展示，不由该入口安装。稳定 operation_id、本人节点、当前进程绑定及任务只读恢复规则保持；超时不换 ID 重装。
 
-缺少必要业务信息返回 `needs_input=true` 与 `field=options.<参数>`，助手以“请补充信息”保存待补充请求；补充时合并 options，保留标题及已选参数。后续模型收到待补充 CLI 请求的规范参数；查询补充成功后可继续原提交意图，不必重新描述 Bug。未确定空间时优先查询可访问空间，不能唯一判断才让用户选择。
-
-Meego 明确返回 `Check Token Perm Failed` 时，保留错误码、鉴权/业务阶段和当前操作，HTTP 返回 403；助手说明需核对对应 OpenAPI 权限、插件发布版本在空间内的启用状态和 User Key 的空间权限。缺少配置或本地参数校验失败为 422。创建请求已发送但超时或缺少工作项 ID 仍为 503/uncertain，不能重放或宣称已创建。Meego 的“测试配置”仅能证明换到插件凭证，不能据此声称具备空间读取或创建权限。
-
-### 飞书 CLI 请求续接与权限诊断（2026-10-21）
-
-助手 origin 与轮次路由保留 `transport=feishu_cli`，供工具执行、待补充请求续接和绑定复核使用。兼容旧版已保存请求缺少的固定路由标记：仅在账号、节点、实例、发送者和 binding_key 均匹配后恢复，再校验当前节点归属与插件状态。真实入站仍须携带正确 transport；解绑重绑、跨账号、实例变化、离线与渠道停用仍拒绝。
-
-网关失败日志与轮次 detail 增加 `error_reason`、`error_stage`、`error_site`，分别标明固定原因码、失败阶段和函数位置。区分绑定变化、执行账号缺失、会话被新消息打断和处理租约失效；不记录任意异常正文、聊天正文或凭据。保留既有写回执和未知结果不重放规则。
-
-Meego 空间发现返回空列表时，助手不重复相同查询，而是询问目标空间链接或别名，将待补充查询保存为 `project get`；补充后继续解析真实空间 key。空的空间详情提示核对目标和访问范围，空的工作项类型或创建模板明确阻断创建，不猜测业务 ID。空结果本身不能证明权限被拒绝。CLI 无进展提示不再要求选择 Mino 应用或测试模块。
-
-追问无候选项时使用直接输入提示，不生成空 choices，也不要求回复序号；确认或继续消息沿用同一输入提示。CLI HTTP 响应排除 Scout 附带的顶层 `plugins` 状态快照，避免无关状态造成长度截断并丢失业务权限错误码及具体处理指引；业务结果和权限拒绝状态仍按原合同返回。
-
-## 节点配置能力对 MCP 开放
-
-Workbench 节点配置里的 CLI、用例服务 API、IM 和 Gmail 不再只服务 IM 助手。新增 MCP 工具如下；工具仍经 `run_tool`、`route_allowed`、执行账号和写回执，不新增通用 HTTP 代理，不把节点密钥带回 Nexus：
-
-| MCP 工具 | 路由 | 风险 | 说明 |
-|---|---|---|---|
-| `cli_query` | `POST /runtime/cli/query` | read | `cli.query` 的 `surfaces` 增加 `mcp`；节点未指定时自动选本人唯一已配置在线节点 |
-| `cli_execute` | `POST /runtime/cli/execute` | write | `cli.execute` 的 `surfaces` 增加 `mcp`；MCP 入口没有 IM 会话附件，传 `attachments` / `attachment_ref` 直接 422 |
-| `case_api` | `POST /runtime/case-api/read` | read | 读 Workbench「API」集成；`operation=projects/sessions/cases`，`configuration.node_id` 必填；最多返回 `limit` 行并标 `truncated` |
-| `gmail_otp` | `POST /runtime/gmail/otp` | read | 调当前账号节点上的 `plugin.gmail.fetch_otp`；只返回 4-8 位验证码和有限诊断，不回传邮件正文或密码 |
-
-约束：
-
-- `case_api` 走现有 `case_import_sources.read` 和 `case_source_transport`，只读、受项目权限约束；`configuration` 的密钥仍在 Scout，Nexus 只接收 `node_id`、远端项目/会话和范围。
-- `gmail_otp` 的 `max_wait_ms` 上限 45 秒，`since_ts` 只能取最近 7 天；`to_address` 省略时用该节点 Gmail 配置的收件地址。超时或未配置返回明确失败，不猜验证码。
-- 以上工具均为 `surfaces: [mcp]`；`cli.query` / `cli.execute` 同时保留 `im`。MCP 工具仍受 `assert_no_delete` 和写回执约束，不新增 DELETE、任意 Shell、节点本地文件读取或凭据写接口。
-
-### 插件安装状态与安装更新
-
-在同一个 MCP 入口增加两个插件生命周期工具。它们复用 Workbench 已使用的节点归属、`node_tools` 下载中心合同和 Scout 持久任务，不新增下载源、不接收任意 URL 或密钥：
-
-| MCP 工具 | 路由 | 风险 | 说明 |
-|---|---|---|---|
-| `plugin_status` | `GET /runtime/plugins/status?node_id=` | read | 列当前账号可见节点的插件 `installed/configured` 状态；指定 `node_id` 时同时读取下载中心，返回 `installable/updatable/version/install_state` 和最近任务 |
-| `plugin_install` | `POST /runtime/plugins/install` | write | 提交 `cli.feishu`、`cli.meego` 或 `langbot` 的 `install/update` 任务；返回 Scout 任务 `task_id/state`，`wait_ms>0` 可在 60 秒内轮询 |
-
-约束：
-
-- `plugin_status` 不返回插件密钥、webhook、字段值或聊天正文；只保留安装、配置、连接和版本状态。`plugins_known=false` 表示节点尚未上报插件快照，不等于未安装。
-- `plugin_install` 只接受三个需要单独安装的插件；`case_api`、`gmail`、`bot.*` 等内置能力返回参数错误，应去 Workbench 保存配置。该工具只允许 MCP 入口，IM 助手调用会明确拒绝并提示去 Workbench 下载中心。
-- 安装由 Scout 下载中心异步执行，任务绑定节点当前进程；同一 `operation_id` 幂等。MCP 按 JSON-RPC 请求派生稳定 `operation_id`，超时后先用 `task_id` 查询，不能换请求 ID 重装。
-- 只允许节点 owner 提交；管理员查看他人节点时可以读插件快照，但不能通过本工具安装。离线、插件归属未确认、旧版 Scout 或已有活动任务时明确拒绝。
-- 状态和安装任务仍只走 SQLite 的 `NodeToolTask` 与节点归属，不在 Nexus 落插件配置；不开放删除、卸载或任意工具安装。
+Mino 的入口目录不证明第三方 CLI/Skill 已装在 Agent 环境，也不要求把第三方凭据交给 Scout。
 
 ## 执行资源恢复（MCP）
 
@@ -704,7 +744,7 @@ Workbench 的完整恢复仍是这三条，助手和 MCP 调用同一路由。`t
 
 ## 对话渠道
 
-对话入站与收件箱工具已移除；相关 HTTP / MCP 入口不再提供。Webhook 群通知（`plugin.bot.send`）与飞书/Meego CLI 工作项能力保留。
+对话入站与收件箱工具已移除；相关 HTTP / MCP 入口不再提供。Webhook 群通知（`plugin.bot.send`）保留；飞书/Meegle CLI 工作项代理已另行退役，外部原生调用不属于 Scout 对话入站。
 
 
 ## Scout 本地执行记录
@@ -792,12 +832,26 @@ Agent任务与测试工作流、Scout执行任务分开。真源是 agent_tasks 
 | POST | `/assistant/agent-tasks/{task_id}/start` | title/project_id/scope/environment；外部Agent任务登记，重复ID不得改变身份；项目必须真实可见 |
 | POST | `/assistant/agent-tasks/{task_id}/event` | event_id/summary/status/evidence/phase/next_action/scope/environment/startup_delivered；当前动作、等待、暂停、结束等显式客户端事件；活跃工具未核对不能宣称结束 |
 | POST | `/assistant/agent-tasks/{task_id}/heartbeat` | 实际仍执行时续报；不代表有业务进展或Scout动作停止 |
-| POST | `/assistant/agent-tasks/{task_id}/question` | event_id/question_id/question/missing/evidence；问题立即登记，进入waiting_user |
+| POST | `/assistant/agent-tasks/{task_id}/question` | event_id/question_id/question/missing/evidence，另有业务分类、影响范围及 blocks_task；仅全任务阻塞时 waiting_user，独立用例可继续 |
 | POST | `/assistant/agent-tasks/{task_id}/answer` | event_id/question_id/answer；答案不可覆盖；已回答未读取派生waiting_agent，不伪造外部客户端恢复 |
-| POST | `/assistant/agent-tasks/{task_id}/acknowledge` | event_id/question_id；Agent实际读取后确认，读取不等于问题解决 |
+| POST | `/assistant/agent-tasks/{task_id}/acknowledge` | event_id/question_id，可选 question_revision；answered→acknowledged，读取不解除业务准入门禁 |
+| GET | `/assistant/agent-tasks/{task_id}/inbox` | after_seq≥0；增量事件游标、待处理答案与 scope workflow_answers；不续心跳或唤醒客户端 |
+| POST | `/assistant/agent-tasks/{task_id}/verify_answer` | event_id/question_id/accepted/summary/evidence，可选 question_revision；已 acknowledge 后核验，接受 resolved，拒绝重新 open |
 | GET | `/assistant/agent-tasks/requirements/progress` | project_id 必填；需求→应用/端/环境节点→本人多个 Agent 与执行任务；只用显式 target 或正式任务原 requirement_id，不从标题推断；无任务端显示阶段未上报 |
 | POST | `/assistant/agent-tasks/{task_id}/target` | requirement_id/app_id/platform/environment；本人业务任务与需求应用须同项目，端须已配置；重复相同绑定幂等，重新绑定移动而不复制任务；不改变执行状态 |
 | POST | `/assistant/agent-tasks/{task_id}/link` | kind=workflow/execution/debug 与 reference；核对原对象归属和项目；debug保存原task_id以便进入证据 |
+
+### 业务问题、答案与增量收件箱
+
+question body 必需 event_id/question_id/question；业务补充字段为 category（requirement/expectation/ui/resource/environment/configuration/data/other，默认other）、missing/evidence、workflow_id/affected_units（≤1000、唯一锁内ID）、needed_answer、independent_actions、conditions、blocks_task。有影响范围或 workflow_id 时必须是同 owner/project 且通过 relation=scope 关联的真实工作流。blocks_task 默认在没有 affected_units 时为true，否则false；问题登记支持独立例继续，tool_end按blocks_task及未resolved状态判断全任务等待，保留paused；nonblocking及答案状态已由96纯契约 + 66 HTTP业务问题回归覆盖。
+
+指纹由 category/workflow/排序影响范围/规范化 question与missing/conditions 派生。同指纹换 question_id 返回 deduplicated_question_id，不新建问题；同 question_id 的不同内容拒绝。missing 仅是 session_id/request_id/workflow_id 等内部参数时返回 agent_internal_parameter_requires_repair_not_user_question，属于 Agent 修复而不是业务提问。
+
+状态为 open→answered→acknowledged→resolved，question_revision 初始1且每次答案状态迁移递增。answer 保存非空答案，不覆盖不同答案；acknowledge 只可从 answered 读取确认；verify_answer 必须已 acknowledged，accepted 必须为bool、summary和evidence非空。接受只释放对应 business_gap；拒绝重开 open、清空当前answer、在 answer_history 保留本次答案及核验。可带当前 question_revision 拒绝陈旧更新；同 event_id/内容重放返回原结果，不重复迁移。未解决缺口同步 agent_workflows.state.business_gaps，affected_units 为空且 blocks_task=true 时绑定工作流全集；答案不改变原文/判定，也不解除 unknown 隔离。
+
+`GET .../inbox?after_seq=0` 返回 task_id/after_seq/next_seq/has_more/answers/workflow_answers/events/instruction；每次按 seq 升序先取最多100条原事件，再筛选 question/answer/acknowledge/answer_verified。因此 events 为空也可能 has_more=true，应使用 next_seq 续读，不能把筛选空页当终点。answers 是当前待读取答案预览（最多20），workflow_answers 为 scope 工作流已有答案；它们不是客户端已读取或核验的证明。GET 不续心跳、不写状态；answer_inbox.auto_wakeup=false，工具回包摘要不代表客户端自动恢复。
+
+在途新增business_gap参与coverage/testing_closed及final交付门禁；未解决业务缺口返回workflow_business_answer_verification_required，原生未知写返回native_write_original_reconciliation_required。封存报告保留standards/business_gaps/native_writes/delivery_blockers及未解决投影，旧final或已齐回执不能掩盖新缺口；业务问题及final封存回归已通过。当前验证记录见 [开发实现记录](../../../mino/docs/development/native-quality-case-first-2026-12-04.md)。AgentTask HTTP 的业务校验错误当前通常为409（not found为404、PermissionError为403，请求模型校验为422），不套用quality扩展错误映射。
 
 Nexus内置Agent由 handle_utterance / continue_request / run_tool 的真实执行入口采集，模型等待也记录起止和耗时。执行期间服务端每20秒续报心跳；离开执行作用域停止心跳。内置Agent状态不能经上述客户端事件API伪造，用户回答仍走原 `/assistant/requests/{request_id}/respond`，校验原revision并在同一Agent任务续接。
 
@@ -927,18 +981,12 @@ scope条件不全不共享；候选/批准/失效不计业务PASS，affected_uni
 内部评审同时保存被评审修订和内容hash；批准／驳回／撤销后的对象不允许原地换实际观察或映射，必须建立新校准记录。自动依赖审计达到容量上限时不阻断读取或新事实失效投影，`calibration_metrics.dependency_audit_truncated=true` 明确表示审计详情不完整，旧审计不被覆盖。
 
 
-## 自动任务列回写（执行与调试）
+## 历史任务列回写（执行器已退役）
 
-正式派单与 `task_sheet_results` outbox 同事务保存；后台通过原来源绑定的 Scout 飞书 CLI 创建结果列并写回，不在 `record.sync` 回调中等待远端写入。
+当前 `prepare_formal` 仅将任务 sheet_result_binding 标为 agent_native，`bind_debug` 返回同一退役说明，capture_debug 不登记新外部写任务。`app.py` 已移除后台任务列 worker，两个兼容 tick 均返回 0；不会插列、写单元格或修改颜色。
 
-- 正式执行表头为执行任务 `task_id`；调试表头为 `task_id（调试）`。这里不是 Agent 看板 ID。调试标记只出现在表头，各行不重复“调试”或“非正式结果”。
-- 使用完整 used range 的最右列之后插入一列，保留中间空列及所有历史结果。一个任务只创建一次；同一调试任务多次执行同一用例复用该列、更新同一单元格。
-- `debug.case.execute` 增加 `workflow_id/case_id`，分别绑定已锁定工作流与源用例编号，不能使用调试会话的占位编号 `debug`。这些字段只供 Nexus 映射，不下发 Scout。MCP 要求明确提供；旧 HTTP 无绑定调用仍兼容，但返回 `debug_sheet_case_binding_required`，不猜测源行。
-- 状态、原因代码、失败检查项的预期/实际及反馈放在一个结果单元格内，保留换行、自动换行、顶部对齐。通过绿底、失败红底、跳过黄底；阻塞、取消、仅观察和证据不足另标真实状态并使用黄底，不能假称跳过或通过。
-- 正式绿色沿用完整封存断言/原文覆盖门禁；调试绿色仅表示该请求的有效调试断言通过，不计正式通过率。调试整会话结束或仅观察完成不会产生绿色。
-- `GET /case-runner/tasks/{task_id}/sheet-results` / MCP `task_sheet_results`：本人任务的列与逐条结果回执，包含 pending/ready/confirmed/blocked/unbound/unknown 及具体原因；无需执行或恢复业务任务。
-- `POST /case-runner/tasks/{task_id}/sheet-results/reconcile` / MCP `task_sheet_reconcile`：只读核验原表已提交内容与样式，不重放插列或写入。writing/unknown 未解决之前，后续结果不能越过同一槽位。
+- `GET /case-runner/tasks/{task_id}/sheet-results` / `task_sheet_results` 保留本人原 SQL 账本 items 与历史列头；无历史行返回 unbound/sheet_task_source_binding_missing。recorded 只表示有账本，不是确认远端已写。
+- `POST /case-runner/tasks/{task_id}/sheet-results/reconcile` / `task_sheet_reconcile` 保留兼容入口，但当前只读本地账本，**不核验远端值或样式**。旧 writing/unknown 不自动重放或释放。
+- 新外部结果由 Agent 原生工具完成，再提交 source_write_receipt；正式 verdict 必须匹配服务端候选。调试结果不计正式通过，旧字段/结果样式不证明当前还会自动着色。
 
-原文映射、源快照、目标及正式结论不变。源失效、截断、错表/错行、原文变化、人工写入的非托管反馈均显式阻塞。列插入/表头写入及值/样式不是跨远端事务；中断或 ACK 丢失时只读对账，不能凭空加第二列。文件源需已有审计过的等价飞书输出绑定；没有物理行绑定就返回未绑定，不替换原输入锁。
-
-验证：`python -B tools/check_task_sheet_results.py`，只使用临时库和模拟认证飞书插件，不代表业务用例或真实飞书表已验收。
+本轮开发回归统一见 [开发实现记录](../../../mino/docs/development/native-quality-case-first-2026-12-04.md)：已登记128 HTTP、96纯契约 + 66 HTTP、43 HTTP + 9公共写、573既有quality、178 YAML实际loader、216 skills、14 helpers及Scout回归；Workbench最终20/20、7截图通过。各组不相加，不沿用历史检查替代本轮日志或业务结论。

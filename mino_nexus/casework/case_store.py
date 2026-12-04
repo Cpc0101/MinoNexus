@@ -18,6 +18,13 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _client_updated_at(raw):
+    stamps = [raw[key] for key in ('expected_updated_at', 'updated_at') if raw.get(key) is not None]
+    if len(stamps) == 2 and stamps[0] != stamps[1]:
+        raise ValueError('case_revision_conflict')
+    return stamps[0] if stamps else None
+
+
 def _public(row) -> dict[str, Any]:
     extra = dict(row.extra or {}) if isinstance(row.extra, dict) else {}
     out = {
@@ -247,6 +254,8 @@ def _row_fields(
         raw["meta"].pop("resource_key", None)
     cid = str(raw.get("case_id") or "").strip()
     extra = dict(raw)
+    extra.pop("expected_updated_at", None)
+    extra.pop("updated_at", None)
     return dict(
         case_id=cid,
         project_id=project_id,
@@ -268,9 +277,30 @@ def _row_fields(
     )
 
 
-def _persist_fields(db, fields, obj=None, *, origin=None):
+def _persist_fields(db, fields, obj=None, *, origin=None, expected_updated_at=None):
     from mino_nexus.models.case import ProjectCase
     previous = _public(obj) if obj is not None else None
+    extra = fields['extra']
+    if obj is not None and expected_updated_at is not None and expected_updated_at != obj.updated_at:
+        raise ValueError('case_revision_conflict')
+    lifecycle = (obj.extra or {}).get('lifecycle', 'active') if obj is not None else 'active'
+    if lifecycle == 'deprecated':
+        raise ValueError('standard_case_restore_required')
+    frozen = ((obj.extra or {}).get('standard') if obj is not None else None)
+    standardized = bool(frozen or extra.get('standard_profile_id') or obj is None and fields.get('source') != 'bound_source')
+    if extra.get('lifecycle', 'active') != lifecycle and (standardized or extra.get('lifecycle') != 'deprecated'):
+        raise ValueError('standard_case_requires_revisioned_lifecycle')
+    if standardized:
+        if obj is not None and not expected_updated_at:
+            raise ValueError('case_revision_conflict')
+        from mino_nexus.casework.quality_standards import resolve
+        from mino_nexus.contract.quality_standards import validate, case_content
+        from mino_nexus.platform.identity import require_user_id
+        profile = frozen or resolve(db, fields['project_id'], require_user_id(), 'case', extra.get('standard_profile_id', ''), extra.get('standard_profile_revision'))
+        result = validate(profile, case_content({**extra, **fields}, profile), 'update' if obj else 'create', extra.get('standard_reason', ''))
+        if not result['valid']:
+            raise ValueError('standard_validation_failed:' + str(result['issues']))
+        extra['standard'], extra['standard_validation'] = profile, result
     binding = (obj.extra or {}).get("source_binding") if obj is not None else None
     fields["extra"].pop("source_binding", None)
     if binding:
@@ -323,7 +353,7 @@ def save_case(project_id: str, row: dict[str, Any], *, requirement_id: str = "")
         # Preparation happened before the lock; reject concurrent source saves.
         if (existing is None) != (obj is None) or (obj is not None and obj.updated_at != existing.get("updated_at")):
             raise ValueError("case_revision_conflict")
-        _persist_fields(db, fields, obj)
+        _persist_fields(db, fields, obj, expected_updated_at=_client_updated_at(row))
     saved = get_case(pid, cid)
     return saved or {**row, "case_id": cid, "project_id": pid, "requirement_id": rid}
 
@@ -370,10 +400,12 @@ def upsert_cases(
         if replace and rid:
             for old in db.query(ProjectCase).filter_by(project_id=pid, requirement_id=rid).all():
                 if old.case_id not in incoming_ids and not (old.extra or {}).get("source_binding"):
+                    if (old.extra or {}).get("standard"):
+                        raise ValueError("standard_case_requires_revisioned_archive")
                     db.delete(old)
-        for fields in prepared:
+        for fields, raw in zip(prepared, incoming):
             obj = db.query(ProjectCase).filter_by(project_id=pid, case_id=fields["case_id"]).one_or_none()
-            _persist_fields(db, fields, obj, origin={"kind": "upsert"})
+            _persist_fields(db, fields, obj, origin={"kind": "upsert"}, expected_updated_at=_client_updated_at(raw))
     return list_cases(pid, rid)
 
 
@@ -412,6 +444,7 @@ def prepare_import_row(project_id, requirement_id, row, *, on_conflict="skip", c
         sort_index=int(payload.get("index") or (existing or {}).get("index") or 0), compiled=compiled,
         tags_fallback=(existing or {}).get("tags") if "tags" not in payload else None)
     return {"fields": fields, "expected_updated_at": existing.get("updated_at") if existing else None,
+            "client_updated_at": expected_updated_at if expected_updated_at is not None else _client_updated_at(payload),
             "expected_exists": bool(existing)}
 
 
@@ -424,7 +457,8 @@ def apply_prepared_import(database, prepared):
     if bool(existing) != prepared["expected_exists"] or existing and existing.updated_at != prepared["expected_updated_at"]:
         raise ValueError("import_target_changed")
     status = "updated" if existing is not None else "created"
-    existing = _persist_fields(database, fields, existing, origin=prepared.get("origin") or {"kind": "import"})
+    existing = _persist_fields(database, fields, existing, origin=prepared.get("origin") or {"kind": "import"},
+                               expected_updated_at=prepared.get("client_updated_at"))
     return status, _public(existing)
 
 
@@ -444,6 +478,8 @@ def delete_case(project_id: str, case_id: str) -> bool:
         )
         if obj is None:
             return False
+        if (obj.extra or {}).get('standard'):
+            raise ValueError('standard_case_requires_revisioned_archive')
         if (obj.extra or {}).get("source_binding"):
             raise ValueError("source_bound_fields_readonly")
         from mino_nexus.models.case_platform_script import CasePlatformScript

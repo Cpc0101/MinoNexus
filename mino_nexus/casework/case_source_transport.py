@@ -8,6 +8,8 @@ from mino_nexus.resources.node_registry import get_registry, heartbeat_liveness_
 
 
 def read_source(snapshot, *, operation="read"):
+    if snapshot.get('kind') == 'sheets':
+        return {'complete': False, 'reason_code': 'integration_agent_native', 'retryable': False, 'entry_tool': 'integration_entries'}
     node = get_registry().get_node(snapshot["configuration"]["node_id"])
     if node is None or node.owner_user_id != snapshot["owner_user_id"] or not node.alive or node.send is None:
         raise ValueError("source_node_unavailable")

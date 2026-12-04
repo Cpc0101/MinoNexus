@@ -8,6 +8,10 @@ def seal_report(state, now, *, final=False):
     from mino_nexus.contract.agent_workflow import summary
     from mino_nexus.contract.workflow_results import conclusion, closeout_text
     view = summary(state)
+    if final and view['unresolved_business_gaps']:
+        raise ValueError('workflow_business_answer_verification_required')
+    if final and view['unresolved_native_writes']:
+        raise ValueError('native_write_original_reconciliation_required')
     if final and (not view['coverage']['testing_closed'] or view['unresolved_writes']):
         raise ValueError('workflow_final_requires_all_targets_judged')
     result = conclusion(view)
@@ -15,7 +19,8 @@ def seal_report(state, now, *, final=False):
     view['closeout'] = state['closeout']
     snapshot = {key: deepcopy(view[key]) for key in (
         "scope", "source", "source_read_id", "expected_units", "coverage", "units",
-        "attempts", "help_requests", "contexts", "unresolved_writes", "task_contexts", "draft_actions", "decisions", "findings", "closeout", "target_matrix", "execution_receipts", "review_note", "dependencies")}
+        "attempts", "help_requests", "contexts", "unresolved_writes", "task_contexts", "draft_actions", "decisions", "findings", "closeout", "target_matrix", "execution_receipts", "review_note", "dependencies",
+        "standards", "business_gaps", "unresolved_business_gaps", "native_writes", "unresolved_native_writes", "delivery_blocked", "delivery_blockers")}
     snapshot['structured_conclusion'] = {k: deepcopy(v) for k, v in result.items() if k not in {'items', 'obligations', 'remaining'}}
     snapshot['structured_conclusion']['obligation_counts'] = deepcopy(result['obligations']['counts'])
     snapshot['verification_plans'] = deepcopy(state.get('verification_plans', {}))

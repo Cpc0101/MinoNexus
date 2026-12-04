@@ -1,0 +1,67 @@
+id: quality.standard.save
+title: Save a standard revision
+description: Save field, quality, mapping and lifecycle rules. Stable request_id;
+  expected_revision protects changes. Presets are copied, never overwritten.
+route: POST /project/{project_id}/quality/standards
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    request_id:
+      maxLength: 128
+      minLength: 1
+      title: Request Id
+      type: string
+    profile_id:
+      default: ''
+      maxLength: 128
+      title: Profile Id
+      type: string
+    expected_revision:
+      default: 0
+      minimum: 0
+      title: Expected Revision
+      type: integer
+    kind:
+      enum:
+      - case
+      - defect
+      title: Kind
+      type: string
+    name:
+      maxLength: 200
+      minLength: 1
+      title: Name
+      type: string
+    reference:
+      default: ''
+      maxLength: 2000
+      title: Reference
+      type: string
+    personal:
+      default: false
+      title: Personal
+      type: boolean
+    rules:
+      additionalProperties: true
+      title: Rules
+      type: object
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - request_id
+  - kind
+  - name
+  - rules
+  - project_id
+  type: object
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

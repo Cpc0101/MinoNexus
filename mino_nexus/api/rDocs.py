@@ -90,29 +90,8 @@ def upload_doc(
 
 @router.post("/sync-feishu")
 def sync_feishu_doc(body: FeishuSyncBody, _sess: dict = Depends(current_session)):
-    """从飞书 wiki/docx 链接同步文档到文档库。"""
-    url = str(body.url or "").strip()
-    aid = str(body.app_id or "").strip()
-    if not url:
-        raise HTTPException(status_code=400, detail="url 不能为空")
-    if not aid:
-        raise HTTPException(status_code=400, detail="app_id 不能为空")
-    try:
-        row = fds.sync_feishu_document(
-            url=url,
-            app_id=aid,
-            project_id=str(body.project_id or "").strip(),
-            bot_id=str(body.bot_id or "").strip(),
-            title=str(body.title or "").strip(),
-            node_id=str(body.node_id or "").strip(),
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    except Exception as e:
-        http_error(e)
-    return ok(row, msg="飞书文档已同步")
+    from mino_nexus.contract.native_integrations import retired
+    raise HTTPException(status_code=410, detail=retired())
 
 
 @router.patch("/{source_id}/sync")

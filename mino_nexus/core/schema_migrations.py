@@ -43,7 +43,8 @@ DEFECT_TABLES = ("defect_creation_claims",)
 QUALITY_TABLES = ('product_features', 'project_requirements', 'requirement_revisions',
     'document_revisions', 'requirement_documents', 'case_revisions', 'case_source_snapshots',
     'knowledge_revisions', 'quality_baselines', 'quality_baseline_cases',
-    'quality_context_packs', 'quality_context_reads', 'quality_evaluations', 'workflow_reports', 'workflow_wakes', 'workflow_sheet_writebacks', 'task_sheet_results')
+    'quality_context_packs', 'quality_context_reads', 'quality_evaluations', 'workflow_reports', 'workflow_wakes', 'workflow_sheet_writebacks', 'task_sheet_results',
+    'quality_standards', 'quality_standard_defaults', 'quality_artifacts', 'native_deliveries')
 
 # Additive tables must include every table introduced after the deployed baseline.
 # Existing databases repair them in place before strict schema validation.

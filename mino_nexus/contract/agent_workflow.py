@@ -16,7 +16,7 @@ TERMINAL_STATUSES = set()
 DISPOSITIONS = {"verified", "product_mismatch", "bug", "accepted_difference", "script_repair", "source_repair",
                 "precondition_creatable", "precondition_historical", "build_mismatch", "unconfirmed"}
 FINDING_FIELDS = ("finding_id", "kind", "strict", "case_id", "title", "steps", "case_text", "expected", "actual", "evidence")
-SOURCE_FIELDS = {"source_id", "kind", "url", "reference", "spreadsheet_token", "sheet_id", "range", "revision", "content_hash", "requirement_id"}
+SOURCE_FIELDS = {"provider", "source_id", "kind", "url", "reference", "spreadsheet_token", "sheet_id", "range", "revision", "content_hash", "requirement_id"}
 
 
 def text(value: Any, name: str, limit: int = 2000, required: bool = True) -> str:
@@ -50,7 +50,7 @@ def workflow_source(value: Any) -> dict | None:
         if key == "revision" and type(raw) is int:
             source[key] = str(raw)
         elif isinstance(raw, str):
-            source[key] = text(raw, f"source.{key}", 2000)
+            source[key] = text(raw, f"source.{key}", 2000, required=key != "requirement_id")
         else:
             raise ValueError("Invalid source")
     if not source.get("kind") or not (source.get("url") or source.get("reference")):
@@ -137,7 +137,7 @@ def wording_only_difference(expected: str, actual: str) -> bool:
 
 def normalize_finding(value: Any, expected: list[str]) -> dict:
     """A review draft. It stays editable and is never a submitted defect."""
-    if not isinstance(value, dict) or set(value) - set(FINDING_FIELDS) - {"status"} or set(FINDING_FIELDS) - set(value):
+    if not isinstance(value, dict) or set(value) - set(FINDING_FIELDS) - {"status", "standard_fields", "reason", "expected_revision"} or set(FINDING_FIELDS) - set(value):
         raise ValueError("Invalid finding")
     if value.get("status") not in (None, "editing"):
         raise ValueError("Finding stays in editing; it is not submitted")
@@ -163,16 +163,34 @@ def normalize_finding(value: Any, expected: list[str]) -> dict:
 def _store_finding(state: dict, raw: Any, now: str) -> dict:
     expected = state.get("expected_units") or state.get("units") or []
     finding = normalize_finding(raw, expected)
-    rows = state.setdefault("findings", [])
-    prior = next((item for item in rows if item["finding_id"] == finding["finding_id"]), None)
-    if prior:
-        if prior.get("status") != "editing" or prior.get("submitted"):
-            raise ValueError("Finding stays in editing; it is not submitted")
-        created = prior.get("created_at", now)
-        prior.clear()
-        prior.update(finding, created_at=created, updated_at=now)
+    rows = state.setdefault('findings', [])
+    prior = next((item for item in rows if item['finding_id'] == finding['finding_id']), None)
+    content_fields = deepcopy(raw.get('standard_fields') or {})
+    if prior and all(prior.get(k) == v for k, v in finding.items()) and prior.get('standard_fields', {}) == content_fields:
         return prior
-    rows.append({**finding, "created_at": now, "updated_at": now})
+    if prior:
+        if prior.get('status') != 'editing' or prior.get('submitted'):
+            raise ValueError('Finding stays in editing; it is not submitted')
+        if raw.get('expected_revision') != prior.get('revision', 1):
+            raise ValueError('finding_revision_conflict')
+    from mino_nexus.contract.quality_standards import validate
+    profile = (prior or {}).get('standard') or (state.get('standards') or {}).get('defect')
+    if profile and finding['kind'] == 'bug':
+        content = {**content_fields, **{k: finding[k] for k in ('title', 'steps', 'expected', 'actual', 'evidence')}}
+        validation = validate(profile, content, 'update' if prior else 'create', raw.get('reason', ''))
+        if not validation['valid']:
+            raise ValueError('standard_validation_failed:' + str(validation['issues']))
+        finding.update(standard=deepcopy(profile), standard_fields=content_fields, validation=validation)
+    history = deepcopy((prior or {}).get('history', []))
+    if prior:
+        history.append({k: deepcopy(v) for k, v in prior.items() if k != 'history'})
+    finding.update(revision=(prior or {}).get('revision', 1 if prior else 0) + 1, history=history,
+                   reason=raw.get('reason', ''), created_at=(prior or {}).get('created_at', now), updated_at=now)
+    if prior:
+        prior.clear()
+        prior.update(finding)
+        return prior
+    rows.append(finding)
     return rows[-1]
 
 
@@ -387,12 +405,61 @@ def _repair_plan_progress(state, planned, repairs):
         planned['next_actions'] = [a for a in planned['next_actions'] if a['part_id'] not in active]
 
 
+def _pending_business_gaps(state):
+    return [{"gap_id": key, **deepcopy(gap)} for key, gap in state.get('business_gaps', {}).items()
+            if gap.get('status') != 'resolved']
+
+
+def _business_gap_units(state, gap):
+    return (state.get('expected_units', state.get('units', []))
+            if gap.get('blocks_task') or not gap.get('affected_units') else gap['affected_units'])
+
+
+def _pending_native_writes(state):
+    writes = state.get('native_writes', {})
+    reconciled = {r.get('reconciles_request_id') for r in writes.values() if r.get('status') == 'verified'}
+    return [deepcopy(row) for key, row in writes.items() if row.get('status') == 'unknown' and key not in reconciled]
+
+
+def _business_attention(state, progress):
+    from mino_nexus.contract.case_first import project
+    gaps = _pending_business_gaps(state)
+    if not gaps:
+        return project(state, progress)
+    scoped = {g['gap_id']: {**g, 'affected_units': _business_gap_units(state, g)} for g in gaps}
+    attention = project({**state, 'business_gaps': scoped}, progress)
+    affected = {u for g in scoped.values() for u in g['affected_units']}
+    attention['blocked_case_ids'] = [u for u in attention['source_order']
+                                     if u in affected or u in attention['blocked_case_ids']]
+    attention['preparation_units'] = [u for u in attention['preparation_units'] if u not in affected]
+    # Original attempts and uncertain writes are reconciled before business answers.
+    active = next((a for a in reversed(state.get('attempts', []))
+                   if not a.get('outcome') and a['unit'] in attention['source_order']), None)
+    safety = next((a for a in progress.get('next_actions', [])
+                   if a.get('dependencies') and a['unit'] in attention['source_order']), None)
+    if active:
+        attention.update(current_case_id=active['unit'], all_waiting=False,
+                         next_action={'action': 'read_existing_attempt', **{k: active[k] for k in ('unit', 'stage', 'attempt_id', 'task_id')}})
+    elif safety:
+        attention.update(current_case_id=safety['unit'], next_action=deepcopy(safety), all_waiting=False)
+    elif not attention['current_case_id'] or (attention.get('next_action') or {}).get('action') == 'waiting_business_answer':
+        attention.update(all_waiting=True, next_action={**(attention.get('next_action') or {}),
+                         'action': 'waiting_business_answer', 'tool': 'agent_task_inbox'})
+    return attention
+
+
 def coverage(state: dict) -> dict:
     scope = _scope(state)
     expected = state["expected_units"] if "expected_units" in state else state["units"]
     selected = set(scope["selected"])
     declared = set(state["units"])
     attempts = state["attempts"]
+    business_gaps = _pending_business_gaps(state)
+    gaps_by_unit = {}
+    for gap in business_gaps:
+        for unit in _business_gap_units(state, gap):
+            gaps_by_unit.setdefault(unit, []).append(gap)
+    gap_units = set(gaps_by_unit)
     observed = state.get("observed_dispositions") or {}
     states = {unit: _unit_state(attempts, unit) for unit in expected}
     kinds = {unit: _effective(attempts, unit, observed, state.get("execution_receipts")) for unit in expected}
@@ -446,7 +513,7 @@ def coverage(state: dict) -> dict:
                     "product_mismatch": ("analysis", "review_remaining_assertions"),
                     "bug": ("analysis", "review_remaining_assertions")}
     for unit in expected:
-        if closed[unit] or unit in active_units:
+        if (closed[unit] and unit not in gap_units) or unit in active_units:
             continue
         stage, action = action_kinds.get(kinds[unit], ("authoring", "implement") if unit in missing else ("verification", "run_formal"))
         unknown = [a["task_id"] for a in attempts if a["unit"] == unit and a.get("write_outcome") == "unknown" and a["attempt_id"] not in state.get("resolutions", {})]
@@ -457,6 +524,10 @@ def coverage(state: dict) -> dict:
             stage, action = "preparation", "resume_dependency" if all(d["status"] in {"ready", "resuming", "cleanup"} for d in dependencies) else "wait_dependency"
         if unknown:
             stage, action = "preparation", "reconcile_original_attempt"
+        gaps = gaps_by_unit.get(unit, [])
+        if gaps and not unknown and not dependencies:
+            stage, action = 'verification', ('verify_business_answer'
+                if any(g['status'] in {'answered', 'acknowledged'} for g in gaps) else 'waiting_business_answer')
         next_actions.append({"unit": unit, "stage": stage, "action": action, "reason": kinds[unit] or "pending",
                              "dependencies": unknown, "dependency_records": deepcopy(dependencies), "pending_obligations": pending_by_unit.get(unit, []), "targets": receipts.get(unit, [])})
     next_actions.sort(key=lambda row: row["action"] == "wait_dependency")
@@ -481,8 +552,17 @@ def coverage(state: dict) -> dict:
         next_units = [r['unit'] for r in next_actions if r['action'] != 'wait_dependency'][:10]
         testing_closed = planned['testing_closed'] and not any(not a.get('outcome') for a in attempts) and not any(
             a.get('write_outcome') == 'unknown' and a['attempt_id'] not in state.get('resolutions', {}) for a in attempts)
+        if business_gaps:
+            planned.update(testing_closed=False, all_verified=False, requirement_all_verified=False)
+            planned['next_actions'] = [a for a in planned['next_actions'] if not any(
+                gap_units.intersection(t.get('case_ids', [])) for t in a.get('run', {}).get('script_targets', []))]
+        planned['unresolved_business_gaps'] = len(business_gaps)
+    verification_missing = [u for u in expected if u in verification_missing or u in gap_units]
+    verification_complete = not verification_missing and not business_gaps
+    next_units = [a['unit'] for a in next_actions if a['action'] not in {'wait_dependency', 'waiting_business_answer'}][:10]
+    testing_closed = testing_closed and not business_gaps
     return {
-        **({'testing_plan': planned, 'cumulative_all_verified': not smoke and bool(expected) and formal_verified == len(expected) and not blocked,
+        **({'testing_plan': planned, 'cumulative_all_verified': not business_gaps and not smoke and bool(expected) and formal_verified == len(expected) and not blocked,
             'requirement_all_verified': planned['requirement_all_verified'], 'next_plan_actions': planned['next_actions']} if planned else {}),
         "scope_kind": scope["kind"],
         "selected": len(scope["selected"]),
@@ -497,6 +577,9 @@ def coverage(state: dict) -> dict:
         "implemented": implemented,
         "path_validated": sum(states[unit]["path_validated"] for unit in expected),
         "formal_verified": formal_verified,
+        "unresolved_business_gaps": len(business_gaps),
+        "business_gap_units": [u for u in expected if u in gap_units],
+        "delivery_blocked": not testing_closed or bool(_pending_native_writes(state)),
         "blocked": len(blocked),
         "missing": missing,
         "verification_missing": verification_missing,
@@ -517,13 +600,13 @@ def coverage(state: dict) -> dict:
         "implementation_complete": implementation_complete,
         "verification_complete": verification_complete,
         "all_implemented": bool(expected) and implemented == len(expected),
-        "all_verified": testing_closed and planned['all_verified'] if planned else not smoke and bool(expected) and formal_verified == len(expected) and not blocked,
+        "all_verified": not business_gaps and (testing_closed and planned['all_verified'] if planned else not smoke and bool(expected) and formal_verified == len(expected) and not blocked),
         "complete": implementation_complete,
         "accounted": not missing,
         "next_units": next_units,
         "next_actions": next_actions,
         "execution_status_counts": _execution_status_counts(expected, receipts),
-        "attention_required": len(blocked),
+        "attention_required": len(set(blocked) | gap_units),
         "executed": sum(bool(receipts.get(u)) and all(r.get("executed") for r in receipts[u]) for u in expected),
         "fully_judged": sum(bool(receipts.get(u)) and all(r.get("judged") for r in receipts[u]) for u in expected),
         "deferred_units": [u for u in expected if any(a["unit"] == u and a.get("outcome") == "deferred" for a in attempts) and not closed[u]],
@@ -554,6 +637,9 @@ def continuation(state: dict, progress: dict | None = None, requests: list | Non
     control = state.get("testing_control") or {}
     control_status = str(control.get("status") or "running")
     terminal = delivery_status in _TERMINAL_DELIVERY or control_status == "cancelled"
+    gaps = _pending_business_gaps(state)
+    if gaps or _pending_native_writes(state):
+        terminal = control_status == 'cancelled'
     paused = control_status == "paused" and not terminal
     answered = state.get("answers", {}) or {}
     unanswered = [r for r in requests if not answered.get(r.get("attempt_id"))]
@@ -579,13 +665,20 @@ def continuation(state: dict, progress: dict | None = None, requests: list | Non
             next_action = "inspect_and_deliver"
             next_units = []
             current_phase = "delivery"
+    if gaps:
+        attention = _business_attention(state, progress)
+        step = attention.get('next_action') or {}
+        next_action = str(step.get('action') or 'waiting_business_answer')
+        next_units = [attention['current_case_id']] if attention['current_case_id'] else []
+        current_phase = str(step.get('stage') or 'verification')
+        all_waiting = attention['all_waiting']
     blocked = (not terminal and not paused) and (bool(unanswered) or all_waiting)
     required = not (terminal or paused or blocked)
     reason = ""
     if unanswered:
         reason = "unanswered help request: " + ", ".join(str(r.get("question") or r.get("unit")) for r in unanswered[:3])
     elif all_waiting:
-        reason = "all remaining actions wait on dependencies"
+        reason = "unresolved business questions" if gaps else "all remaining actions wait on dependencies"
     identity = {
         "workflow_id": state.get("workflow_id"),
         "plan_hash": str((state.get("testing_plan") or {}).get("plan_hash") or ""),
@@ -594,6 +687,7 @@ def continuation(state: dict, progress: dict | None = None, requests: list | Non
         "delivery_status": delivery_status,
         "executed": progress.get("executed"),
         "fully_judged": progress.get("fully_judged"),
+        "unresolved_business_gaps": progress.get('unresolved_business_gaps', 0),
         "next_action": next_action,
         "next_units": next_units,
         "terminal": terminal,
@@ -659,12 +753,28 @@ def summary(state: dict, now: str | None = None) -> dict:
     if draft and draft[-1].get("help_request"):
         requests.append({"unit": "source-drafting", "attempt_id": draft[-1]["attempt_id"], **deepcopy(draft[-1]["help_request"])})
     progress = coverage(state)
+    attention = _business_attention(state, progress)
+    business_gaps = _pending_business_gaps(state)
+    native_writes = _pending_native_writes(state)
+    delivery_blockers = []
+    if business_gaps:
+        delivery_blockers.append({'reason_code': 'workflow_business_answer_verification_required',
+                                 'count': len(business_gaps), 'affected_units': progress['business_gap_units']})
+    if not progress['testing_closed']:
+        delivery_blockers.append({'reason_code': 'workflow_final_requires_all_targets_judged'})
+    if unknown:
+        delivery_blockers.append({'reason_code': 'reconcile_original_attempt', 'count': len(unknown)})
+    if native_writes:
+        delivery_blockers.append({'reason_code': 'native_write_original_reconciliation_required', 'count': len(native_writes)})
     locked_scope = _scope(state)
     current_receipts = receipt_index(state)
     repairs = _script_repair_attempts(state)
     _mask_script_receipts(state, current_receipts, {u: repairs[u] for u in progress['script_repairs_pending']})
     from mino_nexus.contract.workflow_calibration import project as calibration_view, metrics as calibration_metrics
-    result = {"workflow_id": state["workflow_id"], "scope": state["scope"],
+    result = {"attention": attention, "standards": deepcopy(state.get("standards", {})), "workflow_id": state["workflow_id"], "scope": state["scope"],
+            "business_gaps": deepcopy(state.get('business_gaps', {})), "unresolved_business_gaps": business_gaps,
+            "native_writes": deepcopy(state.get('native_writes', {})), "unresolved_native_writes": native_writes,
+            "delivery_blocked": bool(delivery_blockers), "delivery_blockers": delivery_blockers,
             "scope_kind": locked_scope["kind"], "selection": deepcopy(state.get("selection")),
             "requirement_id": state.get("requirement_id", ""),
             "selected_units": sorted(locked_scope["selected"]), "selected": len(locked_scope["selected"]),
@@ -691,7 +801,7 @@ def summary(state: dict, now: str | None = None) -> dict:
             "expected_units": expected, "coverage": progress, "stages": stages, "units": rows,
             "attempts_used": len(attempts), "total_remaining": investigation_remaining(state, "total_budget", len(attempts)),
             "reference_total_remaining": max(0, state["total_budget"] - len(attempts)),
-            "unresolved_writes": unknown, "independent_units": [r["unit"] for r in progress["next_actions"] if not r["dependencies"] and not r["dependency_records"]],
+            "unresolved_writes": unknown, "independent_units": [r["unit"] for r in progress["next_actions"] if not r["dependencies"] and not r["dependency_records"] and r['unit'] not in progress['business_gap_units']],
             "attempts": deepcopy(attempts), "resolutions": deepcopy(state["resolutions"]), "verification_note": VERIFICATION_NOTE,
             "continuation": continuation(state, progress, requests)}
     if "testing_control" in state:
@@ -925,6 +1035,10 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                      "resolutions": {}, "created_at": now}
         return state, summary(state, now)
     if operation == "init":
+        from mino_nexus.contract.case_first import policy
+        options = policy(args.get('execution_policy') or (state or {}).get('execution_policy'))
+        if state and state.get('execution_policy') and options != state['execution_policy']:
+            raise ValueError('workflow_execution_policy_locked')
         scope = text(args.get("scope"), "scope")
         expected_units = unit_list(
             args.get("expected_units"), "expected_units", required=False
@@ -1145,6 +1259,10 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             state["reuse_plan"] = record
         state.update(time_limits)
         state["units"] = sorted(set(state["units"]) | set(units))
+        state['execution_policy'] = options
+        state['source_order'] = args.get('_source_order') or state.get('source_order') or list(expected_units)
+        if args.get('_frozen_standards'):
+            state['standards'] = deepcopy(args['_frozen_standards'])
         return state, summary(state, now)
     if not state:
         raise ValueError("Unknown workflow")
@@ -1155,6 +1273,9 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         update(state, args.get('execution'), now)
         state.pop('_preparation_receipts', None)
         return state, summary(state, now)
+    if operation == 'script-binding':
+        from mino_nexus.contract.case_script_binding import update
+        return state, {'binding': update(state, args, now), 'coverage': coverage(state)}
     if operation == 'plan':
         from mino_nexus.core.protocol import validate_verification_plan, execution_digest
         unit = args.get('unit')
@@ -1355,7 +1476,7 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         if isinstance(args.get("finding"), dict):
             _store_finding(state, args["finding"], now)
         from mino_nexus.contract.workflow_delivery import seal_report
-        seal_report(state, now, final=coverage(state)["testing_closed"])
+        seal_report(state, now, final=not coverage(state)['delivery_blocked'])
         return state, {**deepcopy(attempt), "coverage": coverage(state), "time_budget": time_budget(state, now),
                        "requires_visible_receipt": True, "report_id": state["reports"][-1]["report_id"],
                        "delivery_status": state.get("delivery_status", "in_progress"),

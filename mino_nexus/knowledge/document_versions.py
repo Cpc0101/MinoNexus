@@ -129,6 +129,13 @@ def _register(project_id, body, source_id, *, original=None, filename=''):
             manifest.update(received_chars=len(content), verified=finished)
             retained = content.encode('utf-8')
             provenance.update(content_assembly=manifest, original_hash=hashlib.sha256(retained).hexdigest())
+        if body.provenance.get('kind') == 'figma' and body.completeness == 'complete':
+            import json
+            from mino_nexus.knowledge.product_context import validate_snapshot, requested_scope
+            snapshot = validate_snapshot(json.loads(content))
+            file_key, roots = requested_scope(body.source_url, snapshot['scope']['root_ids'])
+            if file_key != snapshot['file_key'] or roots != snapshot['scope']['root_ids'] or body.provenance.get('version') != snapshot['version']:
+                raise ValueError('figma_native_snapshot_identity_mismatch')
         hashed = digest({'title': body.title, 'url': body.source_url, 'content': content,
             'table': body.table, 'completeness': body.completeness, 'provenance': provenance})
         if previous and previous.content_hash == hashed:

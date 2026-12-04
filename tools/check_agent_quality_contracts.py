@@ -143,7 +143,8 @@ def check_workflow():
              "steps": "打开订单页", "case_text": "金额应为 10", "expected": "10", "actual": "12", "evidence": ["artifact:shot-1"]}
     state, saved = transition(state, "finding", "quality", {"finding": draft}, at(12))
     assert saved["finding"]["status"] == "editing" and saved["submitted"] is False
-    state, saved = transition(state, "finding", "quality", {"finding": {**draft, "title": "订单金额错误"}}, at(12))
+    rejects(lambda: transition(state, "finding", "quality", {"finding": {**draft, "title": "订单金额错误"}}, at(12)), "finding_revision_conflict")
+    state, saved = transition(state, "finding", "quality", {"finding": {**draft, "title": "订单金额错误", "expected_revision": saved['finding']['revision'], "reason": "Correct reviewed title"}}, at(12))
     assert saved["finding"]["title"] == "订单金额错误" and len(saved["findings"]) == 1
     rejects(lambda: transition(state, "finding", "quality", {"finding": {**draft, "kind": "accepted_difference"}}, at(12)), "accepted difference")
     wording = {**draft, "finding_id": "wording-a", "strict": False, "title": "标题空格",

@@ -21,7 +21,7 @@ def nodes(project_id):
         for contract in node.runtime_capabilities or []:
             if contract.get("id") == "node.source_read" and contract.get("contract_version") == 1:
                 features.update(contract.get("features") or [])
-        kinds = [kind for kind in ("sheets", "case_api") if kind in features]
+        kinds = [kind for kind in ("case_api",) if kind in features]
         if kinds:
             items.append({"id": node.node_id, "label": node.hostname or node.node_id, "kinds": kinds})
     return {"items": items}
@@ -62,6 +62,8 @@ def sheets_configuration(config):
 
 
 def read(project_id, kind, config, operation="read"):
+    if kind == 'sheets':
+        raise ValueError('integration_agent_native: deliver the original snapshot with source_deliver')
     if kind not in {"sheets", "case_api"} or operation not in {"read", "projects", "sessions"}:
         raise ValueError("source_kind_invalid")
     if not isinstance(config.get("node_id"), str) or not config["node_id"].strip():

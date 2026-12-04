@@ -54,7 +54,8 @@ def main():
         assert tools['agent_task_event']['inputSchema']['properties']['status']['enum'] == [
             'running', 'waiting_tool', 'waiting_user', 'paused', 'completed', 'failed', 'cancelled']
         page = search(catalog, {'group': 'cli', 'query': 'Feishu', 'limit': 10})
-        assert {'cli_query', 'cli_execute', 'cli_capabilities'} <= {item['name'] for item in page['items']}
+        assert not {'cli_query', 'cli_execute', 'cli_capabilities', 'figma_read'} & tools.keys()
+        assert {'integration_entries', 'source_deliver', 'source_write_receipt', 'quality_standard_list', 'agent_task_inbox'} <= tools.keys()
         ascii_content(page['items'], 'English tool discovery results')
         exact = search(catalog, {'name': 'agent_task_start'})['items'][0]
         assert exact['schema_hash'] == schema_hash(tools['agent_task_start'])

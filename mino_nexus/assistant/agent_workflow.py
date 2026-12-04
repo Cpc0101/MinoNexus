@@ -91,6 +91,8 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
             canonical = resolve_successful_read(old.get('source_read_id'), owner, db=db)
             args = {**args, '_canonical_source': canonical.get('case_sources', {}).get(args.get('unit'))}
         if old:
+            from mino_nexus.assistant.workflow_sheet_writeback import sync_native_uncertainty
+            sync_native_uncertainty(db, owner, old)
             from copy import deepcopy
             from mino_nexus.casework import run_store
             from mino_nexus.contract.workflow_receipts import reduce_receipts, require_task_scope
@@ -179,6 +181,15 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
             project_actor(db, old['project_id'])
         if operation in {'calibration-review', 'calibration-change'}:
             args = {**args, '_calibration_actor': owner}
+        if operation == 'init':
+            from mino_nexus.casework.quality_standards import bind
+            frozen = old.get('standards') if old else None
+            if frozen and args.get('standards'):
+                requested = bind(db, args['project_id'], owner, args['standards'])
+                if requested != frozen:
+                    raise ValueError('workflow_standards_locked')
+            args['_frozen_standards'] = frozen or bind(db, args['project_id'], owner, args.get('standards'))
+            args['_source_order'] = list(canonical['case_sources'])
         now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         if operation == 'calibration-reuse':
             if not old:

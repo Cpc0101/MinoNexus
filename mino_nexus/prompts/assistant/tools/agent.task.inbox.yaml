@@ -1,0 +1,29 @@
+id: agent.task.inbox
+title: Read user answers
+description: Read incremental answers at each batch/tool boundary. Acknowledge and
+  verify current conditions before resuming affected cases; the board does not autostart
+  external clients.
+route: GET /assistant/agent-tasks/{task_id}/inbox
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    after_seq:
+      type: integer
+      minimum: 0
+      default: 0
+    task_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - task_id
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

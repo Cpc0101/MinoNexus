@@ -1,0 +1,64 @@
+id: quality.standard.validate
+title: Validate standardized content
+description: Check structure/enums/quality constraints. Semantic facts still require
+  source review; missing business information must be asked.
+route: POST /project/{project_id}/quality/standards/validate
+risk: read
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    kind:
+      enum:
+      - case
+      - defect
+      title: Kind
+      type: string
+    profile_id:
+      default: ''
+      maxLength: 128
+      title: Profile Id
+      type: string
+    revision:
+      anyOf:
+      - minimum: 1
+        type: integer
+      - type: 'null'
+      default: null
+      title: Revision
+    content:
+      additionalProperties: true
+      title: Content
+      type: object
+    operation:
+      default: create
+      enum:
+      - create
+      - update
+      - archive
+      - restore
+      - close
+      - reopen
+      title: Operation
+      type: string
+    reason:
+      default: ''
+      maxLength: 4000
+      title: Reason
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - kind
+  - content
+  - project_id
+  type: object
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

@@ -48,8 +48,10 @@ def _settled(db, owner, state, task):
         if any(r.get('resource_isolated') or r.get('business_baseline_pending')
                or r.get('execution_started') == 'unknown' for entries in rows.values() for r in entries):
             raise ValueError('sheet_output_unknown_write')
-    if db.query(WorkflowSheetWriteback).filter_by(owner_user_id=owner, workflow_id=state['workflow_id']).filter(
-            WorkflowSheetWriteback.status.in_(['writing', 'unknown'])).first():
+    from mino_nexus.contract.native_reconciliation import reconciled
+    historical = db.query(WorkflowSheetWriteback).filter_by(owner_user_id=owner, workflow_id=state['workflow_id']).filter(
+        WorkflowSheetWriteback.status.in_(['writing', 'unknown'])).all()
+    if any(not reconciled(state, r.id) for r in historical):
         raise ValueError('sheet_output_unknown_writeback')
     refs = set(state.get('task_contexts', {}))
     refs.update(a['task_id'] for a in state.get('attempts', []) if a.get('task_id'))

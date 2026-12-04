@@ -1,0 +1,67 @@
+id: quality.case.save
+title: Save a standardized case
+description: Create/update a canonical case with the selected frozen standard. Updates
+  require the original timestamp and reason. Source-bound originals are read-only.
+route: POST /project/{project_id}/quality/cases
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    request_id:
+      maxLength: 128
+      minLength: 1
+      title: Request Id
+      type: string
+    case_id:
+      default: ''
+      maxLength: 128
+      title: Case Id
+      type: string
+    expected_updated_at:
+      default: ''
+      maxLength: 80
+      title: Expected Updated At
+      type: string
+    requirement_id:
+      default: ''
+      maxLength: 128
+      title: Requirement Id
+      type: string
+    profile_id:
+      default: ''
+      maxLength: 128
+      title: Profile Id
+      type: string
+    profile_revision:
+      anyOf:
+      - minimum: 1
+        type: integer
+      - type: 'null'
+      default: null
+      title: Profile Revision
+    content:
+      additionalProperties: true
+      title: Content
+      type: object
+    reason:
+      default: ''
+      maxLength: 4000
+      title: Reason
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - request_id
+  - content
+  - project_id
+  type: object
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

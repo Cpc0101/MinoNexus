@@ -30,7 +30,7 @@ def _reference(row, *, state):
 def build(state, view, *, source, db, args, workflow_summary=None):
     step = view['next_action']
     unit = step.get('case_id')
-    output = {'workflow_id': view['workflow_id'], 'case_order': view['case_order'],
+    output = {'standards': deepcopy(state.get('standards', {})), 'execution_policy': deepcopy(state.get('execution_policy', {})), 'workflow_id': view['workflow_id'], 'case_order': view['case_order'],
               'revision': view['revision'], 'source_read_id': view['source_read_id'],
               **{k: deepcopy(view[k]) for k in ('recovery', 'required_action', 'execution_state',
                                                'rerun_case_ids', 'rerun_request_id', 'selected', 'pending') if k in view},
@@ -130,6 +130,7 @@ def build(state, view, *, source, db, args, workflow_summary=None):
     # Preserve the exact source and plan identities even when a tool budget omits their content.
     source_bytes = _bytes(original['text'])
     authored = {'text_hash': original['text_hash'], 'source_read_id': source['read_id'],
+                'content_hash': source['content_hash'], 'source_ref': source['source']['reference'],
                 'position': step.get('source_position', {}), 'complete': source_bytes <= 12000}
     if authored['complete']:
         authored['text'] = original['text']
@@ -143,6 +144,9 @@ def build(state, view, *, source, db, args, workflow_summary=None):
                                         'status', 'judged', 'evidence_bound', 'reason_code', 'script_repair_stale')}
                 for r in workflow_summary.get('execution_receipts', {}).get(unit, []) if r.get('task_id')
                 and target_matches(target, r.get('target') or {}, r.get('inputs_hash') or '')][:8]
+    incremental = ((state.get('incremental_bindings') or {}).get(target['environment']) or {}).get(unit)
+    if incremental:
+        reuse = {**reuse, 'cases': {**reuse.get('cases', {}), unit: incremental['script_path']}, 'script_revision': incremental['script_revision']}
     script = (reuse.get('cases') or {}).get(unit)
     part_commits = {p['script_commit'] for p in parts}
     revision = step.get('revision') or reuse.get('script_revision') or (part_commits.pop() if len(part_commits) == 1 else '')

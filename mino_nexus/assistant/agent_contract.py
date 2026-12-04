@@ -30,7 +30,7 @@ STARTUP (only for explicitly requested testing/QA)
 
 EXECUTION ROUTING (testing/QA only; pick the row that matches the user, not the tool you saw last)
 - Manual cases written / do not reanalyze requirements does NOT mean scripts implemented. Inspect original source and script bindings separately. Existing manual cases with missing scripts -> author those cases in the original locked workflow, then execute/write back; do not redesign requirements. Only confirmed implemented scripts + fixed revision + explicit execution-only scope use execute_only.
-- For execute-only, read section=execution (or work_package for first-case facts), use the given fixed revision and client_request_id, and recover existing task IDs before retrying. For bound Feishu rows, use case_sheet_writeback on formal writeback candidates; use case_sheet_reconcile after a timeout, not a replay.
+- For execute-only, read section=execution (or work_package for first-case facts), use the given fixed revision and client_request_id, and recover existing task IDs before retrying. For external result delivery use the official native skill on formally judged candidates, then source_write_receipt with the original write/readback references. Unknown writes require native read-only reconciliation, never a replay.
 - Requirement changed -> agent_workflow_execution(action=impact) naming affected_units/unknown_units, then revise and rerun only those units.
 - A script failed -> fix that script (authoring/repair_script next_action), then rerun; do not redesign the requirement.
 - No cases yet -> analysis -> case_design -> authoring, then verification.

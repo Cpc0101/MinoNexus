@@ -1,0 +1,75 @@
+id: quality.defect.save
+title: Save or transition a defect
+description: Create/update/archive/restore/close/reopen with frozen standards, reasons
+  and required evidence. Never invent actual results or imply external submission.
+route: POST /project/{project_id}/quality/defects
+risk: write
+async: false
+version: 1
+params_schema:
+  additionalProperties: false
+  properties:
+    request_id:
+      maxLength: 128
+      minLength: 1
+      title: Request Id
+      type: string
+    artifact_id:
+      default: ''
+      maxLength: 128
+      title: Artifact Id
+      type: string
+    expected_revision:
+      default: 0
+      minimum: 0
+      title: Expected Revision
+      type: integer
+    operation:
+      default: create
+      enum:
+      - create
+      - update
+      - archive
+      - restore
+      - close
+      - reopen
+      title: Operation
+      type: string
+    content:
+      anyOf:
+      - additionalProperties: true
+        type: object
+      - type: 'null'
+      default: null
+      title: Content
+    profile_id:
+      default: ''
+      maxLength: 128
+      title: Profile Id
+      type: string
+    profile_revision:
+      anyOf:
+      - minimum: 1
+        type: integer
+      - type: 'null'
+      default: null
+      title: Profile Revision
+    reason:
+      default: ''
+      maxLength: 4000
+      title: Reason
+      type: string
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - request_id
+  - project_id
+  type: object
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

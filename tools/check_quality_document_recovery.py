@@ -96,16 +96,13 @@ def main():
         assert rpc('quality_document_save', mismatch, True)['data']['detail']['reason_code'] == 'document_content_hash_mismatch'
         missing = rpc('task_snapshot', {'task_id': 'agent-board-not-run', 'view': 'summary'}, True)
         assert 'agent_task_get' in missing['hint'] and 'agent_task_id' in missing['hint']
-        with patch('mino_nexus.resources.node_plugin_call.call_plugin', return_value={'ok': False,
-                'status': 429, 'retry_after': 7, 'reason_code': 'rate_limited', 'summary': 'fixture throttle'}):
-            rate = rpc('cli_query', {'plugin': 'feishu', 'command': ['docs', '+fetch'], 'node_id': 'fixture'}, True)
-            assert rate['status'] == 429 and rate['retry_after'] == 7 and rate['wait_hint']['seconds'] == 7, rate
-            assert not rate['automatic_replay_allowed']
+        retired = rpc('cli_query', {'plugin': 'feishu', 'command': ['docs', '+fetch'], 'node_id': 'fixture'}, True)
+        assert retired['code'] == 'tool_not_found' and retired['retryable'] is False, retired
         assert _worker_error('fixture', WorkerOverloaded('fixture'))['error']['data']['retry_after'] == 2
         assert not _worker_error('fixture', WorkerDeadline('fixture'))['error']['data']['retryable']
         assert retry_seconds('garbage') == 2 and retry_seconds('3.4') == 4 and retry_seconds('NaN') == 2
         assert Path(engine.url.database).resolve().parent == Path(tmp).resolve()
-        print(f'PASS: {len(text.encode())} UTF-8 bytes through MCP chunks; idempotent retries; incomplete/offset/hash gates; missing ranges; stale binding/CAS; complete design publication; exact reconstruction; ID hint; CLI 429 propagated; worker overload hint')
+        print(f'PASS: {len(text.encode())} UTF-8 bytes through MCP chunks; idempotent retries; incomplete/offset/hash gates; missing ranges; stale binding/CAS; complete design publication; exact reconstruction; ID hint; retired CLI not dispatchable; worker overload hint')
         print('Isolated synthetic HTTP/MCP evidence only; no production state or business PASS.')
 
 

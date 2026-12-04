@@ -51,6 +51,10 @@ def main():
             assert agent_entry['lifecycle_status'] == 'running' and agent_entry['runtime_status'] == 'waiting_agent'
             assert not agent_entry['task_outcome']
             tasks.mutate('owner', 'a', 'acknowledge', {'event_id': 'ack', 'question_id': 'q'})
+            assert tasks.get('owner', 'a')['resume_required']
+            assert tasks.get('owner', 'a')['supervision']['answers_awaiting_verification'] == 1
+            tasks.mutate('owner', 'a', 'verify_answer', {'event_id': 'verified', 'question_id': 'q',
+                'accepted': True, 'summary': 'Verified current fixture conditions', 'evidence': ['fixture:current-condition']})
             assert not tasks.get('owner', 'a')['resume_required']
             with session_scope() as db:
                 db.add(AppRegressionRun(run_id='run', app_id='APP', owner_user_id='owner', payload={'app_id': 'APP', 'run_id': 'run', 'requirement_id': 'REQ', 'platform': 'web', 'env_profile': 'pre', 'status': 'done', 'cases': []}))

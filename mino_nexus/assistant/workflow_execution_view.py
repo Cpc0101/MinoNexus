@@ -173,8 +173,8 @@ def _recovery(state, step, args):
 
 
 def _writeback(rows, position, source):
-    if (source.get('kind') != 'sheets' or not source.get('spreadsheet_token') or not position.get('sheet_id')
-            or position.get('sheet_id') != source.get('sheet_id') or type(position.get('row')) is not int):
+    native = bool(source.get('provider')) or source.get('kind') == 'sheets'
+    if not native:
         return None
     # One spreadsheet row represents the case across all required targets.
     if not rows or any(not (r.get('judged') and r.get('executed') and r.get('evidence_bound')
@@ -187,7 +187,8 @@ def _writeback(rows, position, source):
     if not set(outcomes) <= allowed:
         return None
     return {'verdict': 'passed' if all(s == 'passed' for s, _ in outcomes) else 'failed',
-            'spreadsheet_token': source['spreadsheet_token'], **position,
+            'provider': source.get('provider') or 'lark', 'source_ref': source['reference'],
+            'source_revision': source['revision'], **({'spreadsheet_token': source['spreadsheet_token']} if source.get('spreadsheet_token') else {}), **position,
             'receipt_ids': [r['receipt_id'] for r in rows[:10]], 'receipt_count': len(rows),
             'receipt_set_hash': digest(sorted(r['receipt_id'] for r in rows)),
             'task_ids': sorted({r['task_id'] for r in rows if r.get('task_id')})[:10]}
@@ -197,6 +198,9 @@ def _next(state, row, actions, ready_parts, receipts, *, case_serial):
     unit, target = row['case_id'], row['target']
     env = target['environment']
     reuse = ((state.get('reuse_plan') or {}).get('envs') or {}).get(env) or {}
+    binding = ((state.get('incremental_bindings') or {}).get(env) or {}).get(unit)
+    if binding and not state.get('testing_plan'):
+        reuse = {'cases': {unit: binding['script_path']}, 'script_revision': binding['script_revision'], 'source': {'content_sha256': binding['source_content_hash'], 'read_id': binding['source_read_id']}}
     pending = next((r for r in receipts if r.get('task_id') and r.get('status') in {'pending', 'queued', 'running'}), None)
     if pending:
         return {'action': 'wait_formal', 'task_id': pending['task_id']}
@@ -205,12 +209,16 @@ def _next(state, row, actions, ready_parts, receipts, *, case_serial):
         return {'action': 'blocked', 'reason_code': 'reconcile_original_attempt'}
     action = actions.get(unit, '')
     if action not in {'', 'run_formal', 'implement'}:
+        if (state.get('execution_policy') or {}).get('execution_strategy') == 'case_first' and action not in {'wait_dependency', 'reconcile_original_attempt'}:
+            return {'action': action, 'case_id': unit, 'preparation_scope': 'current_case'}
         return {'action': 'blocked', 'reason_code': action}
     scope = reuse.get('source') or {}
     if reuse and (scope.get('content_sha256') != state['source']['content_hash']
             or scope.get('read_id') not in ('', None, state['source_read_id'])):
         return {'action': 'blocked', 'reason_code': 'workflow_reuse_plan_source_mismatch'}
     if unit not in (reuse.get('cases') or {}):
+        if (state.get('execution_policy') or {}).get('execution_strategy') == 'case_first' and action == 'implement':
+            return {'action': 'author_current_case', 'reason_code': 'script_binding_missing'}
         return {'action': 'blocked', 'reason_code': 'script_binding_missing'}
     if unit not in (state.get('verification_plans') or {}):
         return {'action': 'blocked', 'reason_code': 'verification_plan_required'}
@@ -347,6 +355,33 @@ def _rerun(state, item, requested, request, part_progress, receipts, *, owner, d
     return step
 
 
+def formal_writebacks(state, source, output=None, case_id=''):
+    """Aggregate the latest full receipts across every required target."""
+    from mino_nexus.contract.agent_workflow import coverage
+    from mino_nexus.contract.workflow_results import receipt_index
+    progress = coverage(state)
+    output = output or source
+    by_unit = receipt_index(state)
+    if state.get('testing_plan'):
+        by_unit = {}
+        parts = {p['part_id']: p for p in (progress.get('testing_plan') or {}).get('parts', [])}
+        for part in state['testing_plan']['parts']:
+            task_id = parts.get(part['part_id'], {}).get('run_id')
+            actual = {(r['unit'], r['inputs_hash']): r for r in state.get('testing_run_receipts', {}).get(task_id, [])
+                      if r.get('target') and target_key(r['target']) == target_key(part['target'])}
+            for row in part['rows']:
+                receipt = actual.get((row['case_id'], row['inputs_hash']))
+                by_unit.setdefault(row['case_id'], []).append(receipt or {})
+    result = []
+    for unit in state['expected_units']:
+        if case_id and unit != case_id or unit in progress['verification_missing']:
+            continue
+        candidate = _writeback(by_unit.get(unit, []), output['source_positions'].get(unit, {}), output['source'])
+        if candidate:
+            result.append({'case_id': unit, **candidate})
+    return result
+
+
 def project(state, summary, *, owner, db, args):
     from mino_nexus.casework.case_sources import resolve_successful_read
     from mino_nexus.contract.workflow_results import receipt_index
@@ -416,7 +451,8 @@ def project(state, summary, *, owner, db, args):
     try:
         output = resolve_output(db, owner, state, source)
     except ValueError as exc:
-        return blocked('workflow_sheet_output_unverified', source_error=str(exc))
+        output = source
+        base['output_gap'] = {'reason_code': 'native_output_rebinding_required', 'detail': str(exc)}
     output_info = output['source']
     base.update(output_source_read_id=output['read_id'], output_source=deepcopy(output_info))
     sheet_id = args.get('expected_sheet_id', '')
@@ -428,7 +464,7 @@ def project(state, summary, *, owner, db, args):
                        locked_source=deepcopy(source_info),
                        requested_output={'sheet_id': sheet_id, 'spreadsheet_token': spreadsheet_token},
                        writeback_supported=False,
-                       instruction='case_sheet_writeback requires a locked sheets input or an audited equivalent sheet output; '
+                       instruction='Native result delivery requires a locked source or an audited equivalent output; '
                                    'a CSV/file lock is not an output binding. A formal run cannot fix this. '
                                    'Do not try a write to discover compatibility, recreate this workflow, '
                                    'or mutate the source registry to replace its immutable lock.')
@@ -445,7 +481,7 @@ def project(state, summary, *, owner, db, args):
     if len(distinct) != 1 or any(len(ts) != 1 for ts in candidates.values()):
         return blocked('workflow_target_ambiguous')
     selected = set((state.get('selection') or {}).get('case_ids', state['expected_units']))
-    units = [u for u in state['expected_units'] if u in candidates and u in selected]
+    units = [u for u in (state.get('source_order') or state['expected_units']) if u in candidates and u in selected]
     if case_order != 'locked':
         keys = [(positions.get(u, {}).get('sheet_id', ''), positions.get(u, {}).get('row')) for u in units]
         if (any(type(r) is not int or r < 1 for _, r in keys) or len(set(keys)) != len(keys)
@@ -461,6 +497,10 @@ def project(state, summary, *, owner, db, args):
             raise ValueError('workflow_rerun_case_order_mismatch')
         units = rerun_units
     progress = summary['coverage']
+    from mino_nexus.contract.agent_workflow import _business_attention as case_attention
+    attention = case_attention({**state, 'source_order': units, 'attempts': [a for a in state.get('attempts', []) if a['unit'] in units]},
+                               {**progress, 'next_actions': [a for a in progress.get('next_actions', []) if a['unit'] in units]})
+    preferred_unit = attention.get('current_case_id')
     actions = {a['unit']: a['action'] for a in progress.get('next_actions', [])}
     closed = set(units) - set(progress['verification_missing'])
     planned = (progress.get('testing_plan') or {}).get('next_actions') or []
@@ -503,7 +543,7 @@ def project(state, summary, *, owner, db, args):
             if writeback and len(writebacks) < limit and (not writeback_case_id or unit == writeback_case_id):
                 writebacks.append({'case_id': unit, **writeback})
             continue
-        if not rerun_units and len(items) >= limit and (case_order != 'locked' or not ready_parts):
+        if not rerun_units and len(items) >= limit and (case_order != 'locked' or not ready_parts) and unit != preferred_unit:
             continue
         current = [r for r in rows if target_matches(target, r.get('target', {}), r.get('inputs_hash', ''))]
         if rerun_units:
@@ -540,6 +580,11 @@ def project(state, summary, *, owner, db, args):
                 emitted_parts.add(item['part_id'])
         else:
             item.update(_next(state, item, actions, ready_parts, current, case_serial=case_order != 'locked'))
+        gaps = [g for g in state.get('business_gaps', {}).values() if unit in g['affected_units'] and g['status'] != 'resolved']
+        if gaps:
+            item.update(action='verify_business_answer' if any(g['status'] in {'answered', 'acknowledged'} for g in gaps) else 'waiting_business_answer',
+                        question_id=gaps[0]['question_id'], agent_task_id=gaps[0]['agent_task_id'])
+            item.pop('script_targets', None)
         if unit in unknown_units:
             item.update(action='blocked', reason_code='reconcile_original_attempt')
             item.pop('script_targets', None)
@@ -563,7 +608,14 @@ def project(state, summary, *, owner, db, args):
                 managed = item
         if rerun_units or len(items) < limit:
             items.append(item)
+        elif unit == preferred_unit:
+            items[-1] = item
     if writebacks:
+        for candidate in writebacks:
+            writes = state.get('native_writes', {})
+            matching = [r for r in writes.values() if r['case_id'] == candidate['case_id'] and r['receipt_set_hash'] == candidate['receipt_set_hash']]
+            if matching:
+                candidate['writeback'] = {'status': 'confirmed' if matching[-1]['status'] == 'verified' else matching[-1]['status'], 'writeback_id': matching[-1]['request_id'], 'native': True}
         from mino_nexus.assistant.workflow_sheet_writeback import receipt_identity
         from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
         from mino_nexus.models.workflow_sheet_writeback import WorkflowSheetWriteback
@@ -574,7 +626,10 @@ def project(state, summary, *, owner, db, args):
                 candidate['result_binding'] = {k: cfg[k] for k in ('result_column', 'result_header')}
         identities = {receipt_identity(owner, base['workflow_id'], c['case_id'], base['output_source_read_id'], c['receipt_set_hash']): c
                       for c in writebacks}
+        from mino_nexus.contract.native_reconciliation import reconciled, legacy_context
         for stored in db.query(WorkflowSheetWriteback).filter(WorkflowSheetWriteback.id.in_(identities)).all():
+            if reconciled(state, stored.id) or (identities[stored.id].get('writeback') or {}).get('native'):
+                continue
             identities[stored.id]['writeback'] = {'writeback_id': stored.id, 'status': stored.status,
                                                   'reason_code': stored.reason_code}
         if rerun_units:
@@ -586,12 +641,14 @@ def project(state, summary, *, owner, db, args):
                 WorkflowSheetWriteback.status.in_(['writing', 'unknown'])).order_by(
                     WorkflowSheetWriteback.updated_at, WorkflowSheetWriteback.id).all()
             for candidate in writebacks:
-                unresolved = next((r for r in prior if r.case_id == candidate['case_id']
+                unresolved = next((r for r in prior if r.case_id == candidate['case_id'] and not reconciled(state, r.id)
                     and all(r.binding.get(k) == candidate.get(k)
                             for k in ('spreadsheet_token', 'sheet_id', 'row'))), None)
                 if unresolved:
+                    original_snapshot = db.get(CaseSourceSnapshot, unresolved.binding.get('source_read_id'))
+                    original = legacy_context(unresolved.id, unresolved.binding, original_snapshot.configuration) if original_snapshot else {}
                     candidate['unresolved_writeback'] = {'writeback_id': unresolved.id, 'status': unresolved.status,
-                                                         'reason_code': unresolved.reason_code}
+                                                         'reason_code': unresolved.reason_code, 'original': original}
     pending = len(units) - len(closed)
     if rerun_units:
         pending_rerun_units.update(c['case_id'] for c in writebacks if c.get('unresolved_writeback')
@@ -614,16 +671,31 @@ def project(state, summary, *, owner, db, args):
                          'action': 'reconcile_writeback' if stored else 'writeback',
                          'required_action': {
                              'action': 'reconcile_writeback' if stored else 'writeback',
-                             'tool': 'case_sheet_reconcile' if stored else 'case_sheet_writeback',
-                             'arguments': {'workflow_id': state['workflow_id'], 'case_id': pending_write['case_id'],
-                                           **({'writeback_id': stored['writeback_id']} if stored else {})},
-                             'instruction': 'Reconcile the original writeback read-only; do not replay unknown writes.'
-                                 if stored else 'Use the original linked agent_task_id and verified result-column binding; '
-                                                'only a confirmed durable receipt completes writeback.'}}
+                             'tool': 'integration_entries',
+                             'arguments': {'project_id': state['project_id']},
+                             'receipt_context': {'workflow_id': state['workflow_id'], 'case_id': pending_write['case_id'],
+                                                 'provider': pending_write['provider'], 'source_ref': pending_write['source_ref'],
+                                                 'receipt_set_hash': pending_write['receipt_set_hash'], 'verdict': pending_write['verdict'],
+                                                 **({**stored.get('original', {}), 'reconciles_request_id': stored['writeback_id']} if stored else {})},
+                             'instruction': 'Use the native skill to reconcile the original write read-only, then submit source_write_receipt with reconciles_request_id; never replay an unknown write.'
+                                 if stored else 'Write with the official native skill after verifying the original row/object identity, then submit matching hashes and original write/readback references to source_write_receipt.'}}
     if rerun_units and first['action'] == 'report' and pending == 0:
         first['rerun_completed'] = True
     if managed is not None and first['action'] != 'wait_formal' and first.get('reason_code') not in {
             'reconcile_original_attempt', 'workflow_attempt_in_progress'}:
         first = managed
+    answer_step = attention.get('next_action') or {}
+    if answer_step.get('action') == 'verify_business_answer':
+        item = next((i for i in items if i['case_id'] == attention.get('current_case_id')), None)
+        if item:
+            item.update(answer_step)
+            item.pop('script_targets', None)
+            first = item
+    elif attention.get('all_waiting') and not rerun_units and first.get('action') != 'wait_formal':
+        first = {'action': 'waiting_business_answer', 'affected_units': attention.get('blocked_case_ids', []), 'tool': 'agent_task_inbox'}
+    if not rerun_units and (state.get('execution_policy') or {}).get('execution_strategy') == 'case_first' and first.get('action') not in {'wait_formal', 'reconcile_writeback', 'writeback'}:
+        preferred = next((item for item in items if item['case_id'] == attention.get('current_case_id')), None)
+        if preferred is not None and preferred.get('reason_code') != 'reconcile_original_attempt':
+            first = preferred
     return finish({**base, 'source': source_info, 'selected': len(units), 'pending': pending,
                    'items': items, 'next_action': first, 'writeback_candidates': writebacks}, source)

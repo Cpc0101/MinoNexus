@@ -9,7 +9,7 @@ def column_id(owner, task_id):
 
 def register(db, doc):
     prepared = doc.get('sheet_result_binding')
-    if not prepared:
+    if not prepared or prepared.get('status') == 'agent_native':
         return
     owner, task_id = doc['owner_user_id'], doc['run_id']
     ident = column_id(owner, task_id)

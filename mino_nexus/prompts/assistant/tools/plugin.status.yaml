@@ -1,7 +1,7 @@
 id: plugin.status
 version: 1
 title: "Read plugin installation status"
-description: "Read installation/configuration status and download-center installation/update capabilities on owned Scout nodes. Plugins are distinguished by class/id: cli.feishu/cli.meego require installation; cli.case_api, mail.gmail, bot.*, and similar capabilities are built in. installed=true means only configuration is needed. Without node_id, list all current-account-visible node plugin snapshots. With node_id, also query the download center for each plugin's installable/updatable/version/install_state and latest installation task. Do not return secrets, webhooks, parameter values, or chat bodies. Confirm the node, plugin, and current task here before installation/update."
+description: "Read supported owned Scout plugin snapshots. Lark/Meegle/Figma source integrations are Agent-native and are excluded; their connections and credentials are not managed here. Built-in case_api, gmail and webhook notification capabilities remain independent. No secret values are returned."
 route: GET /runtime/plugins/status
 risk: read
 async: false

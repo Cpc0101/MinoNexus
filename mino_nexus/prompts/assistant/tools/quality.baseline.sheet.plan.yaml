@@ -1,6 +1,6 @@
 id: quality.baseline.sheet.plan
 title: "Plan historical Sheet writes"
-description: "Generate fixed historical Sheet names, cells, and baseline hash without external writes. Write Feishu archives through cli_execute and reread them, retaining explicit sheet_id/range."
+description: "Generate fixed historical Sheet names, cells, and baseline hash without external writes. Write Feishu archives through the official native Agent skill and read them back, retaining explicit sheet_id/range."
 route: GET /project/{project_id}/quality/baselines/{baseline_id}/sheet-plan
 risk: read
 async: false

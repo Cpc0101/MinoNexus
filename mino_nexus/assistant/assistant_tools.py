@@ -453,6 +453,11 @@ def run_tool(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, profil
     if str(spec.get("id") or "").startswith(("scout.update", "nexus.update", "workbench.update")):
         return ToolOutcome(ok=False, status=410, summary="升级与回退功能已取消", tool_id=str(spec.get("id") or ""))
 
+    if spec.get('id') in {'cli.query', 'cli.execute', 'cli.capabilities', 'figma.read', 'quality.document.figma', 'plugin.install', 'case.sheet.writeback', 'case.sheet.reconcile'}:
+        from mino_nexus.contract.native_integrations import retired
+        return ToolOutcome(ok=False, status=410, summary='Use the official native Agent skill; Mino keeps delivery contracts only.',
+                           tool_id=str(spec['id']), data=retired())
+
     if isinstance(args, dict) and "agent_task_id" in args:
         # The binding is a Nexus-side context flag. Never forward it to Scout or
         # to tool routes that declare extra="forbid".
@@ -495,17 +500,6 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
         path = "/project/{project_id}/accounts/import/preview"
     if spec.get("id") == "plugin.install" and surface != "mcp":
         return ToolOutcome(ok=False, summary="插件安装/更新仅支持 MCP 入口；请在 Workbench 下载中心操作。", tool_id=str(spec.get("id") or ""))
-    if spec.get("id") == "cli.execute":
-        if surface == "mcp" and (args.get("attachments") or args.get("attachment_ref")):
-            return ToolOutcome(ok=False, status=422, summary="MCP 入口没有 IM 会话附件；请先通过 IM 发送附件，或在 Workbench 中操作。", tool_id=str(spec.get("id") or ""))
-        # 用户明确把截图/文件随 Bug 提交时，不能因为模型漏填 attachments 就静默创建空附件。
-        refs = [str(ref) for ref in (context.get("assistant_attachments") or []) if ref]
-        text = str(context.get("assistant_user_text") or "")
-        if (refs and not args.get("attachments") and args.get("plugin") == "meego"
-                and list(args.get("command") or []) == ["workitem", "create"]
-                and re.search(r"截图|图片|附件|文件", text)):
-            args["attachments"] = [{"ref": ref, "field_key": "__auto__", "resource_type": 15}
-                                   for ref in refs[:4]]
     if spec.get("id") == "im.send" and surface == "mcp" and not args.get("client_request_id"):
         # MCP 的稳定请求标识就是 JSON-RPC id：同一请求重试不重复发，新请求自然得到新 key。
         scope = str(context.get("assistant_mutation_scope") or "")
@@ -517,17 +511,6 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
         scope = str(context.get("assistant_mutation_scope") or "")
         if scope:
             args["operation_id"] = hashlib.sha256(scope.encode()).hexdigest()[:32]
-    if spec.get('id') in {'cli.query', 'cli.execute'} and not args.get('plugin'):
-        command = args.get('command') or []
-        service = command[0] if isinstance(command, list) and command else ""
-        if service in {"wiki", "sheets", "docs", "docx", "drive", "im"}:
-            args["plugin"] = "feishu"
-        elif service == "workitem":
-            args["plugin"] = "meego"
-    if spec.get('id') in {'cli.query', 'cli.execute'} and not args.get('node_id'):
-        origin = context.get('assistant_origin') or {}
-        if origin.get('node_id'):
-            args['node_id'] = origin['node_id']
     if spec.get("id") in {"scout.list", "scout.update", "scout.update_status", "scout.update_cancel"}:
         if set(args) - set(props):
             return ToolOutcome(ok=False, status=400, summary="Scout 工具含不支持的参数；更新须指定固定 release_tag/build_id，仅使用节点配置的发布源，不接受任意下载地址。", tool_id=str(spec["id"]))
@@ -732,30 +715,6 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
             detail = payload.get('detail')
             detail = detail if isinstance(detail, dict) else {'message': str(detail or '')}
             payload = {**payload, 'detail': {**detail, 'retry_after': delay, 'status': 429}}
-    if spec.get('id') in {'cli.query', 'cli.execute'} and isinstance(payload, dict):
-        cli = payload.get('data')
-        if (spec['id'] == 'cli.query' and args.get('plugin') == 'meego'
-                and isinstance(cli, dict) and cli.get('ok') is True
-                and (cli.get('data') in ([], {})
-                     or (args.get('command') == ['workitem', 'meta-templates']
-                         and isinstance(cli.get('data'), dict) and cli['data'].get('templates') == []))):
-            command = args.get('command') or []
-            if command in (['project', 'list'], ['project', 'get']):
-                question = ('Meego 空间列表没有返回结果。请提供目标空间的链接或别名，我会继续查询该空间。' if command[-1] == 'list'
-                            else 'Meego 没有找到这个空间。请核对空间链接或别名，也可检查 Scout 中 Meego 用户身份对该空间的访问权限。')
-                return ToolOutcome(ok=False, status=200, ask=question, summary=question,
-                    args={**args, 'command': ['project', 'get'], 'options': {}},
-                    field='options.simple-names', tool_id=spec['id'])
-            if command in (['workitem', 'meta-types'], ['workitem', 'meta-templates']):
-                resource = '工作项类型' if command[-1] == 'meta-types' else '创建模板'
-                summary = f'Meego 没有返回当前空间可用的{resource}，尚未创建 Bug。请核对目标空间、插件可访问范围以及空间中的{resource}配置。'
-                return ToolOutcome(ok=False, status=422, summary=summary, args=args, tool_id=spec['id'])
-        if isinstance(cli, dict) and cli.get('needs_input') and re.fullmatch(r'options\.[a-z][a-z0-9-]{0,70}', str(cli.get('field') or '')):
-            if receipt_key:
-                receipts.finish(receipt_key, receipt_token, 'rejected')
-            question = str(cli.get('summary') or '请补充本次操作的信息。')
-            return ToolOutcome(ok=False, status=200, ask=question, summary=question,
-                               args=args, field=cli['field'], tool_id=str(spec['id']))
     picked = _pick(payload, [str(x) for x in (spec.get("result_pick") or [])])
     ok = 200 <= response.status_code < 300 and not (isinstance(payload, dict) and (payload.get("ok") is False or payload.get("code", 200) != 200))
     if ok and spec.get("id") == "case.run" and isinstance(payload.get("data"), dict):

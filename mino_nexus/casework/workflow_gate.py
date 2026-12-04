@@ -16,6 +16,28 @@ class RunScopeRejected(ValueError):
         super().__init__(message)
 
 
+def _business_admission(state, requested):
+    from mino_nexus.contract.agent_workflow import _business_gap_units
+    writes = state.get('native_writes', {})
+    if any(r.get('case_id') in requested and r['status'] == 'unknown' and
+           not any(v.get('reconciles_request_id') == request and v['status'] == 'verified' for v in writes.values())
+           for request, r in writes.items()):
+        raise RunScopeRejected('原外部写入结果未知，先只读核对原请求', reason_code='native_write_original_reconciliation_required')
+    gaps = [g for g in state.get('business_gaps', {}).values() if g['status'] != 'resolved']
+    pending = [g for g in gaps if requested.intersection(_business_gap_units(state, g))]
+    if pending:
+        raise RunScopeRejected('业务信息尚未核验：' + ', '.join(g['question_id'] for g in pending),
+                               reason_code='workflow_business_answer_verification_required')
+    policy = state.get('execution_policy') or {}
+    if not state.get('testing_plan') and policy.get('blocked_policy') == 'strict_wait' and gaps:
+        selected = (state.get('selection') or {}).get('case_ids') or state['expected_units']
+        ordered = [u for u in state.get('source_order') or state['expected_units'] if u in selected]
+        waiting = {u for g in gaps for u in _business_gap_units(state, g)}
+        first = next((u for u in ordered if u in waiting), None)
+        if first and any(ordered.index(u) > ordered.index(first) for u in requested if u in ordered):
+            raise RunScopeRejected('strict_wait 要求先解决前序用例业务缺口', reason_code='workflow_strict_wait')
+
+
 def require_run_scope(
     owner_user_id: str,
     workflow_id: str,
@@ -74,7 +96,8 @@ def require_run_scope(
                 raise RunScopeRejected("workflow 来源项目与本次执行应用不一致", reason_code="workflow_project_mismatch")
         if not state.get('target_matrix'):
             raise RunScopeRejected('workflow_target_matrix_required')
-        if set(state.get('obligation_index', {})) != set(locked):
+        case_first = (state.get('execution_policy') or {}).get('execution_strategy') == 'case_first'
+        if not case_first and set(state.get('obligation_index', {})) != set(locked):
             raise RunScopeRejected('workflow_obligation_source_incomplete')
         selection = state.get('selection') if isinstance(state.get('selection'), dict) else {}
         selection_kind = selection.get('kind') if selection.get('kind') in {'full', 'smoke'} else 'full'
@@ -98,6 +121,9 @@ def require_run_scope(
                 "本次用例不在 workflow selection 内：" + ", ".join(unknown),
                 reason_code="case_not_in_selection_scope",
             )
+        if not requested <= set(state.get('obligation_index', {})):
+            raise RunScopeRejected('workflow_obligation_source_incomplete')
+        _business_admission(state, requested)
         if not requested:
             raise RunScopeRejected('formal_case_ids_required')
         # A run is admitted only against a machine-generated reuse plan for its
@@ -105,6 +131,17 @@ def require_run_scope(
         # requirement, source revision, or selection before a device is touched.
         plan_record = state.get('reuse_plan') if isinstance(state.get('reuse_plan'), dict) else {}
         plans = plan_record.get('envs') if isinstance(plan_record.get('envs'), dict) else {}
+        incremental = (state.get('incremental_bindings') or {}).get(environment, {})
+        if case_first and incremental and not state.get('testing_plan'):
+            if not requested <= set(incremental):
+                raise RunScopeRejected('workflow_case_script_binding_missing')
+            if any(incremental[u]['source_read_id'] != read_id or incremental[u]['source_content_hash'] != canonical['content_hash'] for u in requested):
+                raise RunScopeRejected('workflow_reuse_plan_source_mismatch')
+            if any(incremental[u]['script_revision'] != revision for u in requested):
+                raise RunScopeRejected('workflow_reuse_plan_script_revision_mismatch')
+            plans = {environment: {'scope': 'batch', 'script_revision': revision, 'requirement_id': state.get('requirement_id', ''),
+                'cases': {u: incremental[u]['script_path'] for u in requested}, 'case_count': len(requested), 'selected': sorted(requested),
+                'source': {'content_sha256': canonical['content_hash'], 'read_id': read_id, 'expected_units': list(locked)}}}
         if not plans:
             raise RunScopeRejected(
                 'workflow_reuse_plan_required',
@@ -147,7 +184,7 @@ def require_run_scope(
                         'workflow 复用计划锁定的 expected_units 与当前来源不一致',
                         reason_code='workflow_reuse_plan_source_mismatch',
                     )
-            batch = plan.get('scope') == 'batch' and not state.get('testing_plan') and selection_kind == 'full'
+            batch = plan.get('scope') == 'batch' and not state.get('testing_plan') and (selection_kind == 'full' or case_first and bool(incremental))
             if batch and (not plan_env or not plan.get('script_revision') or plan_read != read_id
                           or not isinstance(plan_units, list) or set(plan_units) != set(locked)):
                 raise RunScopeRejected('workflow_batch_reuse_binding_incomplete')
@@ -247,6 +284,12 @@ def register_task(owner_user_id, task, *, db=None):
         if contexts[task_id]['executions'] != executions:
             raise RunScopeRejected('workflow_admission_conflict')
         return
+    _business_admission(state, {e['unit'] for e in executions})
+    if not state.get('testing_plan') and (state.get('execution_policy') or {}).get('execution_strategy') == 'case_first':
+        for execution in executions:
+            binding = ((state.get('incremental_bindings') or {}).get(execution['target']['environment']) or {}).get(execution['unit'])
+            if binding and (binding['script_revision'] != execution['script_commit'] or binding['source_read_id'] != state['source_read_id']):
+                raise RunScopeRejected('workflow_case_script_binding_changed')
     admitted = {execution['unit'] for execution in executions}
     if admitted != set(selected):
         state.setdefault('partial_batches', {})[task_id] = {

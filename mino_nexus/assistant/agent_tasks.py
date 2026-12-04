@@ -1,5 +1,5 @@
 """Observe execution, not model thoughts or Scout test verdicts."""
-from mino_nexus.contract.agent_question_policy import internal_question
+from mino_nexus.contract.agent_question_policy import internal_question, business_fields
 from mino_nexus.contract.agent_task_policy import lifecycle, record_lifecycle
 from copy import deepcopy
 import json
@@ -91,6 +91,9 @@ def view(row, db=None):
             "in_flight_tools": in_flight,
             "unconfirmed_tools": unconfirmed,
             "resume_required": status in {"waiting_agent", "unknown"} and state["source"] == "external_agent",
+            "answer_inbox": {"pending": [{k: q.get(k) for k in ('question_id', 'question_revision', 'answer', 'category', 'workflow_id', 'affected_units', 'needed_answer')} for q in actionable if q['status'] == 'answered'][:20],
+                             "reader_tool": "agent_task_inbox", "auto_wakeup": False},
+            "supervision": _supervision(state, presentation, current),
             "heartbeat_age_sec": round(age), "observation_scope": "nexus_execution_and_explicit_client_events"}
 
 
@@ -409,7 +412,10 @@ def mutate(owner, task_id, operation, args):
                         raise ValueError("Final workflow report required before completing Agent task: " + reference["id"])
                     if status == "completed":
                         from mino_nexus.contract.agent_workflow import coverage
-                        if not coverage(workflow.state)["testing_closed"] or workflow.state.get("unresolved_writes") or workflow.state["delivery_status"] == "delivered_with_gaps":
+                        from mino_nexus.assistant.workflow_sheet_writeback import sync_native_uncertainty
+                        workflow_state = deepcopy(workflow.state)
+                        sync_native_uncertainty(db, owner, workflow_state)
+                        if coverage(workflow_state)["delivery_blocked"] or workflow_state.get("unresolved_writes") or workflow_state["delivery_status"] == "delivered_with_gaps":
                             raise ValueError("Unfinished workflow cannot complete Agent task: " + reference["id"])
             if status == "completed" and graph is not None and any(event_progress.get(p) != "completed" for p in graph):
                 raise ValueError("Activity plan is not completed")
@@ -426,6 +432,13 @@ def mutate(owner, task_id, operation, args):
                     for call in state["active_calls"].values():
                         call["return_status"] = effective_status
                 state["last_heartbeat_at"] = timestamp
+                if payload['evidence']:
+                    from mino_nexus.core.stable_digest import digest
+                    fingerprint = digest(sorted(payload['evidence']))
+                    seen = state.setdefault('progress_evidence_fingerprints', [])
+                    if fingerprint not in seen:
+                        state['last_progress_at'] = timestamp
+                        seen.append(fingerprint)
                 if status in TERMINAL:
                     state["finished_at"] = timestamp
         elif operation == "question":
@@ -433,27 +446,69 @@ def mutate(owner, task_id, operation, args):
                 raise ValueError("Ended agent task cannot ask a question")
             if internal_question(args.get("missing")):
                 raise ValueError("agent_internal_parameter_requires_repair_not_user_question")
+            business = business_fields(args, state, db, owner)
             question_id = text(args.get("question_id"), "question_id", 128)
             payload = {"kind": "question", "question_id": question_id,
                        "summary": text(args.get("question"), "question"),
                        "missing": text(args.get("missing", ""), "missing", required=False),
-                       "evidence": facts(args.get("evidence", []))}
+                       "evidence": facts(args.get("evidence", [])), **business}
+            duplicate = next((q for q in state["questions"] if q.get("fingerprint") == business["fingerprint"]), None)
+            if duplicate and duplicate["question_id"] != question_id:
+                return {**view(row, db), "deduplicated_question_id": duplicate["question_id"]}
             existing = next((q for q in state["questions"] if q["question_id"] == question_id), None)
             if existing and any(existing.get(k) != v for k, v in payload.items()):
                 raise ValueError("Question is immutable")
             if not existing and len(state["questions"]) >= 1000:
                 raise ValueError("Agent question limit reached")
             if not existing and _append(db, row, event_id, payload, timestamp):
-                state["questions"].append({**payload, "status": "open", "answer": "", "answered_at": "", "acknowledged_at": ""})
-                if state["status"] != "paused":
+                state["questions"].append({**payload, "status": "open", "answer": "", "answered_at": "", "acknowledged_at": "", "question_revision": 1, "answer_history": [], "created_at": timestamp})
+                _sync_business_gap(db, owner, task_id, payload, 'open')
+                if state["status"] != "paused" and business["blocks_task"]:
                     state["status"] = "waiting_user"
-        elif operation in {"answer", "acknowledge"}:
+        elif operation in {"answer", "acknowledge", "verify_answer"}:
             question = next((q for q in state["questions"] if q["question_id"] == args.get("question_id")), None)
             if not question:
                 raise ValueError("Agent question not found")
             answer = text(args.get("answer"), "answer") if operation == "answer" else ""
+            previous = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=event_id).first()
+            replay = ({'kind': 'answer_verified', 'question_id': question['question_id'],
+                       'accepted': args.get('accepted'), 'evidence': facts(args.get('evidence', [])),
+                       'summary': text(args.get('summary'), 'summary')} if operation == 'verify_answer' else
+                      {'kind': operation, 'question_id': question['question_id'],
+                       'summary': answer if answer else 'Answer read by agent'})
+            if previous:
+                if previous.payload != replay:
+                    raise ValueError('Agent event ID already used for different content')
+                return view(row, db)
+            if state['status'] in TERMINAL:
+                raise ValueError('Ended agent task is immutable; start a new task')
+            if operation == 'acknowledge' and question['status'] != 'answered':
+                raise ValueError('business_answer_state_invalid')
             if operation == "answer" and question["answer"] and question["answer"] != answer:
                 raise ValueError("Answer is immutable")
+            if args.get('question_revision') is not None and args['question_revision'] != question.get('question_revision', 1):
+                raise ValueError('business_question_revision_conflict')
+            if operation == 'verify_answer':
+                if question['status'] != 'acknowledged':
+                    raise ValueError('business_answer_acknowledgement_required')
+                evidence = facts(args.get('evidence', []))
+                accepted = args.get('accepted')
+                if type(accepted) is not bool or not evidence:
+                    raise ValueError('business_answer_verification_evidence_required')
+                payload = {'kind': 'answer_verified', 'question_id': question['question_id'], 'accepted': accepted,
+                           'evidence': evidence, 'summary': text(args.get('summary'), 'summary')}
+                if _append(db, row, event_id, payload, timestamp):
+                    question.setdefault('answer_history', []).append({'answer': question['answer'], **payload, 'at': timestamp})
+                    _sync_business_gap(db, owner, task_id, question, 'resolved' if accepted else 'open')
+                    question.update(status='resolved' if accepted else 'open', verified_at=timestamp, verification=payload,
+                                    question_revision=question.get('question_revision', 1) + 1)
+                    if not accepted:
+                        question['answer'] = ''
+                    if state['status'] != 'paused':
+                        state['status'] = ('waiting_tool' if state['active_calls'] else 'waiting_user'
+                            if any(q.get('blocks_task', True) and q['status'] != 'resolved' for q in state['questions']) else 'running')
+                row.state = state
+                return view(row, db)
             if operation == "acknowledge" and not question["answer"]:
                 raise ValueError("Question must be answered before acknowledgement")
             payload = {"kind": operation, "question_id": question["question_id"], "summary": answer if answer else "Answer read by agent"}
@@ -464,11 +519,18 @@ def mutate(owner, task_id, operation, args):
                 raise ValueError("Ended agent task is immutable; start a new task")
             if _append(db, row, event_id, payload, timestamp):
                 if operation == "answer":
-                    question.update(answer=answer, status="answered", answered_at=timestamp)
+                    if question['status'] not in {'open', 'answered'}:
+                        raise ValueError('business_answer_state_invalid')
+                    question.update(answer=answer, status="answered", answered_at=timestamp,
+                                    question_revision=question.get('question_revision', 1) + 1)
+                    _sync_business_gap(db, owner, task_id, question, "answered")
                 else:
-                    question.update(status="acknowledged", acknowledged_at=timestamp)
-                    if state["status"] != "paused" and not any(q["status"] != "acknowledged" for q in state["questions"]):
-                        state["status"] = "running"
+                    question.update(status="acknowledged", acknowledged_at=timestamp,
+                                    question_revision=question.get("question_revision", 1) + 1)
+                    _sync_business_gap(db, owner, task_id, question, "acknowledged")
+                    if state["status"] != "paused":
+                        state["status"] = ('waiting_tool' if state['active_calls'] else 'waiting_user'
+                            if any(q.get('blocks_task', True) and q['status'] != 'resolved' for q in state['questions']) else 'running')
                     state["last_heartbeat_at"] = timestamp
         else:
             raise ValueError("Invalid agent task operation")
@@ -733,9 +795,9 @@ def tool_end(owner, task_id, call_id, name, ok, elapsed_ms, status_code=0, reaso
             state['startup_progress'] = {'tool': name, 'call_id': call_id, 'finished_at': timestamp,
                                          'workflow_id': progress['workflow_id']}
         finished = state["active_calls"].pop(call_id)
-        awaiting = any(q["status"] == "open" for q in state["questions"])
+        awaiting = any(q.get("blocks_task", True) and q["status"] != "resolved" for q in state["questions"])
         paused = state["status"] == "paused" or finished.get("return_status") == "paused"
-        state.update(status="paused" if paused else "waiting_tool" if state["active_calls"] else "waiting_user" if awaiting or any(q["status"] == "answered" for q in state["questions"]) else "running", last_heartbeat_at=timestamp)
+        state.update(status="paused" if paused else "waiting_tool" if state["active_calls"] else "waiting_user" if awaiting else "running", last_heartbeat_at=timestamp)
         row.state = state
 
 
@@ -772,3 +834,59 @@ def assign_project(owner, task_id, project_id):
             row.state = {**row.state, "project_binding": {"kind": "inferred", "id": project_id}}
             row.project_id = project_id
             _append(db, row, "project:" + project_id, {"kind": "project", "summary": project_id}, now())
+
+
+def _supervision(state, presentation, current):
+    flows = presentation.get('workflows', [])
+    last = max([state.get('last_progress_at') or '', *(f.get('last_evidence_at') or '' for f in flows)]) or None
+    seconds = None
+    if last:
+        seconds = max(0, (current - datetime.fromisoformat(last.replace('Z', '+00:00'))).total_seconds())
+    return {'last_progress_at': last, 'stagnant_seconds': round(seconds) if seconds is not None else None,
+            'progress_source': 'evidence_backed_activity_not_heartbeat',
+            'validation': [{'workflow_id': f['workflow_id'], 'expected': f['coverage']['expected'],
+                            'implemented': f['coverage']['implemented'], 'judged': f['coverage'].get('fully_judged'),
+                            'passed': f['coverage']['formal_verified'], 'blocked': f['coverage']['blocked'],
+                            'business_gaps': f['coverage'].get('unresolved_business_gaps', 0),
+                            'delivery_blocked': bool(f['coverage'].get('delivery_blocked', f.get('delivery_blocked', False)))} for f in flows],
+            'current': next((f.get('attention') for f in flows if f.get('attention')), None),
+            'waiting_questions': sum(q['status'] == 'open' for q in state['questions']),
+            'answers_awaiting_agent': sum(q['status'] == 'answered' for q in state['questions']),
+            'answers_awaiting_verification': sum(q['status'] == 'acknowledged' for q in state['questions'])}
+
+
+def inbox(owner, task_id, after_seq=0):
+    with session_scope() as db:
+        row = _row(db, owner, task_id)
+        current_view = view(row, db)
+        changes = db.query(AgentTaskEvent).filter(AgentTaskEvent.owner_user_id == owner,
+            AgentTaskEvent.task_id == task_id, AgentTaskEvent.seq > after_seq).order_by(AgentTaskEvent.seq).limit(100).all()
+        high = max([after_seq, *(e.seq for e in changes)])
+        workflow_answers = []
+        for ref in row.state.get('links', []):
+            if ref['kind'] == 'workflow' and ref.get('relation', 'scope') == 'scope':
+                flow = db.get(AgentWorkflow, (owner, ref['id']))
+                if flow:
+                    workflow_answers.append({'workflow_id': ref['id'], 'answers': deepcopy(flow.state.get('answers', {}))})
+        return {'task_id': task_id, 'after_seq': after_seq, 'next_seq': high, 'has_more': high < row.next_seq - 1,
+                'answers': current_view['answer_inbox']['pending'], 'workflow_answers': workflow_answers,
+                'events': [{'seq': e.seq, **deepcopy(e.payload), 'at': e.created_at} for e in changes if e.payload['kind'] in {'question', 'answer', 'acknowledge', 'answer_verified'}],
+                'instruction': 'Read and acknowledge answers, then verify against current conditions. Resume only affected cases after verification; do not replay unknown writes.'}
+
+
+def _sync_business_gap(db, owner, task_id, question, status):
+    workflow_id = question.get('workflow_id')
+    if not workflow_id:
+        return
+    row = db.get(AgentWorkflow, (owner, workflow_id))
+    if row is None:
+        raise ValueError('business_question_workflow_missing')
+    state = deepcopy(row.state)
+    gaps = state.setdefault('business_gaps', {})
+    gaps[task_id + ':' + question['question_id']] = {'question_id': question['question_id'], 'agent_task_id': task_id,
+        'blocks_task': question.get('blocks_task', True),
+        'affected_units': deepcopy(question.get('affected_units') or (row.state.get('expected_units', []) if question.get('blocks_task') else [])), 'category': question.get('category', 'other'),
+        'status': status, 'summary': question.get('summary', ''), 'updated_at': now()}
+    if status != 'resolved':
+        state['delivery_status'] = 'in_progress'
+    row.state, row.revision, row.updated_at = state, row.revision + 1, now()

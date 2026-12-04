@@ -31,7 +31,7 @@ def _full_guide() -> dict[str, Any]:
     catalog = {t['id'].replace('.', '_'): t for t in all_tools() if 'mcp' in (t.get('surfaces') or ['mcp'])}
     knowledge_tools = ('quality_memory_list', 'quality_memory_propose', 'quality_memory_revise',
                        'quality_memory_decide', 'quality_memory_history', 'quality_context_build', 'quality_context_get',
-                       'cli_capabilities', 'figma_read', 'quality_document_figma')
+                       'integration_entries', 'source_deliver', 'quality_standard_list', 'agent_task_inbox')
     guide = {
         "knowledge_capabilities": {
             "scope": "server_mcp_catalog_not_client_installation",
@@ -45,7 +45,7 @@ def _full_guide() -> dict[str, Any]:
         "trigger": "Agent按用户明确测试/QA意图判断。普通产品研发、代码审查、部署、域名/TLS运维或仅提到Mino，不启动测试工作流、不锁定用例、不要求业务看板。控制面查询仍走MCP；只读诊断可省略agent_task_id。",
         "execution_reuse": "用户明确只执行已有且已实现、固定版本齐备的脚本时，先查询并复用原任务/工作流与锁定范围，核对脚本版本、应用、端及环境；不重读需求、不重建来源、不重新分析或编写。缺绑定先核查并修复；人工用例已有但脚本未实现走原范围authoring，不重分析需求。错选execute_only用agent_task_reconfigure审计纠正。没有原工作流时不能推断全集。失败仅修受影响脚本；需求变化先记录 impact。",
         "first_case_work_package": "缺首条项目事实时，把同一条 execution 查询改为 section=work_package，不重读原始文档。锁定原文与判定计划、适用的审核记忆、历史入口及当前账号库存是不同证据。前置与角色仍由 Agent 依据当前证据验证；只用 next_action 的固定版本和 client_request_id 派单，不猜测绑定。",
-        "formal_sheet_writeback": "只对 writeback_candidates 中已正式判定的条目用 case_sheet_writeback（原 agent_task_id）；Nexus 核对原行身份和结果列、持久登记、写入并回读。只有 confirmed 才算回写成功；超时或未知用 case_sheet_reconcile 按原 workflow/用例查回执，用同一 writeback_id 只读核对，不重放或手工补写。严格逐条且要求回写时，先确认当前已判定条目的回写再派下一条。",
+        "formal_sheet_writeback": "外部回写由 Agent 的官方原生 skill 执行；仅回写已正式判定条目，source_write_receipt 登记原写入与回读哈希。未知写先用原生工具只读核对；Nexus 不执行远端读写。",
         "context_budget": "每会话一次 brief guide，按需 full；续接只读原 task/workflow 的摘要与游标增量，不重复全量日志和技能。429 按等待提示退避，持续限流保留任务并报告，禁止重放写操作。",
         "agent_execution": {
             "tools": ["agent_task_start", "agent_task_event", "agent_task_heartbeat", "agent_task_question",
@@ -81,13 +81,13 @@ def _full_guide() -> dict[str, Any]:
             "source_drafting": "来源确实为空时先 bootstrap 登记目标，读取需求、补写人工用例并发布回读，再 init 锁定。读取失败不能当空表。人工业务歧义立即求助，其余继续。",
             "delivery": "每次 finish 自动保存报告；未完成仅 report(final=false)，testing_closed=true 才可 final=true 或结束为 completed。结论由原文校验点和登记 Scout 回执生成，closeout 仅为审核附注。get 读取 help_requests.answer 和 contexts；人工答案需要查证后恢复，不等于问题已解决。",
             "stages": ["analysis", "authoring", "preparation", "verification"],
-            "contract": "init 前必须先用 case_source_list 取得来源 generation，再用 case_source_read 读取并取得成功快照的 read_id；init 只传 source_read_id，Nexus 从成功 CaseSourceRead 回执绑定 source 并锁定 expected_units；显式自报的来源或全集不一致时拒绝。units 只是首批 delivery hint，默认预算至少为 expected_units × 4。coverage.missing 是未实现条目，verification_missing 是没有可信完整判定的条目；next_actions 分阶段安排实现、修复、准备、复核和正式执行，next_units 仅为其前十项 ID。blocked/failed/deferred 不关闭工作流；testing_closed 需要全部目标实际正文执行和完整原文判定、无活跃调查或未知写。只有 all_implemented=true 才能说脚本全集写齐，只有 all_verified=true 才能说正式全集通过。complete 仅为 implementation_complete 的兼容别名。每轮调查 start 占用预算、finish 保存事实，allowed=false 按原因改变方案或交付阶段。重复阻塞须有新事实或明确不同方案；写结果未知先核对原任务并 resolve。普通状态轮询不算新调查。进度不是测试判定。 正式 case_run 只要带 script_targets 就必须传 workflow_id，服务端会核对成功 source_read 回执、expected_units 与项目一致性，缺失或不一致直接拒绝（reason_code 见错误返回）。 跨环境（test→pre→prod）复用同一需求脚本和同一份原文全集，不重建：正式派单前每个目标环境先跑 `mino-scout reuse-plan --env <env> --requirement <REQ> --source-receipt <read.json> --json`，把结果作为 reuse_plan 传给 init 并按环境登记；计划 ok=false 或 next_action!=run 时禁止派单，按 questions 直接问用户缺的 fixture/权限/账号差异，不猜、不回落到其他环境。expected_units 必须等于回执全集，smoke 只缩小本次 selection，不能缩小原文锁定范围。应用身份以 apps.<key> 为默认，envs.<env> 只写真实差异；已配置应用的包名/URL 不再向用户索要。",
+            "contract": "原生来源先 source_deliver 取得成功 read_id；已有来源用 case_source_list 取得来源 generation，再用 case_source_read 读取并取得成功快照的 read_id；init 只传 source_read_id，Nexus 从成功 CaseSourceRead 回执绑定 source 并锁定 expected_units；显式自报的来源或全集不一致时拒绝。units 只是首批 delivery hint，默认预算至少为 expected_units × 4。coverage.missing 是未实现条目，verification_missing 是没有可信完整判定的条目；next_actions 分阶段安排实现、修复、准备、复核和正式执行，next_units 仅为其前十项 ID。blocked/failed/deferred 不关闭工作流；testing_closed 需要全部目标实际正文执行和完整原文判定、无活跃调查或未知写。只有 all_implemented=true 才能说脚本全集写齐，只有 all_verified=true 才能说正式全集通过。complete 仅为 implementation_complete 的兼容别名。每轮调查 start 占用预算、finish 保存事实，allowed=false 按原因改变方案或交付阶段。重复阻塞须有新事实或明确不同方案；写结果未知先核对原任务并 resolve。普通状态轮询不算新调查。进度不是测试判定。 正式 case_run 只要带 script_targets 就必须传 workflow_id，服务端会核对成功 source_read 回执、expected_units 与项目一致性，缺失或不一致直接拒绝（reason_code 见错误返回）。 跨环境（test→pre→prod）复用同一需求脚本和同一份原文全集，不重建：plan_first 模式下正式派单前每个目标环境先跑 `mino-scout reuse-plan --env <env> --requirement <REQ> --source-receipt <read.json> --json`，把结果作为 reuse_plan 传给 init 并按环境登记；计划 ok=false 或 next_action!=run 时禁止派单，按 questions 直接问用户缺的 fixture/权限/账号差异，不猜、不回落到其他环境。expected_units 必须等于回执全集，smoke 只缩小本次 selection，不能缩小原文锁定范围。应用身份以 apps.<key> 为默认，envs.<env> 只写真实差异；已配置应用的包名/URL 不再向用户索要。",
         },
         "boundaries": [
-            "读取飞书需求正文、用例表格或 Wiki 节点必须调用 Mino MCP `cli_query` 且 `plugin=feishu`（wiki +node-get → sheets +sheet-list → sheets +cells-get）；禁止用平台 Computer Use、浏览器页面、截图识别或手工抄录代替正文读取。正文读取不完整时停止并说明缺口，不能猜全集。",
-            "编写“所有用例”前必须通过 case_source_list → case_source_read 取得成功 read_id 并由 Nexus 回执锁定 expected_units；不得用 tests/ 当前文件反推全集，也不得把 Agent 扫描或手抄结果当作全集。coverage.missing 或 verification_missing 非空时只能报告 X/Y 和剩余 ID，不能报告需求已全部完成；存在 blocked_units 时必须逐条列出，不能用 implementation_complete=true 掩盖。只有 all_implemented=true 才表示脚本全集写齐，只有 all_verified=true 才表示正式全集通过；二者都必须结合原 Scout task_id/断言证据。",
+            "读取飞书需求正文、用例表格或 Wiki 节点必须调用 官方 Lark Agent Skill 机器读取，并通过 source_deliver 交付完整快照与 ID 清单；禁止用平台 Computer Use、浏览器页面、截图识别或手工抄录代替正文读取。正文读取不完整时停止并说明缺口，不能猜全集。",
+            "编写“所有用例”前必须通过 source_deliver 或 case_source_list → case_source_read 取得成功 read_id 并由 Nexus 回执锁定 expected_units；不得用 tests/ 当前文件反推全集，也不得把 Agent 扫描或手抄结果当作全集。coverage.missing 或 verification_missing 非空时只能报告 X/Y 和剩余 ID，不能报告需求已全部完成；存在 blocked_units 时必须逐条列出，不能用 implementation_complete=true 掩盖。只有 all_implemented=true 才表示脚本全集写齐，只有 all_verified=true 才表示正式全集通过；二者都必须结合原 Scout task_id/断言证据。",
             "case_run 的 script_targets[].case_ids=[] 只表示 tests/<需求ID>/ 下当前已有脚本全集，不表示原文 expected_units 全集；用户要求执行“所有用例”前必须先用 agent_workflow_get.coverage 对账。带 script_targets 的正式执行必须同时传 agent_workflow_get 返回的 workflow_id；Nexus 用成功 case_source_read 回执、锁定的 expected_units 和项目一致性做硬门禁。"
-            "脚本不得硬编码账号、邮箱、手机号或密码；业务测试账号只能来自 Nexus 号池并经 case.nexus.account(...) 租用。账号、商品、模板、订单等业务对象缺失时按 Nexus 资产记忆 → 飞书 CLI → Scout 事实的阶梯查证；阶梯走完仍缺就停下向用户发结构化 help_request（question/missing/checked_sources/affected_units），不得编造，也不得用截图或手抄代替正文。",
+            "脚本不得硬编码账号、邮箱、手机号或密码；业务测试账号只能来自 Nexus 号池并经 case.nexus.account(...) 租用。账号、商品、模板、订单等业务对象缺失时先查已知事实；遇到无法自主解决的业务缺口立即 agent_task_question，不等全量分析完成（question/missing/checked_sources/affected_units），不得编造，也不得用截图或手抄代替正文。",
             "testing_plan模式按recovery.next_actions继续，不从累计回执拼单次全量；用户补充或查询后续接原workflow，外部客户端失联只显示待恢复，不伪装自动执行。只派发完整分页读取并核对plan_hash后的run配方。其他模式执行中必须有可观察回执：每 60 秒（或拿到新证据时）读 task_get.observability.active_cases，并在对话里输出固定格式心跳 [i/N 执行单元] case_id | active_cases.status（真实状态） | 已耗时 | step: 当前步骤 | waiting: 等待对象 | evidence: 最近证据；没有新证据就明说没有。每条用例终态（PASS/FAIL/BLOCKED/SKIPPED/UNVERIFIED/OBSERVED/CANCELLED）完整输出 case_receipts[].text，包含 receipt_id、被测构建和 disposition；证据不足用 UNVERIFIED。script_repair 先改脚本并完成 authoring，再只正式跑 coverage.script_rerun。用例表的预期结果、状态列和备注里的「需求为…」都不是需求正文。非 strict 的空白/大小写差异只能记录待复核差异；原文严格逐字/格式要求必须精确核验，价格符号、小数点、正负号、百分号不能折掉。可接受差异不计完整正式通过，不能改原文掩盖失败。只有需求或设计稿正文写出了不同的词，或界面位置被正文要求、或功能错误，才记 bug。对话收口只写：通过、可接受差异、缺陷草稿（编辑中）、仍未测。不要用 PASS/FAIL 数量当结论，也不要问用户接着补测、配数据还是封存。未完成禁止 final=true；按 coverage.next_actions.pending_obligations 和 dependency_records 继续，准备/等待保存 agent_workflow_dependency，异步任务固定 original_job_id，resolved 必须绑定恢复后的真实 Scout 回执。用例输入有 package_url（https）或 package_path 且版本不符时，version() 会安装后再读版本。precondition_historical 与 build_mismatch 仍停止并保留证据。需求收口看 testing_closed 和 disposition_counts，all_verified 只表示全部正式通过。case_run 在需求指定构建时传 expected_build。正式脚本先 app.version()。界面外预期先用 case.nexus.observed(result, path=...) 提取本次真实观察，再 fact(signal, expected)；不接受自造 actual，不用 on_page 代替。正式脚本声明 CASE_ACTIONS/CASE_KNOWLEDGE，复合预期分 obligation，执行 Scout 强制静态准入。冻结原文、代码 SHA、目标、输入和审核知识；只有同一登记上下文的全部目标回执才能贡献正式通过。",
             "新账号 0→1 与老账号历史基线验证必须分开：新账号只验证注册/首登/初始态，老账号历史数据必须先有明确的历史订单/商品/模板输入或可查来源；缺少基线就 blocked 并在 help_request 里写清需要哪个对象、已查哪些来源，不得假设历史数据存在，也不得为了推进而新建替代数据。",
             "缺数据后的查找、构造、替代和重试决策只属于 Agent；脚本仓不内置 get_or_create、缺数据自动补数或自动换号。flows 只执行明确业务操作、识别阶段、等待、定位指定对象和复用验证方法。",
@@ -144,8 +144,8 @@ def _full_guide() -> dict[str, Any]:
             },
             {
                 "name": "按需求链接编写并执行脚本",
-                "tools": ["requirement_list", "cli_query", "device_list", "debug_case", "debug_case_execute", "debug_case_status", "debug_case_close", "case_run", "task_get"],
-                "then": "requirement_list 返回需求 id、名称和渠道链接。飞书正文必须调用 cli_query(plugin=feishu)，依次用 wiki +node-get、sheets +sheet-list、sheets +cells-get 机器读取完整用例 ID；禁止用 Computer Use、浏览器截图或手工抄录代替。先锁定 agent workflow 的 expected_units；在本机 debug_case 中先观察和验证 pages/公共路径，再完成 tests/<需求ID>/<用例ID>.py。静态检查通过、结束调试并确认停止后，push 固定版本。case_run 传 script_targets：[{requirement_id, case_ids}]，revision 传已 push 的 commit，从独立初始状态正式验证。case_ids 为空只执行该需求目录下当前已有脚本，不等于原文全集；每批从 coverage.next_units 继续，脚本全集写齐看 all_implemented=true，正式全集通过看 all_verified=true。implementation_complete/verification_complete 只能表示当前阶段无未处理项，blocked_units 仍须单列，不能用其掩盖缺口。",
+                "tools": ["requirement_list", "source_deliver", "device_list", "debug_case", "debug_case_execute", "debug_case_status", "debug_case_close", "case_run", "task_get"],
+                "then": "requirement_list 返回需求 id、名称和渠道链接。飞书正文必须通过官方 Lark Agent Skill 机器读取全部分页与完整用例 ID，再调用 source_deliver；禁止用 Computer Use、浏览器截图或手工抄录代替。先锁定 agent workflow 的 expected_units；在本机 debug_case 中先观察和验证 pages/公共路径，再完成 tests/<需求ID>/<用例ID>.py。静态检查通过、结束调试并确认停止后，push 固定版本。case_run 传 script_targets：[{requirement_id, case_ids}]，revision 传已 push 的 commit，从独立初始状态正式验证。case_ids 为空只执行该需求目录下当前已有脚本，不等于原文全集；每批从 coverage.next_units 继续，脚本全集写齐看 all_implemented=true，正式全集通过看 all_verified=true。implementation_complete/verification_complete 只能表示当前阶段无未处理项，blocked_units 仍须单列，不能用其掩盖缺口。",
             },
             {
                 "name": "让 Scout 跑整份脚本",
@@ -190,7 +190,7 @@ def _full_guide() -> dict[str, Any]:
         "matrix": "case_run.case_matrix 按源 case_id 或脚本路径声明 [{id,inputs}]；每行保持源 ID 并独立 execution_unit/session/attempt 和冻结输入。不得把一次通过复用于其他输入行。",
         "pages": "编写时 case.assets.capture_page(app,page_key) 从真实 Scout 完整观察生成定位，逐个回读唯一性后发布本地页面资产；正式用例 case.assets.use_page 固定版本并回读。失效时 Agent 重新探索生成，禁止人工点一遍或坐标降级。准备输出通过既有 resource_asset_prepare/prepared 和 data_outputs 传回原用例。",
         "allure": "结束任务自动生成 Allure 源数据，task_report 汇总并由 Scout 本地渲染。所有文件和本地附件归资产库 reports，不进 Nexus 或脚本仓。Workbench Allure 为报告主入口；缺实例证据为 broken/skipped，不用摘要补 PASS。渲染器需本节点具备受支持运行时，源码隔离验证不代表节点已安装。",
-        "defects": "Scout 对封存的正式业务失败自动排队 Jira/Meego 写回，task_defects_status 读回执，task_defects_sync 核验队列。准备、编写、基础设施故障不建产品缺陷。未知建单/评论/附件结果只读核验，不能盲重发；附件与队列在本机资产库。不同账号节点凭据不共享。",
+        "defects": "Scout 对封存的正式业务失败仅自动排队 Jira 写回，task_defects_status 读回执，task_defects_sync 核验队列；Meego 使用 Agent 原生工具并提交 source_write_receipt。准备、编写、基础设施故障不建产品缺陷。未知建单/评论/附件结果只读核验，不能盲重发；附件与队列在本机资产库。不同账号节点凭据不共享。",
     }
     guide["testing_extensions"]["long_running_matrix"] = (
         "先锁定原文全集、输入素材要求与账号资源，再在Scout用case.flow.validate_inputs核验输入；"
@@ -207,9 +207,9 @@ def _full_guide() -> dict[str, Any]:
     return guide
 
 
-BRIEF_HINT = "仅执行已有用例先用 agent_workflow_get(section=execution)；表尾向上传 case_order=source_desc，缺事实用 section=work_package，人工用例完成不等于脚本实现，缺绑定先核查原仓库，缺脚本由Agent实现；错选execute_only用agent_task_reconfigure纠正原任务模式；回写结果未知用 case_sheet_reconcile。细节规则用 agent_guide(detail='full') 读取；工具参数看 tools/list 的 inputSchema，不要凭记忆填字段。"
+BRIEF_HINT = "仅执行已有用例先用 agent_workflow_get(section=execution)；表尾向上传 case_order=source_desc，缺事实用 section=work_package，人工用例完成不等于脚本实现，缺绑定先核查原仓库，缺脚本由Agent实现；错选execute_only用agent_task_reconfigure纠正原任务模式；回写结果未知用原生 skill 只读核对并 source_write_receipt 关联原请求。细节规则用 agent_guide(detail='full') 读取；工具参数看 tools/list 的 inputSchema，不要凭记忆填字段。"
 BRIEF_WORKFLOW_CONTRACT = (
-    "先 case_source_list 取 generation，再 case_source_read 取得成功 read_id；agent_workflow_init 只传 source_read_id，"
+    "先 source_deliver 或 case_source_list → case_source_read 取得成功 read_id；agent_workflow_init 只传 source_read_id，"
     "Nexus 按回执锁定 expected_units（必须等于回执全集，不得因 smoke 或 tests/ 现状缩小）。正式 case_run 只要带 script_targets "
     "就必须同时传 workflow_id。coverage.missing / verification_missing 非空时只能报告 X/Y 和剩余 ID；只有 all_implemented=true "
     "才是脚本全集写齐，只有 all_verified=true 才是正式全集通过。未完成只能 agent_workflow_report(final=false)，"
@@ -222,7 +222,7 @@ BRIEF_EXECUTION_CONTRACT = (
     "加真实心跳；阶段/归属明确的当前workflow/实际接受的推进缺一不可，get/list/link/heartbeat不算推进；首个动作不代表完成，持续按当前范围权威next_action推进，收尾或事实非最终检查点才结束。运行中 600 秒、等待工具 90 秒内不判 unknown（liveness 只表示存活，不等于进度或通过）。"
 )
 BRIEF_BOUNDARIES = [
-    "读取飞书需求正文或用例表格必须调用 Mino MCP cli_query(plugin=feishu)：wiki +node-get → sheets +sheet-list → sheets +cells-get；不得用 Computer Use、浏览器截图或手工抄录代替。读不完整就停下说明缺口，不能猜全集。",
+    "读取飞书需求正文或用例表格必须用官方 Lark Agent Skill 机器读取原文，再用 source_deliver 接收完整快照；不得用 Computer Use、浏览器截图或手工抄录代替。读不完整就停下说明缺口，不能猜全集。",
     "不得用 tests/ 现有文件、case_list 或 script_targets[].case_ids=[] 反推原文全集；full 的 boundaries 有逐条判定规则，涉及收口、差异、缺陷定级时先读它。",
     "脚本不得硬编码账号、邮箱、手机号或密码；账号只来自 Nexus 号池。缺数据按 资产记忆 → 飞书 CLI → Scout 事实 查证，仍缺就发结构化 help_request。",
     "目标 Android/iOS/Web/桌面 UI 的观察与操作只能经 Mino MCP debug_case/debug_case_execute（本地编写）或 case_run（正式）；不得用平台 Computer Use、Playwright、adb、Appium 代替。",
@@ -264,19 +264,21 @@ def _brief(full: dict[str, Any]) -> dict[str, Any]:
     contract = full.get("usage_contract") or {}
     knowledge = full.get("knowledge_capabilities") or {}
     return {
-        "detail": "brief", "sections": list(GUIDE_SECTIONS) + ["rules"],
+        "native_case_first": NATIVE_CASE_FIRST_POLICY, "detail": "brief", "sections": list(GUIDE_SECTIONS) + ["rules"],
         "detail_hint": "按section读当前阶段；extensions再指定topic。tool_search先查名称，再按name取一个schema，用tool_invoke调用。缓存schema_hash；不展开全集。",
         "trigger": full.get("trigger"), "workflow_trigger": full.get("workflow_trigger"),
         "execution_reuse": full.get("execution_reuse"),
-        "context_budget": "每会话一次brief；按需section。task_snapshot(view=summary) → task_wait(version) → 变化后筛选分页 → 异常时证据。无变化不读workflow/原文/日志，不重放写。",
+        "context_budget": "每会话一次brief，按需section。task_snapshot(summary) → task_wait(version)；有变化再分页取证，无变化不重读原文/日志，不重放写。",
         "environment_boundary": {
             "canonical_endpoint": "https://nexus.minocc.top/mcp",
             "scope": "Nexus是云端；不读本地Nexus、Codex鉴权/历史、密钥或浏览器状态，不探测私网/开发端口。401走onboarding修OAuth，不替换数据源。"},
         "usage_contract": contract,
         "startup_preflight": "新明确QA且hooks当前/已信任时先显式--activate-startup-session保护预检空窗，不绑定/恢复工作流，核验当前task/workflow后显式--activate-session提升；无真实ID/可信hooks只作行为引导和可选exec审计。首个明确QA任务先check_updates.py和路由检查，安装/更新要确认；然后本guide。多步任务agent_task_start → commentary startup_message/board_url（不能final）→ 同轮event(startup_delivered=true) → 核验当前workflow绑定并执行已授权下一步；exec不可等下一用户轮次，兼容传输让过程文字与下一tool call同响应；后续带原agent_task_id。",
-        "long_task_startup": "送达后必须上报真实phase/next_action、核验当前归属工作流并完成接受的推进；只get/list/link/心跳不能结束。stage/startup_ready仅是启动交接，不是PASS；持续按当前范围权威动作推进，收尾或事实非最终检查点才结束。可选更新拒绝后保留版本继续核验必需依赖；旧候选not_found不阻断新任务。已知ID优先agent_task_get，agent_task_list用实际schema支持的detail=summary和next_offset/has_more；大查询缩小、429退避、未知写回读不重放。",
+        "long_task_startup": "上报phase/next_action并核验归属；get/list/link/心跳不是推进或PASS。按当前范围持续执行至收尾或事实非最终检查点。可选更新拒绝不挡必需依赖核验；旧候选不挡新任务。已知ID用agent_task_get，查询按schema分页；429退避，未知写只读核对不重放。",
         "agent_workflow": {"contract": BRIEF_WORKFLOW_CONTRACT},
         "visible_receipts": {"per_case": "testing_plan逐条证据留Workbench，对话发批次摘要、异常和报告链接；legacy按receipt_id去重发完整回执。接单/动作/静态检查不是PASS。未知证据保留未知。"},
         "knowledge_capabilities": {key: knowledge.get(key) for key in ("available", "missing")},
         "workbench": full.get("workbench"),
     }
+
+NATIVE_CASE_FIRST_POLICY = "Native Lark/Meegle/Figma skills -> source_deliver; whole scope lock, current-case preparation; quality_standard_list freezes user rules; ask business gaps immediately, agent_task_inbox then acknowledge/verify; board progress is evidence-backed, not heartbeat."

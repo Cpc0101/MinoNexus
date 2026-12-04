@@ -42,4 +42,4 @@ params_schema:
   required: [plugin, command]
 result_pick: [data]
 surfaces: [im, mcp]
-enabled: true
+enabled: false

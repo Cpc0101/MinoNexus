@@ -24,4 +24,4 @@ param_resolvers:
   project_id: project.by_name
 result_pick: [data]
 surfaces: [mcp]
-enabled: true
+enabled: false

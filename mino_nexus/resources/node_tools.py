@@ -17,9 +17,7 @@ from mino_nexus.resources.node_registry import get_registry
 ACTIVE = {'pending', 'running', 'unknown'}
 TERMINAL = {'succeeded', 'failed', 'interrupted'}
 TOOLS = [('scout.core', 'Scout 核心', '节点运行'), ('chromium', 'Chromium', 'Web 自动化'),
-         ('adb.keyboard', 'ADB Keyboard', 'Android 文本输入'), ('appium', 'Appium', '移动端自动化'),
-         ('cli.feishu', '飞书 CLI', '工作项接入'),
-         ('cli.meego', 'Meego CLI', '工作项接入')]
+         ('adb.keyboard', 'ADB Keyboard', 'Android 文本输入'), ('appium', 'Appium', '移动端自动化')]
 CHANNEL_PROGRAMS = {'chromium', 'adb.keyboard', 'appium'}
 
 
@@ -126,7 +124,7 @@ async def refresh_task(node_id, user_id, task_id):
 
 async def submit(node_id, user_id, operation_id, tool_id, action):
     live = _owner(node_id, user_id)
-    if action not in {'install', 'update'} or tool_id not in {'cli.feishu', 'cli.meego', 'chromium', 'adb.keyboard', 'appium'}:
+    if action not in {'install', 'update'} or tool_id not in {'chromium', 'adb.keyboard', 'appium'}:
         raise HTTPException(422, 'unsupported_tool_action')
     with session_scope() as db:
         db.execute(text('BEGIN IMMEDIATE'))

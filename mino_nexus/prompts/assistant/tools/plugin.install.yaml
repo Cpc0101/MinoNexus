@@ -37,4 +37,4 @@ params_schema:
   required: [node_id, plugin]
 result_pick: [data]
 surfaces: [mcp]
-enabled: true
+enabled: false

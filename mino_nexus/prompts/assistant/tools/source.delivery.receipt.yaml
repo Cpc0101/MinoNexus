@@ -1,0 +1,29 @@
+id: source.delivery.receipt
+title: Read original delivery receipt
+description: Read the original receipt after uncertainty. Never repeat provider writes
+  or rebuild a source to recover an ACK.
+route: GET /project/{project_id}/quality/external/receipts/{request_id}
+risk: read
+async: false
+version: 1
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    project_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    request_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required:
+  - project_id
+  - request_id
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

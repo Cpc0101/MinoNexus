@@ -10,6 +10,15 @@ router = APIRouter(prefix="/agent-tasks", tags=["Agent tasks"])
 
 class AgentTaskBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    category: str | None = None
+    workflow_id: str | None = None
+    affected_units: list[str] | None = None
+    needed_answer: str | None = None
+    independent_actions: list[str] | None = None
+    conditions: str | None = None
+    blocks_task: bool | None = None
+    accepted: bool | None = None
+    question_revision: int | None = None
     requirement_id: str | None = None
     app_id: str | None = None
     platform: str | None = None
@@ -77,6 +86,11 @@ def get_agent_events(task_id: str, before_seq: int = Query(0, ge=0), limit: int 
     return _call(agent_tasks.events, _owner(sess), task_id, before_seq, limit, after_seq)
 
 
+@router.get('/{task_id}/inbox')
+def get_inbox(task_id: str, after_seq: int = Query(0, ge=0), sess: dict = Depends(current_session)):
+    return _call(agent_tasks.inbox, _owner(sess), task_id, after_seq)
+
+
 @router.post("/{task_id}/{operation}")
 def update_agent_task(task_id: str, operation: str, body: AgentTaskBody, sess: dict = Depends(current_session)):
     args = body.model_dump(exclude_unset=True)
@@ -94,7 +108,7 @@ def update_agent_task(task_id: str, operation: str, body: AgentTaskBody, sess: d
         return _call(agent_tasks.unlink, uid, task_id, args.get("kind"), args.get("reference"), args.get("event_id"), args.get("expected_revision"))
     if operation == "reconfigure":
         return _call(agent_tasks.reconfigure, uid, task_id, args)
-    if operation not in {"event", "heartbeat", "question", "answer", "acknowledge"}:
+    if operation not in {"event", "heartbeat", "question", "answer", "acknowledge", "verify_answer"}:
         raise HTTPException(404, "Unknown agent operation")
     state = _call(agent_tasks.get, uid, task_id)["data"]
     if state["source"] == "nexus_agent":
