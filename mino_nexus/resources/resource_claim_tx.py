@@ -5,6 +5,7 @@ from contextvars import ContextVar
 
 _claim = ContextVar("execution_resource_claim", default=None)
 _failure = ContextVar("resource_claim_failure", default=None)
+_scout_account_claim = ContextVar("scout_account_claim", default=None)
 
 
 def reset_claim_failure() -> None:
@@ -147,6 +148,51 @@ def execution_resource_key(sn: str, run_id: str, execution_unit_id: str, is_web:
     return key + ":" + str(run_id or "") + ":" + str(execution_unit_id or "")
 
 
+def claim_account_in_transaction(db, account, lease):
+    """Append the account fence to the latest Scout receipt under the pool allocation lock."""
+    binding = _scout_account_claim.get()
+    if binding is None:
+        return claim_in_transaction(db, account.id)
+
+    from copy import deepcopy
+    import time
+    from mino_nexus.models.execution_resource import ExecutionResource
+    from mino_nexus.models.scout_record import ScoutRecord
+    from mino_nexus.platform.identity import require_user_id
+    from mino_nexus.resources.scout_record_store import persist_resource_request
+
+    sid, node_id, attempt_id = binding
+    receipt = db.get(ScoutRecord, sid)
+    request = deepcopy((receipt.context or {}).get("resource_request") or {}) if receipt else {}
+    if (receipt is None or receipt.owner_user_id != require_user_id() or receipt.node_id != node_id
+            or receipt.cancel_requested or receipt.status not in {"queued", "running"}
+            or request.get("attempt_id") != attempt_id
+            or (receipt.task_id, receipt.sn, receipt.case_id, sid) != (
+                lease.get("run_id"), lease.get("sn"), lease.get("case_id"), lease.get("session_id"))
+            or (request.get("run_id"), request.get("sn"), request.get("owner"), request.get("project_id"))
+                != (receipt.task_id, receipt.sn, receipt.owner_user_id, account.project_id)):
+        return deny_claim("resource_attempt_mismatch")
+
+    # Do not adopt an incomplete or stale epoch set left by an older allocator.
+    rows = db.query(ExecutionResource).filter_by(attempt_id=attempt_id).all()
+    epochs = request.get("resource_epochs") or {}
+    now = time.time()
+    if not epochs or {row.resource_key: row.epoch for row in rows} != epochs or any(
+            not _same_attempt(row, request) or row.state != "held" or row.expires_at <= now for row in rows):
+        return deny_claim("resource_lease_lost")
+    token = _claim.set(request)
+    try:
+        if not claim_in_transaction(db, account.id):
+            return False
+        account.lease = lease
+        db.flush()
+        from mino_nexus.resources.accounts.runtime_wait import selector_capture
+        persist_resource_request(receipt, request, lease.get("slot") or "default", selector_capture.get())
+    finally:
+        _claim.reset(token)
+    return True
+
+
 def claim_in_transaction(db, account_id=""):
     request = _claim.get()
     if request is None:
@@ -166,9 +212,13 @@ def claim_in_transaction(db, account_id=""):
     run = db.get(AppRegressionRun, request["run_id"])
     from mino_nexus.resources.run_budget import remaining
     if (run is None or run.owner_user_id != request["owner"]
-            or run.status not in {"running", "queued"} or remaining(run.payload) == 0):
+            or run.status not in {"running", "queued"} or (run.payload or {}).get("cancel_requested")
+            or remaining(run.payload) == 0):
         request["reason"] = "task_not_running"
         return False
+    from mino_nexus.resources.device_admission import target_is_reserved
+    if not target_is_reserved(run.payload or {}, request["sn"]):
+        return deny_claim("resource_busy", "task_waiting_for_device", retryable=True)
     # Recheck persisted limits inside the account/resource allocation transaction.
     # A callback may have waited for a lock past its caller's remaining budget.
     cases = [case for case in run.payload.get("cases") or []

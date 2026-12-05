@@ -34,7 +34,7 @@ _SUMMARY_FIELDS = frozenset({
     "revision", "script_path", "state", "status", "summary", "reason_code", "failure_stage", "elapsed_ms",
     "execution_started", "started_at", "finished_at", "summary_version", "last_event_seq", "sealed",
     "detail_availability", "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "resource_isolated", "test_report", "phases",
-    "execution_stopped", "browser_closed", "scout_process_generation", "data_outputs", "data_missing", "run_purpose",
+    "execution_stopped", "browser_closed", "scout_process_generation", "dynamic_account_proof", "record_store_id", "data_outputs", "data_missing", "run_purpose",
 })
 
 
@@ -69,6 +69,10 @@ def admission_without_execution(record: dict[str, Any]) -> bool:
 def web_stop_proof_valid(record: dict[str, Any], proof: dict[str, Any] | None) -> bool:
     """Validate a fresh Web stop receipt against this exact durable attempt."""
     if not isinstance(proof, dict) or record.get("status") not in TERMINAL:
+        return False
+    context = record.get("context") or {}
+    if context.get("scoped_store") and (not context.get("record_store_id")
+                                       or proof.get("record_store_id") != context["record_store_id"]):
         return False
     summary = record.get("summary") or {}
     payload = record.get("payload") or {}
@@ -217,16 +221,31 @@ def stop_evidence_confirmed(record: dict[str, Any]) -> bool:
     return True
 
 
+def manually_closed(record: dict[str, Any]) -> bool:
+    return (((record.get("context") or {}).get("manual_receipt_closure") or {}).get("state") == "closed")
+
+
 def release_evidence_confirmed(record: dict[str, Any]) -> bool:
     """Conservative gate shared by projection, recovery, and run finalization."""
+    if manually_closed(record):
+        return True  # A separately audited human decision, not a sealed Scout verdict.
     if record.get("status") not in TERMINAL:
         return False
     summary = record.get("summary") or {}
     if summary.get("sealed") is not True:
         return False
-    resolution = (record.get("context") or {}).get("resource_resolution") or {}
+    context = record.get("context") or {}
+    from mino_nexus.resources.scout_receipt_verification import active
+    if active(context):
+        return False
+    resolution = context.get("resource_resolution") or {}
     if resolution.get("state") == "released":
         return True
+    if (context.get("receipt_verification") or {}).get("quarantine_retained") and not stop_evidence_confirmed(record):
+        return False
+    decision = (context.get("dynamic_account_resolution") or {}).get("state")
+    if decision == "isolated" or (dynamic_account_terminal(record) and not decision):
+        return False
     # A validated Web stop receipt proves the worker and browser are gone. The
     # business write outcome is a separate, preserved verdict: it may remain
     # unknown/isolated while the account and device are safely released.
@@ -248,11 +267,38 @@ def release_evidence_confirmed(record: dict[str, Any]) -> bool:
     return True
 
 
+def dynamic_account_terminal(record):
+    context = record.get("context") or {}
+    return bool(context.get("dynamic_account_requeue") and context.get("dynamic_account_wait")
+                and record.get("status") in TERMINAL
+                and ((record.get("summary") or {}).get("reason_code") == "nexus_rejected"
+                     or execution_outcome_unknown(record) or resource_isolated(record)))
+
+
+def mark_dynamic_account_wait(session_id, node_id, attempt_id, slot, code, selector=None):
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(ScoutRecord, session_id)
+        context = (row.context or {}) if row else {}
+        if (row is None or row.node_id != node_id or row.owner_user_id != require_user_id()
+                or row.status not in {"queued", "running"} or row.cancel_requested
+                or not context.get("dynamic_account_requeue")
+                or (context.get("resource_request") or {}).get("attempt_id") != attempt_id):
+            return False
+        row.context = {**context, "dynamic_account_wait": {"slot": slot, "code": code, "selector": deepcopy(selector or {})}}
+        return True
+
+
 def web_stop_recovery_candidate(record: dict[str, Any]) -> bool:
     """Whether a terminal Web record still needs a stop receipt fetched from Scout."""
     summary = record.get("summary") or {}
-    if (record.get("status") not in TERMINAL
+    if (manually_closed(record) or record.get("status") not in TERMINAL
             or (record.get("payload") or {}).get("platform") != "web"):
+        return False
+    from mino_nexus.resources.scout_receipt_verification import active
+    if active(record.get("context")):
+        return False
+    if dynamic_account_terminal(record) and (record.get("context", {}).get("dynamic_account_resolution") or {}).get("state") in {None, "isolated"}:
         return False
     unresolved_retirement = ((execution_outcome_unknown(record) or resource_isolated(record))
                              and ((record.get("context") or {}).get("resource_resolution") or {}).get("state") != "released")
@@ -279,7 +325,7 @@ def save_resource_stop(session_id: str, proof: dict[str, Any]) -> dict[str, Any]
                 "task_id", "session_id", "attempt_id", "owner_user_id", "node_id", "sn",
                 "case_id", "platform", "status", "summary_version", "sealed",
                 "execution_stopped", "browser_closed", "scout_process_generation",
-                "resource_isolated",
+                "resource_isolated", "record_store_id",
             )
         }
         snapshot.update(resource_stop=deepcopy(stop), retirement_write_audit=deepcopy(proof.get("retirement_write_audit")), recorded_at=_now())
@@ -305,10 +351,13 @@ def register(*, node_id: str, payload: dict[str, Any], context: dict[str, Any]) 
             if previous.owner_user_id != owner or previous.node_id != node_id or previous.payload != frozen:
                 raise ValueError("record_submission_conflict")
             return _view(previous)
+        saved = deepcopy(context)
+        if saved.get("scoped_store"):
+            saved["submission_fence"] = {"generation": 0, "outstanding": False}
         row = ScoutRecord(session_id=sid, attempt_id=attempt, task_id=task, owner_user_id=owner,
                           node_id=node_id, case_id=str(payload.get("case_id") or ""), sn=str(payload.get("sn") or ""),
                           status="queued", summary_version=0, cancel_requested=False,
-                          payload=frozen, context=deepcopy(context), summary={}, updated_at=_now())
+                          payload=frozen, context=saved, summary={}, updated_at=_now())
         db.add(row)
         db.flush()
         return _view(row)
@@ -319,6 +368,56 @@ def get(session_id: str, owner_user_id: str | None = None) -> dict[str, Any] | N
     with session_scope() as db:
         row = db.get(ScoutRecord, str(session_id))
         return _view(row) if row and row.owner_user_id == owner else None
+
+
+def bind_admission_store(session_id: str, store_id: str) -> dict[str, Any]:
+    from mino_nexus.core.protocol import SCRIPT_STORE_KEY, valid_record_store_id
+    if not valid_record_store_id(store_id):
+        raise ValueError("record_store_identity_invalid")
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(ScoutRecord, session_id)
+        if row is None or row.owner_user_id != require_user_id():
+            raise PermissionError("record_not_found")
+        context = row.context or {}
+        if not context.get("scoped_store") or (context.get(SCRIPT_STORE_KEY) or store_id) != store_id:
+            raise ValueError("record_store_changed")
+        if not context.get(SCRIPT_STORE_KEY):
+            if row.summary_version or row.status in TERMINAL:
+                raise ValueError("record_store_binding_late")
+            row.context = {**context, SCRIPT_STORE_KEY: store_id}
+            db.flush()
+        return _view(row)
+
+
+def begin_scoped_submission(session_id: str, store_id: str) -> int | None:
+    """Record the send intent in Nexus before touching a rollback-prone Scout store."""
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(ScoutRecord, session_id)
+        if row is None or row.owner_user_id != require_user_id():
+            raise PermissionError("record_not_found")
+        context = row.context or {}
+        fence = context.get("submission_fence") or {}
+        if (not context.get("scoped_store") or context.get("record_store_id") != store_id
+                or row.summary_version or row.status in TERMINAL or row.cancel_requested
+                or fence.get("outstanding") is not False or type(fence.get("generation")) is not int):
+            return None
+        generation = fence["generation"] + 1
+        row.context = {**context, "submission_fence": {"generation": generation, "outstanding": True}}
+        return generation
+
+
+def acknowledge_scoped_deferral(session_id: str, generation: int) -> None:
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(ScoutRecord, session_id)
+        if row is None or row.owner_user_id != require_user_id():
+            raise PermissionError("record_not_found")
+        context = row.context or {}
+        if (not row.summary_version and row.status not in TERMINAL
+                and context.get("submission_fence") == {"generation": generation, "outstanding": True}):
+            row.context = {**context, "submission_fence": {"generation": generation, "outstanding": False}}
 
 
 def for_node(session_id: str, node_id: str) -> dict[str, Any] | None:
@@ -371,7 +470,9 @@ def pending_for_node(node_id: str) -> list[dict[str, Any]]:
         return [_view(row) for row in rows]
 
 
-def receive(node_id: str, incoming: dict[str, Any]) -> dict[str, Any]:
+def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) -> dict[str, Any]:
+    from mino_nexus.core.protocol import SCRIPT_STORE_KEY
+    from mino_nexus.resources.scout_receipt_verification import active, confirm
     sid = str(incoming.get("session_id") or "")
     version = incoming.get("summary_version")
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
@@ -386,6 +487,10 @@ def receive(node_id: str, incoming: dict[str, Any]) -> dict[str, Any]:
         row = db.get(ScoutRecord, sid)
         if row is None or row.node_id != node_id:
             raise PermissionError("record_not_found")
+        context = row.context or {}
+        if context.get("scoped_store") and (not context.get(SCRIPT_STORE_KEY)
+                                          or incoming.get(SCRIPT_STORE_KEY) != context[SCRIPT_STORE_KEY]):
+            raise ValueError("record_store_changed")
         for key in ("task_id", "attempt_id", "case_id", "owner_user_id", "sn"):
             if str(incoming.get(key) or "") != str(getattr(row, key)):
                 raise PermissionError("record_owner_mismatch")
@@ -396,13 +501,22 @@ def receive(node_id: str, incoming: dict[str, Any]) -> dict[str, Any]:
                 raise PermissionError("record_owner_mismatch")
         if str(incoming.get("node_id") or "") != node_id:
             raise PermissionError("record_owner_mismatch")
+        manual = context.get("manual_receipt_closure") or {}
+        if manual.get("state") == "closed":
+            if status not in TERMINAL:
+                raise ValueError("record_manually_closed")
+            # Acknowledge authenticated late terminal outbox messages without replacing
+            # either the last accepted Scout summary or the manual decision.
+            if version > manual.get("late_terminal_version", 0):
+                row.context = {**context, "manual_receipt_closure": {**manual, "late_terminal_version": version}}
+            return {**_view(row), "ignored_summary_version": version}
         if version < row.summary_version or (version == row.summary_version and row.summary.get("sealed") is True):
             return _view(row)
         if row.status in TERMINAL and row.summary.get("sealed") is True and status != row.status:
             raise ValueError("record_terminal_conflict")
         if row.status in TERMINAL and row.summary.get("sealed") is True and any(key in row.summary and row.summary[key] != incoming.get(key)
                                          for key in ("state", "reason_code", "execution_started", "resource_isolated",
-                                                     "execution_stopped", "browser_closed", "scout_process_generation")):
+                                                     "execution_stopped", "browser_closed", "scout_process_generation", "dynamic_account_proof")):
             raise ValueError("record_terminal_conflict")
         summary = {key: deepcopy(value) for key, value in incoming.items() if key in _SUMMARY_FIELDS}
         from mino_nexus.core.protocol import validate_data_summary
@@ -429,10 +543,32 @@ def receive(node_id: str, incoming: dict[str, Any]) -> dict[str, Any]:
         validate_report_summary(summary, row.payload)
         if row.status in TERMINAL and row.summary.get("sealed") is True and any(row.summary.get(key) != summary.get(key) for key in ("execution_evidence", "contract_hash", "source_text_hash", "test_report", "assertions", "source_coverage", "source_hash", "revision", "started_at", "finished_at", "elapsed_ms", "last_event_seq", "run_purpose")):
             raise ValueError("record_terminal_conflict")
+        verification = active(context)
+        if verification and version == row.summary_version:
+            if not verified_lookup:
+                return _view(row)  # A same-watermark outbox replay does not prove the store is back.
+            if row.status != status or any(row.summary.get(k) != summary.get(k) for k in
+                    ("state", "sealed", "last_event_seq", "execution_started", "reason_code", "execution_stopped",
+                     "browser_closed", "resource_isolated", "scout_process_generation", "dynamic_account_proof")):
+                raise ValueError("record_verification_watermark_conflict")
         # No arbitrary nested logs or screenshots may be hidden in a summary.
         import json
         if len(json.dumps(summary, ensure_ascii=False).encode()) > 131072:
             raise ValueError("record_summary_too_large")
+        if context.get("scoped_store") and not context.get("execution_deadline_at"):
+            received_at = datetime.now(timezone.utc).timestamp()
+            try:
+                created_at = datetime.fromisoformat(incoming.get("created_at") or "")
+                accepted_at = min(received_at, created_at.timestamp()) if created_at.tzinfo else received_at
+            except (ValueError, TypeError, OverflowError, OSError):
+                accepted_at = received_at
+            deadline = accepted_at + float(row.payload["execution_timeout_sec"])
+            hard = context.get("hard_batch_deadline_at") or 0
+            row.context = {**context, "execution_deadline_at": min(deadline, hard) if hard else deadline}
+            db.flush()
+        if verification:
+            confirm(db, row, summary, terminal=status in TERMINAL)
+            db.flush()
         db.execute(update(ScoutRecord).where(ScoutRecord.session_id == sid, ScoutRecord.summary_version <= version)
                    .values(status=status, summary_version=version, summary=summary, updated_at=_now()))
         db.flush()
@@ -463,11 +599,14 @@ def reject_unstarted(session_id: str, reason_code: str, *, status: str = "blocke
             raise PermissionError("record_not_found")
         if row.summary_version or row.status in TERMINAL:
             return _view(row)
+        if (row.context or {}).get("scoped_store") and (
+                ((row.context or {}).get("submission_fence") or {}).get("outstanding") is not False):
+            return _view(row)
         row.status = status
         row.summary = {key: row.payload.get(key, "") for key in (
             "task_id", "run_id", "session_id", "attempt_id", "owner_user_id", "case_id", "sn")}
         row.summary.update(node_id=row.node_id, status=status, state="completed", sealed=True,
-                           execution_started="no", summary=reason_code, reason_code=reason_code,
+                           execution_started="no", started_at=None, summary=reason_code, reason_code=reason_code,
                            detail_availability="missing", failure_stage="admission", resource_isolated=False)
         row.updated_at = _now()
         db.flush()
@@ -483,24 +622,26 @@ def resumable_task_ids() -> list[str]:
         return [row[0] for row in rows]
 
 
-def settle_resources(record: dict[str, Any]) -> None:
+def settle_resources(record: dict[str, Any]) -> bool:
     """A sealed worker result can release its exact resource epoch after server downtime."""
     if record["status"] not in TERMINAL or not record["summary"].get("sealed"):
-        return
+        return False
     from mino_nexus.models.execution_resource import ExecutionResource
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.records.write_state import unresolved
+    from mino_nexus.resources.accounts.admission import release_predeclared
+    account_released = False
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         latest = db.get(ScoutRecord, record["session_id"])
         if latest is None or latest.owner_user_id != record["owner_user_id"] or latest.status not in TERMINAL:
-            return
+            return False
         current = _view(latest)
         if not release_evidence_confirmed(current):
-            return
+            return False
         request = current["context"].get("resource_request") or {}
         if not request:
-            return
+            return False
         run = db.get(AppRegressionRun, current["task_id"])
         # Expiry alone is not an unknown write when this exact attempt has a
         # sealed, safe result. Actual pending/isolated write intents still win.
@@ -513,6 +654,8 @@ def settle_resources(record: dict[str, Any]) -> None:
             row.state = "isolated" if isolated else "released"
             if not isolated:
                 row.expires_at = 0
+                account_released = release_predeclared(db, row) or account_released
+    return account_released
 
 
 def _terminal_scan_page(
@@ -567,7 +710,7 @@ def _terminal_scan_page(
 
 def terminal_records_for_projection(limit: int = 32) -> list[dict[str, Any]]:
     """Repair live or stale closed task projections independently of resource holdings."""
-    return _terminal_scan_page("projection", limit, lambda row: True, projection_tasks=True)
+    return _terminal_scan_page("projection", limit, lambda row: not manually_closed(row), projection_tasks=True)
 
 
 def terminal_records_for_settlement(limit: int = 32) -> list[dict[str, Any]]:
@@ -580,16 +723,13 @@ def terminal_records_for_recovery(limit: int = 32) -> list[dict[str, Any]]:
     return _terminal_scan_page("recovery", limit, web_stop_recovery_candidate)
 
 
-def save_resources(session_id: str, request: dict[str, Any]) -> None:
-    owner = require_user_id()
-    with session_scope() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
-        row = db.get(ScoutRecord, session_id)
-        original = (row.context or {}).get("resource_request") if row else None
-        if (row is None or row.owner_user_id != owner or not original
-                or original.get("attempt_id") != request.get("attempt_id")):
-            raise PermissionError("resource_attempt_mismatch")
-        row.context = {**row.context, "resource_request": deepcopy(request)}
+def persist_resource_request(row: ScoutRecord, request: dict[str, Any], slot="", selector=None) -> None:
+    """Stage the epochs and any learned slot predicate in the allocator's transaction."""
+    context = {**row.context, "resource_request": deepcopy(request)}
+    if slot and selector and context.get("dynamic_account_requeue"):
+        context["runtime_account_selectors"] = {**(context.get("runtime_account_selectors") or {}),
+                                                slot: deepcopy(selector)}
+    row.context = context
 
 
 def sealed_task_ids_for_node(node_id: str, *, after: str = '', limit: int = 100) -> list[str]:

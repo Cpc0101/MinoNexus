@@ -1,6 +1,6 @@
 id: case.run
 title: "Run cases"
-description: "Execute cases on specified devices and return a task ID. All target Android/iOS/Web/desktop applications, browser pages, screenshots, UI structures, and UI actions must be implemented in cases and delegated to Mino Scout through this tool. Do not substitute platform Computer Use, browser control, Playwright, adb, Appium, or WDA. Empty script_targets[].case_ids runs only existing scripts under tests/<requirement_id>/, not the complete source set. For requests to run all cases, first verify workflow expected_units/coverage. Use for explicit run, execution, or regression requests."
+description: "Submit cases to Nexus and return a task ID. Compatible busy devices with queueable=true wait under that same ID; independent free devices start first. Use task_wait on the original task, never resubmit because waiting_resources is nonempty. All target Android/iOS/Web/desktop applications, browser pages, screenshots, UI structures, and UI actions must be delegated to Mino Scout. Empty script_targets[].case_ids runs only existing scripts under tests/<requirement_id>/, not the complete source set. For requests to run all cases, first verify workflow expected_units/coverage."
 route: POST /case-runner/run
 risk: write
 async: true
@@ -84,6 +84,12 @@ params_schema:
       minimum: 0
       maximum: 86400
       description: "Total per-case budget in seconds; 0 uses the script-planned budget."
+    queue_timeout_sec:
+      type: integer
+      minimum: 1
+      maximum: 86400
+      default: 900
+      description: "Maximum seconds for each Nexus resource-queue wait, independent of the execution budgets. An unclaimed group expires without dispatch and stops blocking later requests."
     run_wall_budget_sec:
       type: integer
       minimum: 0
@@ -104,7 +110,7 @@ params_schema:
       description: "Explicit data matrix mapping case IDs or script paths to [{id, inputs}]. Each row runs and reports independently; no automatic Cartesian expansion."
     case_inputs:
       type: object
-      description: "Business objects and account_id keyed by case_id or script path; credentials are prohibited. Limit 16 KiB per case and 64 KiB total."
+      description: "Business objects keyed by case_id or script path. Use account_slots for distinct accounts in the target app/environment. A slot value is either a pool ID or a filter with a nonempty all list and optional prefer list of {facet, op, value} clauses (for example, {buyer: {all: [{facet: role, op: eq, value: buyer}]}, seller: seller_pool_id}). Use canonical pool facet values. account_id pins the default slot. Nexus matches all slots to different accounts and claims them with the target, or queues the original unit without holding resources. Never resubmit or silently substitute another account. Credentials are prohibited. Limit 16 KiB per case and 64 KiB total."
     debug_origin:
       type: object
       additionalProperties: false

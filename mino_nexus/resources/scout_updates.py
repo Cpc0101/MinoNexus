@@ -115,14 +115,15 @@ def cancel(node_id, opid):
 def busy(db, node_id):
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.models.device_reservation import DeviceReservation
-    from mino_nexus.resources.device_admission import _recorded_target
+    from mino_nexus.resources.device_admission import _recorded_target, target_is_reserved
     # Include unresolved reservations even if their batch is already terminal.
     reserved = {r.run_id for r in db.query(DeviceReservation)}
     rows = db.query(AppRegressionRun).filter(
         (AppRegressionRun.status == "running") | AppRegressionRun.run_id.in_(reserved))
     for run in rows:
         payload = run.payload or {}
-        if any(_recorded_target(db, payload, sn).get("node_id") == node_id
+        if any((target_is_reserved(payload, sn) or run.status not in {"running", "queued"})
+               and _recorded_target(db, payload, sn).get("node_id") == node_id
                for sn in payload.get("sns") or [payload.get("sn") or run.sn]):
             return True
     # Unknown IDE effects remain blocking until the existing review path resolves them.

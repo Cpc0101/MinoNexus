@@ -5,12 +5,15 @@ import time
 from mino_nexus.resources.run_budget import deadline, remaining  # noqa: F401
 
 
-def start_attempt(run_id, case):
+from mino_nexus.contract.batch_policy import SCOUT_ADMISSION_WAIT_SECONDS
+
+
+def start_attempt(run_id, case, *, scoped_admission=False):
     from mino_nexus.casework import run_store
     from mino_nexus.contract.step_pointer import compute_case_wall_budget_sec
     with run_store._LOCK:
         doc = run_store.get(run_id)
-        if not doc or not run_store.task_is_live(doc):
+        if not doc or not run_store.task_is_live(doc) or run_store.cancel_requested(run_id):
             raise ValueError("task_not_running")
         current = next((row for row in doc.get("cases") or [] if row.get("execution_unit_id") == case.get("execution_unit_id")), None)
         if current is None:
@@ -19,6 +22,15 @@ def start_attempt(run_id, case):
             current["status"] = "running"
             run_store.put(doc)
             return 0
+        if scoped_admission:
+            end = current.get("scout_admission_deadline_at") or time.time() + SCOUT_ADMISSION_WAIT_SECONDS
+            if (doc.get("execution_policy") or {}).get("run_wall_budget_sec"):
+                batch = deadline(doc)
+                end = min(end, batch) if batch else end
+            current.update(scout_admission_deadline_at=end, status="running")
+            run_store.put(doc)
+            case["scout_admission_deadline_at"] = end
+            return end
         end = current.get("attempt_deadline_at") or time.time() + compute_case_wall_budget_sec(current)
         batch = deadline(doc)
         end = min(end, batch) if batch else end
@@ -33,6 +45,7 @@ def expire_runs():
     from mino_nexus.platform.identity import execution_user
     from mino_nexus.casework import run_store
     from mino_nexus.records.write_state import unresolved
+    from mino_nexus.resources.device_admission import public_account_waits, public_waits
     expired = []
     offset = 0
     while True:
@@ -47,9 +60,14 @@ def expire_runs():
                     doc = run_store.get(snapshot["run_id"])
                     if not doc or not run_store.task_is_live(doc):
                         continue
+                    if (public_waits(doc) or public_account_waits(doc)) and not (doc.get("execution_policy") or {}).get("run_wall_budget_sec"):
+                        continue
                     from mino_nexus.resources.scout_record_store import for_task
-                    if for_task(doc["run_id"]):
-                        run_store.cancel_run(doc["run_id"], reason="batch_deadline_exceeded")
+                    records = for_task(doc["run_id"])
+                    if records:
+                        from mino_nexus.resources.scout_receipt_verification import active
+                        if not any(active(record.get("context")) for record in records):
+                            run_store.cancel_run(doc["run_id"], reason="batch_deadline_exceeded")
                         continue
                     for guard in unresolved(doc):
                         guard.update(state="isolated", isolation_reason="batch_deadline_exceeded")

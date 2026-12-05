@@ -37,7 +37,15 @@ jobs:
         run: |
           python -B tools/check_execution_contracts.py
           python -B tools/check_account_lease_diagnostics.py
+          python -B tools/check_atomic_dynamic_accounts.py
+          python -B tools/check_dynamic_account_requeue.py
+          python -B tools/check_dynamic_queue_restart.py
+          python -B tools/check_scout_receipt_verification.py
           python -B tools/check_admission_concurrency.py
+          python -B tools/check_device_queue.py
+          python -B tools/check_declared_account_queue.py
+          python -B tools/check_atomic_resource_bundles.py
+          python -B tools/check_scout_capacity_admission.py
       - name: Check agent quality contracts
         run: python -B tools/check_agent_quality_contracts.py
       - name: Check task-column execution and debug writeback

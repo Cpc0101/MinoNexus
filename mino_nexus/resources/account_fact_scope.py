@@ -21,8 +21,8 @@ def fact_scope(ctx):
         _scope.reset(token)
 
 
-def overlay(db, project_id, account_id, facets):
-    scope = _scope.get()
+def overlay(db, project_id, account_id, facets, *, scope=None):
+    scope = _scope.get() if scope is None else scope
     if scope is None or not all(scope.values()):
         return facets
     rows = db.query(AccountFactCandidate).filter_by(project_id=project_id, account_id=account_id,

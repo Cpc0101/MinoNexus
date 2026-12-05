@@ -153,8 +153,8 @@ def _full_guide() -> dict[str, Any]:
             },
             {
                 "name": "让 Scout 跑整份脚本",
-                "tools": ["case_list", "device_list", "case_run", "task_get"],
-                "then": "case_run 的 revision 传已 push 的 commit。执行与汇报使用 agent 技能 run-test-cases。",
+                "tools": ["case_list", "device_list", "case_run", "task_snapshot", "task_wait"],
+                "then": "case_run 的 revision 传已 push 的 commit。兼容设备 executable=true 可立即调度，queueable=true 可提交一次后原地排队。保留原 task_id；waiting_resources 是等待、不是拒绝，空闲的独立设备可以先执行。Nexus 在资源可用后自动下发，不需要 Agent 反复查询或重提。按需读取同任务的状态或按版本等待；接单不代表正式通过。",
             },
             {
                 "name": "让节点安装渠道程序",
@@ -200,7 +200,7 @@ def _full_guide() -> dict[str, Any]:
         "先锁定原文全集、输入素材要求与账号资源，再在Scout用case.flow.validate_inputs核验输入；"
         "公共环境阻塞用case.flow.require(name, probe, shared=True)保存一次真实失败证据。"
         "代表性debug路径验证后关闭调试取得停止证据，固定完整commit，使用case_run.case_matrix正式派单，Web并发先2–4。"
-        "run_wall_budget_sec、case_wall_budget_sec和phase_budgets分别控制任务/单例/阶段；自动任务预算在准入事务按实际保留lane冻结，不用短超时冒充成功。"
+        "queue_timeout_sec独立限制Nexus资源排队（默认900秒、超时不派发）；run_wall_budget_sec、case_wall_budget_sec和phase_budgets分别控制任务/单例/阶段；自动任务预算在准入事务按实际保留lane冻结，不用短超时冒充成功。"
         "只读报告先task_snapshot，活跃任务用task_wait(after_version=version,timeout_sec=20)；调试已派发命令用debug_case_wait(terminal_only=true,client_request_id=原请求)，"
         "wait超时不取消、不重复execute，不用shell sleep轮询。缺工具时回退原只读status，不能重复派单。"
         "session_network分页读取脱敏网络证据，curl仅导出不执行，capture_gap/body_omitted不是完整回执。"

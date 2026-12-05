@@ -30,13 +30,19 @@ def main():
             assert records.web_stop_proof_valid(row, proof), proof
             row['context']['resource_stop'] = proof
             assert records.stop_evidence_confirmed(row)
-            assert not records.release_evidence_confirmed(row), 'Stop evidence alone must not bypass atomic resolution'
+            snapshot = deepcopy(row)
+            assert records.release_evidence_confirmed(row), 'Validated stop proof makes the row eligible for atomic settlement'
+            assert row == snapshot and 'resource_resolution' not in row['context']
             assert records.web_stop_recovery_candidate(row), 'Timeout without cancel_requested must be scanned'
             altered = deepcopy(proof)
             altered['resource_stop']['process_tree_stop']['process_tree_stopped'] = False
             assert not records.web_stop_proof_valid(row, altered)
+            scoped_row = deepcopy(row)
+            scoped_row['context'].update(scoped_store=True, record_store_id='a' * 32)
+            assert not records.web_stop_proof_valid(scoped_row, {**proof, 'record_store_id': 'b' * 32})
+            assert records.web_stop_proof_valid(scoped_row, {**proof, 'record_store_id': 'a' * 32})
             assert row['summary'] == summary
-        print('PASS: native Chromium stop JSON -> Nexus sealed-event audit -> recovery eligibility; atomic release still required; UNKNOWN unchanged')
+        print('PASS: Scout stop JSON -> Nexus sealed-event audit -> identity-bound recovery eligibility; UNKNOWN unchanged')
     print('No production DB, historical task, or business action was modified.')
 
 

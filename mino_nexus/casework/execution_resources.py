@@ -74,6 +74,13 @@ def renew(request):
                                                    owner_user_id=request["owner"]).all()
         receipt = next((row for row in receipts if (row.context or {}).get("resource_request", {}).get("attempt_id") == request["attempt_id"]), None)
         durable = bool(receipt and receipt.status in {"queued", "running"})
+        if durable:
+            from mino_nexus.resources.scout_receipt_verification import active
+            context = receipt.context or {}
+            if active(context) or (not receipt.summary_version and context.get("scoped_store")
+                                   and (context.get("submission_fence") or {}).get("outstanding") is True):
+                # Lack of a receipt is not evidence of lease loss or permission to cancel/release resources.
+                return True
         if receipt:
             saved = (receipt.context or {}).get("resource_request") or {}
             request["resource_epochs"] = saved.get("resource_epochs") or request.get("resource_epochs")
@@ -146,8 +153,18 @@ def heartbeat(request):
 
 def release(run_id, sn="", *, attempt_id=""):
     from mino_nexus.records.write_state import protected
+    from mino_nexus.models.scout_record import ScoutRecord
+    from mino_nexus.resources.accounts.admission import release_predeclared
+    released = False
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
+        if attempt_id:
+            dispatched = db.query(ScoutRecord).filter_by(task_id=run_id)
+            if sn:
+                dispatched = dispatched.filter_by(sn=sn)
+            if any((entry.context or {}).get("resource_request", {}).get("attempt_id") == attempt_id
+                   for entry in dispatched):
+                return False  # The durable stop settlement owns this exact attempt.
         query = db.query(ExecutionResource).filter_by(run_id=run_id)
         if sn:
             query = query.filter_by(sn=sn)
@@ -163,6 +180,9 @@ def release(run_id, sn="", *, attempt_id=""):
                 row.state = "isolated"
             else:
                 row.state = "released"
+                if attempt_id:
+                    released = release_predeclared(db, row) or released
+    return released
 
 
 def assert_current(run_id, sn, *, db):

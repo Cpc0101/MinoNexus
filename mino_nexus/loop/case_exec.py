@@ -161,6 +161,60 @@ def _record_case_preflight_fail(
         SLog.w(TAG, f"preflight session log failed {stream_id}: {exc!r}")
 
 
+def _await_declared_account(doc, case, request, target):
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.resources.accounts.admission import WAIT_REASONS, account_gate, claim_predeclared
+    from mino_nexus.resources.run_budget import remaining
+    from mino_nexus.resources.device_admission import bundle_group_for
+
+    group = bundle_group_for(doc, request["sn"])
+    if group:
+        from mino_nexus.casework.bundle_resources import wait_turn
+        return wait_turn(doc, group, case, request, target)
+
+    rid, sn, unit = doc["run_id"], request["sn"], case["execution_unit_id"]
+    waiting = case.get("account_admission_wait") or ""
+    while not run_store.task_cancelled(rid):
+        fresh = run_store.get(rid) or {}
+        if (fresh.get("execution_policy") or {}).get("run_wall_budget_sec") and remaining(fresh) == 0:
+            return False, "batch_deadline_exceeded"
+        with session_scope() as db:
+            reason = account_gate(db, fresh, case)
+        if not reason:
+            if waiting:
+                run_store.resume_account_execution_budget(rid)
+            ok, failure = claim_predeclared(fresh, case, request, target)
+            if ok:
+                return True, ""
+            with session_scope() as db:
+                reason = account_gate(db, fresh, case)
+            if not reason and failure in {"resource_account_lease_held", "account_slot_scope_mismatch"}:
+                reason = "account_occupied"
+            reason = reason or failure
+        if reason not in WAIT_REASONS:
+            return False, reason
+        if waiting != reason:
+            run_store.patch_case(rid, case["case_id"], target_sn=sn, execution_unit_id=unit,
+                                 account_admission_wait=reason)
+            waiting = reason
+        run_store.wait_resource_change()
+    return False, "task_cancelled"
+
+
+def _unit_attempts(run_id, cases):
+    for sequence, original in enumerate(cases):
+        case = original
+        while True:
+            yield sequence, case
+            doc = run_store.get(run_id) or {}
+            newer = next((item for item in doc.get("cases") or []
+                          if item.get("execution_unit_id") == case.get("execution_unit_id")), {})
+            if (not run_store.task_is_live(doc) or not newer.get("dynamic_account_retry")
+                    or newer.get("report_run_id") == case.get("report_run_id")):
+                break
+            case = newer
+
+
 def _run_case_list(
     *,
     run_id: str,
@@ -178,8 +232,9 @@ def _run_case_list(
 
     env_brief = str(doc.get("env_brief") or "")
     continuity_by_sn: dict = {}
-    for case_seq, case in enumerate(cases):
-        if case.get("status") not in {None, "pending", "running"}:
+    for case_seq, case in _unit_attempts(run_id, cases):
+        doc = run_store.get(run_id) or doc
+        if case.get("status") not in {None, "pending", "queued", "running"}:
             continue
         if not _task_still_running(run_id):
             break
@@ -188,6 +243,27 @@ def _run_case_list(
         if record:
             from mino_nexus.loop.scout_record_tasks import wait_attempt
             wait_attempt(record)
+            from mino_nexus.resources.device_admission import bundle_group_for
+            group = bundle_group_for(doc, case.get("sn") or doc.get("sn"))
+            if group:
+                from mino_nexus.casework.bundle_resources import release_turn
+                release_turn(run_id, group, case["execution_unit_id"])
+            continue
+        if case.get("status") == "queued":
+            sn = str(case.get("sn") or doc.get("sn") or "")
+            unit = str(case.get("execution_unit_id") or "")
+            reason = "durable_scout_record_missing"
+            with run_store._LOCK:
+                latest = run_store.get(run_id)
+                if run_store.task_is_live(latest):
+                    latest.setdefault("write_safety", {})["missing-record:" + unit] = {
+                        "state": "isolated", "sn": sn, "case_id": case["case_id"], "execution_unit_id": unit,
+                        "attempt_id": case.get("attempt_id") or "", "reason_code": reason, "stop_confirmed": False,
+                    }
+                    run_store.put(latest)
+                    run_store.patch_case(run_id, case["case_id"], target_sn=sn, execution_unit_id=unit,
+                                         status="blocked", execution_started="unknown", resource_isolated=True,
+                                         reason_code=reason, summary="原 Scout 索引缺失，未重发，保留资源隔离")
             continue
         if run_store.cancel_requested(run_id):
             run_store.patch_case(run_id, str(case.get("case_id") or ""), target_sn=str(case.get("sn") or ""),
@@ -223,15 +299,16 @@ def _run_case_list(
         from mino_nexus.platform.llm import dispatch_log
         dispatch_log.bind(task_id=run_id, case_id=cid, case_step_index=0,
                           session_id=str(case.get("report_run_id") or run_store.report_run_id(run_id, cid, sn=sn, coverage=str(case.get("coverage") or ""))))
-        run_store.patch_case(run_id, cid, target_sn=sn, status="running", execution_unit_id=str(case.get("execution_unit_id") or ""))
-        emit_testing_task({
-            "event": "case_running",
-            "run_id": run_id,
-            "task_id": run_id,
-            "case_id": cid,
-            "sn": sn,
-            "app_id": str(doc.get("app_id") or ""),
-        })
+        def mark_running():
+            run_store.patch_case(run_id, cid, target_sn=sn, status="running",
+                                 execution_unit_id=str(case.get("execution_unit_id") or ""), account_admission_wait="")
+            emit_testing_task({"event": "case_running", "run_id": run_id, "case_id": cid,
+                               "sn": sn, "app_id": str(doc.get("app_id") or "")})
+        from mino_nexus.resources.device_admission import bundle_group_for
+        bundle_group = bundle_group_for(doc, sn)
+        pinned = bool(bundle_group or case.get("admission_account_id"))
+        if not pinned:
+            mark_running()
         from mino_nexus.runtime.session_gate import ensure_case_scene
 
         scene = ensure_case_scene(case)
@@ -341,10 +418,17 @@ def _run_case_list(
 
             repo = get_repo(project_id) if project_id and doc.get("execution_kind") != "debug" else {}
             with admission(doc, case, project_id=project_id, package=package, platform=platform) as resource_attempt:
-                ok, lease_err = (True, "") if case.get("script_path") else ensure_case_account_lease(
-                    run_id, app_id=app_id, env_profile=str(doc.get("env_profile") or "test"),
-                    platform=platform, target_package=package, case=case, scene=scene,
-                    plugin_user_id=str(doc.get("plugin_user_id") or ""))
+                if pinned:
+                    ok, lease_err = _await_declared_account(doc, case, resource_attempt, target)
+                    if ok:
+                        mark_running()
+                    elif lease_err == "task_cancelled":
+                        continue
+                else:
+                    ok, lease_err = (True, "") if case.get("script_path") else ensure_case_account_lease(
+                        run_id, app_id=app_id, env_profile=str(doc.get("env_profile") or "test"),
+                        platform=platform, target_package=package, case=case, scene=scene,
+                        plugin_user_id=str(doc.get("plugin_user_id") or ""))
                 if ok and not resource_attempt["claimed"]:
                     ok = claim_without_account()
                     lease_err = resource_attempt.get("reason") or "" if not ok else ""
@@ -354,7 +438,11 @@ def _run_case_list(
                 detail = resource_attempt.get("reason_detail") if isinstance(resource_attempt.get("reason_detail"), dict) else {}
                 coarse = str(resource_attempt.get("reason") or "")
                 holder = str(detail.get("holder_run_id") or detail.get("resource_key") or "")
-                reason = lease_err or "租号失败"
+                from mino_nexus.resources.queue_deadline import QUEUE_TIMEOUT, QUEUE_TIMEOUT_SUMMARY
+                if code == QUEUE_TIMEOUT:
+                    reason = ("动态账号重排队超时，未再次派发" if case.get("dynamic_account_retry") else QUEUE_TIMEOUT_SUMMARY)
+                else:
+                    reason = lease_err or "租号失败"
                 if resource_attempt.get("reason_code"):
                     reason = f"资源组合准入：{code}"
                     if coarse and coarse != code:
@@ -372,7 +460,7 @@ def _run_case_list(
                     reason_detail=detail or None,
                 )
                 run_store.patch_case(run_id, cid, target_sn=sn, status="blocked", execution_started="no", failure_stage="admission", summary=reason, error=reason,
-                    reason_code=code, reason_detail=detail or None, **_case_trace_fields(run_id, case), execution_unit_id=str(case.get("execution_unit_id") or ""))
+                    reason_code=code, reason_detail=detail or None, account_admission_wait="", **_case_trace_fields(run_id, case), execution_unit_id=str(case.get("execution_unit_id") or ""))
                 emit_testing_task({
                     "event": "case_finished",
                     "run_id": run_id,
@@ -393,6 +481,7 @@ def _run_case_list(
 
                 lc = _LeaseCtx()
                 lc.app_id, lc.run_id, lc.case_id, lc.sn = app_id, run_id, cid, sn
+                lc.session_id = case.get("report_run_id") or ""
                 rows, _ = restore_leases_for_run(lc, run_id)
                 row = next((item for item in rows if str(item.get("slot") or "default") == "default"), rows[0] if rows else None)
                 if isinstance(row, dict):
@@ -424,7 +513,15 @@ def _run_case_list(
             })
             next_case = cases[case_seq + 1] if case_seq + 1 < len(cases) else None
             from mino_nexus.casework.execution_policy import start_attempt
-            start_attempt(run_id, case)
+            scoped_admission = False
+            if platform == "web" and case.get("script_path") and "resource_queue" in doc:
+                from mino_nexus.core.protocol import SCRIPT_STORE_FEATURE
+                from mino_nexus.loop.scout_record_tasks import _supports_admission_feature
+                from mino_nexus.resources.node_registry import get_registry
+                node, _ = get_registry().resolve(sn)
+                scoped_admission = (getattr(node, "record_api_version", 0) == 1
+                                    and _supports_admission_feature(node, SCRIPT_STORE_FEATURE))
+            start_attempt(run_id, case, scoped_admission=scoped_admission)
             result = None
             with heartbeat(resource_attempt):
                 from mino_nexus.loop.script_dispatch import dispatch_script_case
@@ -434,6 +531,8 @@ def _run_case_list(
                     provider_id=provider_id, cancel_check=lambda: run_store.task_cancelled(run_id),
                     case_seq=case_seq, platform=platform, project_id=project_id, repo=repo,
                 )
+            if result.get("resource_requeued"):
+                continue
             doc = run_store.get(run_id) or doc
             env_brief = str(doc.get("env_brief") or env_brief)
             run_store.patch_case(
@@ -505,72 +604,97 @@ def _run_case_list(
                 # A post-claim exception can escape before device_held is copied.
                 # The attempt id is durable, so settle that exact allocation; the
                 # release ledger still isolates expired or unknown-write rows.
-                release_bundle(run_id, sn, attempt_id=attempt_id)
+                if release_bundle(run_id, sn, attempt_id=attempt_id):
+                    run_store.notify_resource_change()
                 release_device_lease(sn, str(package or ""), run_id, attempt_id=attempt_id)
+            if bundle_group:
+                from mino_nexus.casework.bundle_resources import release_turn
+                release_turn(run_id, bundle_group, case["execution_unit_id"])
 
 
-@owned_job()
+@owned_job(single_instance=True)
 def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id: str) -> None:
     doc = run_store.get(run_id)
     if not doc or not run_store.task_is_live(doc):
         return
     try:
+        from collections import defaultdict
+        from queue import Empty, Queue
+
         from mino_nexus.casework.resource_transition import mark_web_run_devices
+        from mino_nexus.loop.step_pointer import compute_case_wall_budget_sec
+        from mino_nexus.resources.run_budget import remaining
 
-        from mino_nexus.resources.scout_record_store import for_task
-        if not for_task(run_id):
-            mark_web_run_devices(run_id, "guest", source="task_start", package=package, doc=doc)
-        cases = [case for case in doc.get("cases") or [] if case.get("status") in {None, "pending", "running"}]
-        list_kwargs = {
-            "run_id": run_id,
-            "package": package,
-            "playbook": playbook,
-            "provider_id": provider_id,
-            "doc": doc,
-        }
-        from queue import Queue, Empty
-        queues = {}
-        for case in cases:
-            target = str(case.get("sn") or doc.get("sn") or "")
-            queues.setdefault(target, []).append(case)
+        targets = defaultdict(list)
+        for case in doc.get("cases") or []:
+            if case.get("status") in {None, "pending", "queued", "running"}:
+                targets[str(case.get("sn") or doc.get("sn") or "")].append(case)
+        queue = doc.get("resource_queue")
+        groups = ({group: entry["sns"] for group, entry in queue.items()}
+                  if isinstance(queue, dict) else {sn: [sn] for sn in targets})
         threads: list[threading.Thread] = []
-        worker_errors = []
+        worker_errors: list[str] = []
 
-        def sequential(subset):
+        def run_group(group, sns):
             try:
-                _run_case_list(cases=subset, **list_kwargs)
+                current = run_store.wait_for_resource_group(run_id, group)
+                if current is None:
+                    from mino_nexus.resources.queue_deadline import QUEUE_TIMEOUT, QUEUE_TIMEOUT_SUMMARY
+                    latest = run_store.get(run_id) or {}
+                    timed_out = (latest.get("resource_queue") or {}).get(group, {}).get("state") == "expired"
+                    if not run_store.cancel_requested(run_id) and (timed_out or remaining(latest) == 0):
+                        for sn in sns:
+                            for case in targets[sn]:
+                                run_store.patch_case(run_id, case["case_id"], target_sn=sn,
+                                    execution_unit_id=case["execution_unit_id"], status="blocked",
+                                    execution_started="no", failure_stage="admission",
+                                    reason_code=QUEUE_TIMEOUT if timed_out else "batch_deadline_exceeded",
+                                    summary=QUEUE_TIMEOUT_SUMMARY if timed_out else "等待设备期间批次截止，本条未执行")
+                    return
+                kwargs = dict(run_id=run_id, package=package, playbook=playbook,
+                              provider_id=provider_id, doc=current)
+                from mino_nexus.resources.scout_record_store import for_task
+                recorded_sns = {record["sn"] for record in for_task(run_id)}
+                for sn in sns:
+                    subset = targets[sn]
+                    if not subset or not _task_still_running(run_id):
+                        continue
+                    bundled = (queue or {}).get(group, {}).get("mode") == "bundle"
+                    if sn not in recorded_sns and not bundled:
+                        mark_web_run_devices(run_id, "guest", source="task_start", package=package,
+                                             doc={**current, "sn": sn, "sns": [sn]})
+                    platform = str((current.get("platforms_by_sn") or {}).get(sn) or current.get("platform") or "")
+                    if platform != "web" or bundled:
+                        # Aliases of one physical resource group share a single worker.
+                        _run_case_list(cases=subset, **kwargs)
+                        continue
+                    pending = Queue()
+                    for case in sorted(subset, key=compute_case_wall_budget_sec, reverse=True):
+                        pending.put(case)
+
+                    def consume():
+                        try:
+                            while _task_still_running(run_id):
+                                case = pending.get_nowait()
+                                _run_case_list(cases=[case], **kwargs)
+                        except Empty:
+                            return
+                        except Exception as exc:
+                            worker_errors.append(type(exc).__name__ + ": " + str(exc)[:200])
+
+                    workers = [user_thread(target=consume, daemon=True, name=f"case-run-{run_id}-{sn}-{index}")
+                               for index in range(_web_workers_for(run_id, sn, subset, current))]
+                    for worker in workers:
+                        worker.start()
+                    for worker in workers:
+                        worker.join()
+                if isinstance(queue, dict):
+                    run_store.release_finished_resource_group(run_id, group)
             except Exception as exc:
-                worker_errors.append(type(exc).__name__ + ': ' + str(exc)[:200])
+                worker_errors.append(type(exc).__name__ + ": " + str(exc)[:200])
 
-        def consume(pending):
-            while _task_still_running(run_id):
-                try:
-                    case = pending.get_nowait()
-                except Empty:
-                    return
-                try:
-                    _run_case_list(cases=[case], **list_kwargs)
-                except Exception as exc:
-                    worker_errors.append(type(exc).__name__ + ": " + str(exc)[:200])
-                    return
-                finally:
-                    pending.task_done()
-
-        for sn, subset in queues.items():
-            platform = str((doc.get("platforms_by_sn") or {}).get(sn) or doc.get("platform") or "")
-            if platform != "web":
-                # Native device continuity stays inside its sequential list.
-                t = user_thread(target=sequential, args=(subset,),
-                                daemon=True, name=f"case-run-{run_id}-{sn}")
-                threads.append(t)
-                continue
-            pending = Queue()
-            from mino_nexus.loop.step_pointer import compute_case_wall_budget_sec
-            for case in sorted(subset, key=compute_case_wall_budget_sec, reverse=True):
-                pending.put(case)
-            for index in range(_web_workers_for(run_id, sn, subset, doc)):
-                threads.append(user_thread(target=consume, args=(pending,), daemon=True,
-                                           name=f"case-run-{run_id}-{sn}-{index}"))
+        for group, sns in groups.items():
+            threads.append(user_thread(target=run_group, args=(group, sns), daemon=True, name=f"case-run-{run_id}-{group}"))
         for t in threads:
             t.start()
         for t in threads:
@@ -616,22 +740,20 @@ def _release_completed_run(run_id, doc, package):
     from mino_nexus.casework.resource_transition import mark_web_run_devices
 
     from mino_nexus.casework.run_write_safety import protected
+    from mino_nexus.resources.device_admission import target_is_reserved
 
     from mino_nexus.resources.scout_record_store import for_task
+    sns = [sn for sn in (latest.get("sns") or [latest.get("sn")]) if sn and target_is_reserved(latest, sn)]
     if not protected(run_id) and not for_task(run_id):
         mark_web_run_devices(
             run_id,
             "logged_out",
             source="task_end",
             package=str((latest or doc or {}).get("package") or package or ""),
-            doc=latest if isinstance(latest, dict) else doc,
+            doc={**latest, "sn": sns[0] if sns else "", "sns": sns},
         )
     release_run_lease(run_id, app_id=app_id)
     release_device_leases_for_run(run_id)
-    sns = list(latest.get("sns") or [])
-    head = str(latest.get("sn") or "").strip()
-    if head and head not in sns:
-        sns = [head, *sns]
     release_devices_for_run(
         run_id,
         sns=sns,

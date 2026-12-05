@@ -237,11 +237,11 @@ def evaluate(row: dict, *, app: dict | None = None, surface="", profile="", head
             out["target_env_profile"] = channel.get("env_profile") or ""
         except (ValueError, KeyError) as exc:
             code, reason = "app_incompatible", str(exc)
-    if not code and not (allow_queue and platform == "web" and headless):
+    if not code and not allow_queue:
         busy = busy_for(row, headless=headless)
         if busy:
             code, reason = "busy", "设备或共享桌面繁忙，请等待当前任务结束"
-    out.update(executable=not bool(code), blocking_code=code, blocked_reason=reason)
+    out.update(executable=not bool(code), queueable=code == "busy", blocking_code=code, blocked_reason=reason)
     return out
 
 
@@ -260,8 +260,11 @@ def select(app: dict, sns: list[str], **kwargs) -> tuple[list[str], dict[str, di
     roster = {r["sn"]: r for r in ui_devices()}
     if not sns:
         # Desktop selection is always explicit, never choose a different PC.
-        candidates = [evaluate(r, app=app, **kwargs) for r in roster.values() if r.get("platform") not in {"desktop", "mac", "win"}]
+        candidates = [evaluate(r, app=app, **{**kwargs, "allow_queue": False}) for r in roster.values()
+                      if r.get("platform") not in {"desktop", "mac", "win"}]
         sns = [r["sn"] for r in candidates if r["executable"]][:1]
+        if not sns and kwargs.get("allow_queue"):
+            sns = [r["sn"] for r in candidates if r.get("blocking_code") == "busy"][:1]
     if not sns:
         raise ValueError("没有兼容且就绪的执行设备，请在 Workbench 选择设备")
     targets = {}

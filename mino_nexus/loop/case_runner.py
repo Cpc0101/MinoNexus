@@ -16,6 +16,7 @@ from mino_nexus.resources import app_automation as aas
 from mino_nexus.resources import project_store as ps
 from mino_nexus.casework import run_store
 from mino_nexus.resources import ui_devices
+from mino_nexus.resources.queue_deadline import DEFAULT_QUEUE_TIMEOUT_SEC, MAX_QUEUE_TIMEOUT_SEC
 from mino_nexus.platform.llm.client import resolve_regression_provider
 from mino_nexus.core.log import SLog
 from mino_nexus.loop.observe.agent_stream import emit_testing_task
@@ -117,6 +118,7 @@ def run_cases(
     case_matrix: Optional[dict[str, Any]] = None,
     case_wall_budget_sec: int = 0,
     run_wall_budget_sec: int = 0,
+    queue_timeout_sec: int = DEFAULT_QUEUE_TIMEOUT_SEC,
     max_parallelism: int = 0,
     phase_budgets: Optional[dict[str, int]] = None,
     source_context: Optional[dict[str, Any]] = None,
@@ -190,6 +192,8 @@ def run_cases(
         raise ValueError("case_wall_budget_invalid")
     if type(run_wall_budget_sec) is not int or not 0 <= run_wall_budget_sec <= 86400:
         raise ValueError("run_wall_budget_invalid")
+    if type(queue_timeout_sec) is not int or not 1 <= queue_timeout_sec <= MAX_QUEUE_TIMEOUT_SEC:
+        raise ValueError("queue_timeout_invalid")
     if type(max_parallelism) is not int or not 0 <= max_parallelism <= 64:
         raise ValueError("run_parallelism_invalid")
     from mino_nexus.core.protocol import validate_phase_budgets
@@ -219,7 +223,7 @@ def run_cases(
         "requirement_id": requirement_id, "release_id": release_id, "slot_id": slot_id,
         "provider_id": provider_id, "playwright_headless": playwright_headless, "env_profile": env_profile,
         "env_surface": env_surface, "action_scheme": action_scheme, "execution_mode": execution_mode, "expected_build": expected_build,
-        "revision": revision, "workflow_id": workflow_id, "plan_part_id": plan_part_id, **({"rerun_request_id": rerun_request_id, "rerun_base_run_id": rerun_base_run_id} if rerun_request_id or rerun_base_run_id else {}), "script_targets": targets, "case_inputs": case_inputs, "case_matrix": case_matrix, "case_wall_budget_sec": case_wall_budget_sec, "run_wall_budget_sec": run_wall_budget_sec, "max_parallelism": max_parallelism, "phase_budgets": phase_budgets, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
+        "revision": revision, "workflow_id": workflow_id, "plan_part_id": plan_part_id, **({"rerun_request_id": rerun_request_id, "rerun_base_run_id": rerun_base_run_id} if rerun_request_id or rerun_base_run_id else {}), "script_targets": targets, "case_inputs": case_inputs, "case_matrix": case_matrix, "case_wall_budget_sec": case_wall_budget_sec, "run_wall_budget_sec": run_wall_budget_sec, **({"queue_timeout_sec": queue_timeout_sec} if queue_timeout_sec != DEFAULT_QUEUE_TIMEOUT_SEC else {}), "max_parallelism": max_parallelism, "phase_budgets": phase_budgets, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
     if client_request_id:
         from mino_nexus.core.database import session_scope
         from mino_nexus.models.run_admission import RunAdmission
@@ -291,7 +295,7 @@ def run_cases(
 
     from mino_nexus.resources.device_targets import select
     device_sns, device_targets = select(app, device_sns, surface=env_surface, profile=env_profile,
-                                        headless=playwright_headless, action_scheme=action_scheme, allow_queue=False)
+                                        headless=playwright_headless, action_scheme=action_scheme, allow_queue=not debug)
     platforms_by_sn = {dsn: str(device_targets[dsn]["platform"]) for dsn in device_sns}
     mark("devices")
     task_platform = platform
@@ -438,7 +442,7 @@ def run_cases(
         "execution_policy": {"version": 1, "batch_deadline_at": 0 if debug else time.time() + batch_budget,
             "batch_budget_seconds": batch_budget, "cleanup_seconds": 10,
             "case_wall_budget_sec": case_wall_budget_sec, "run_wall_budget_sec": run_wall_budget_sec,
-            "max_parallelism": parallelism, "phase_budgets": phase_budgets},
+            "max_parallelism": parallelism, "phase_budgets": phase_budgets, "queue_timeout_sec": queue_timeout_sec},
         "task_id": run_id,
         "engine": "agent",
         "execution_mode": execution_mode,
@@ -470,6 +474,7 @@ def run_cases(
         "model_name": (provider or {}).get("model") or "",
         "playwright_headless": bool(playwright_headless),
         "status": "running",
+        **({"resource_queue": {}} if not debug else {}),
         "started_at": _now(),
         "finished_at": None,
         "cases": seeded,
@@ -491,6 +496,7 @@ def run_cases(
     persisted = run_store.put(doc)
     if persisted.get("run_id") != run_id:
         return run_store.to_task_json(persisted)
+    doc = persisted
     mark("persisted")
     doc["boot_ms"] = phases[-1][1] if phases else 0
     doc["boot_phases"] = [{"name": name, "ms": ms} for name, ms in phases]
@@ -527,7 +533,7 @@ def run_cases(
         name=f"case-run-{run_id}",
     )
     worker.start()
-    if not async_exec:
+    if not async_exec and not any(entry["state"] == "waiting" for entry in (doc.get("resource_queue") or {}).values()):
         worker.join(timeout=600)
         latest = run_store.get(run_id) or doc
         return run_store.to_task_json(latest)

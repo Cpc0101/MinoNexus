@@ -1,10 +1,11 @@
 """CaseRunner：启动、取消、重跑任务。会话轨迹的读接口在 rObserve。"""
 from __future__ import annotations
 
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from mino_nexus.resources.device_admission import ResourceBusy
+from mino_nexus.resources.queue_deadline import DEFAULT_QUEUE_TIMEOUT_SEC, MAX_QUEUE_TIMEOUT_SEC
 from pydantic import BaseModel, ConfigDict, Field
 
 from mino_nexus.resources import project_store as ps
@@ -212,6 +213,7 @@ class RunRequest(BaseModel):
     # stuck product cannot consume the whole batch window.
     case_wall_budget_sec: int = Field(default=0, ge=0, le=86400)
     run_wall_budget_sec: int = Field(default=0, ge=0, le=86400)
+    queue_timeout_sec: int = Field(default=DEFAULT_QUEUE_TIMEOUT_SEC, ge=1, le=MAX_QUEUE_TIMEOUT_SEC, strict=True)
     max_parallelism: int = Field(default=0, ge=0, le=64)
     phase_budgets: dict[str, int] = Field(default_factory=dict)
 
@@ -358,6 +360,7 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
             case_matrix=body.case_matrix,
             case_wall_budget_sec=body.case_wall_budget_sec,
             run_wall_budget_sec=body.run_wall_budget_sec,
+            queue_timeout_sec=body.queue_timeout_sec,
             max_parallelism=body.max_parallelism,
             phase_budgets=body.phase_budgets,
             source_context=body.source_context,
@@ -365,7 +368,7 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
             quality_baseline_id=body.quality_baseline_id,
             quality_context_id=body.quality_context_id,
         )
-        return ok(snapshot, msg="AI-led 回归任务已启动")
+        return ok(snapshot, msg="回归任务已接单")
     except (cr.DeviceBusy, ResourceBusy) as exc:
         raise HTTPException(status_code=409, detail=_busy_detail(exc)) from exc
     except cr.WebSlotFull as exc:
@@ -635,6 +638,8 @@ def cancel_task(task_id: str, _sess: dict = Depends(current_session)):
     head = str(doc.get("sn") or "").strip()
     if head and head not in sns:
         sns = [head, *sns]
+    from mino_nexus.resources.device_admission import target_is_reserved
+    sns = [sn for sn in sns if target_is_reserved(doc, sn)]
     release_devices_for_run(
         task_id,
         sns=sns,
@@ -660,6 +665,60 @@ def task_write_safety(task_id: str, _sess: dict = Depends(current_session)):
         return ok(status(task_id))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="任务不存在") from exc
+
+
+class ReceiptClosureEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    stop_ref: str = Field(min_length=3, max_length=500)
+    stop_finding: str = Field(min_length=3, max_length=2000)
+    write_ref: str = Field(min_length=3, max_length=500)
+    write_finding: str = Field(min_length=3, max_length=2000)
+    write_outcome: Literal["no_write", "committed", "not_committed", "mixed_resolved"]
+
+
+class ReceiptClosureRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    attempt_id: str = Field(min_length=1, max_length=200)
+    evidence: ReceiptClosureEvidence
+
+
+class ReceiptClosureApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    review_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    stopped: bool = Field(strict=True)
+    writes_resolved: bool = Field(strict=True)
+
+
+def _receipt_closure_call(operation, *args, **kwargs):
+    try:
+        return ok(operation(*args, **kwargs))
+    except (ValueError, PermissionError) as exc:
+        code = str(exc)
+        status = 404 if code == "record_not_found" else 403 if isinstance(exc, PermissionError) else 409
+        raise HTTPException(status_code=status, detail={"reason_code": code}) from exc
+
+
+def _receipt_closure_admin(sess: dict) -> bool:
+    from mino_nexus.platform.auth_store import is_admin_role
+    return is_admin_role(str(sess.get("role") or ""))
+
+
+@router.get("/tasks/{task_id}/receipt-closures/{session_id}")
+def get_receipt_closure(task_id: str, session_id: str, _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.scout_receipt_closure import inspect
+    return _receipt_closure_call(inspect, task_id, session_id, admin=_receipt_closure_admin(_sess))
+
+
+@router.post("/tasks/{task_id}/receipt-closures/{session_id}")
+def submit_receipt_closure(task_id: str, session_id: str, body: ReceiptClosureRequest, _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.scout_receipt_closure import submit
+    return _receipt_closure_call(submit, task_id, session_id, attempt_id=body.attempt_id, evidence=body.evidence.model_dump())
+
+
+@router.post("/tasks/{task_id}/receipt-closures/{session_id}/approve")
+def approve_receipt_closure(task_id: str, session_id: str, body: ReceiptClosureApproval, _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.scout_receipt_closure import approve
+    return _receipt_closure_call(approve, task_id, session_id, admin=_receipt_closure_admin(_sess), **body.model_dump())
 
 
 class ResourceReconcileRequest(BaseModel):

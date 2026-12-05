@@ -772,6 +772,11 @@ Workbench 的完整恢复仍是这三条，助手和 MCP 调用同一路由。`t
 
 ## Web 任务资源核验
 
+原接单回执核验超时的人工收口，与历史 Web 资源核验分开：
+- `GET /case-runner/tasks/{task_id}/receipt-closures/{session_id}` 返回原节点、尝试、设备和账号代次、需对账的写入范围和复核状态。任务所有者可查看；提交后管理员可凭同一路径查看。只返回账号 ID/槽位，不返回凭据。
+- 同路径 `POST` 只允许所有者提交 `{attempt_id,evidence:{stop_ref,stop_finding,write_ref,write_finding,write_outcome}}`。两类引用和核验结论都必填；`write_outcome` 只允许 `no_write`、`committed`、`not_committed`、`mixed_resolved`。提交不会释放。
+- 同路径加 `/approve` 的 `POST` 仅允许另一名管理员提交 `{review_id,stopped:true,writes_resolved:true}`。证据、原执行或资源范围改变时拒绝旧审批；同一有效审批重复提交返回已提交决定，不再次改动资源。资源释放和原尝试收口原子提交，不重发、不改成通过。
+
 `POST /case-runner/tasks/{task_id}/resources/reconcile` 仅任务 owner 可调用，返回最新任务 JSON。必须已结束且为 Web 任务；每个已接受 attempt 的原 Scout 封存记录、当前停止及浏览器关闭证明通过后，按当前摘要版本和租约代次原子释放并保存 resource_resolution。结果未知、原节点离线、版本或代次变化返回明确失败，资源不变；实体设备返回 resource_baseline_required。重复恢复幂等，历史业务结果不改成通过。MCP `task_resource_reconcile({task_id})` 与此接口共用逻辑。
 
 ## 账号数据记录

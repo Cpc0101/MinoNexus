@@ -88,8 +88,9 @@ def handle(node_id: str, req: P.Execute) -> P.Result:
             from mino_nexus.loop.scout_record_tasks import receive
             row = receive(node_id, params)
             return P.Result(run_id=req.run_id, step_idx=req.step_idx, status=P.EventStatus.PASS,
-                            summary="summary persisted", executor_used="nexus",
-                            data={"attempt_id": row["attempt_id"], "ack_version": row["summary_version"]})
+                            summary="manual closure retained" if "ignored_summary_version" in row else "summary persisted",
+                            executor_used="nexus", data={"attempt_id": row["attempt_id"],
+                            "ack_version": row.get("ignored_summary_version", row["summary_version"])})
         admission = _require(node_id, params)
         with admission.lock:
             require_callback_current()
@@ -228,18 +229,33 @@ def _web_auth(admission, cap, params):
 
 def _account(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
     from mino_nexus.resources import scout_record_store
-    from mino_nexus.resources.resource_claim_tx import _claim
+    from mino_nexus.resources.resource_claim_tx import _scout_account_claim
     record = scout_record_store.for_node(admission.session_id, admission.node_id)
     request = (record or {}).get("context", {}).get("resource_request")
     if not request:
         return _account_impl(admission, params)
-    token = _claim.set(request)
+    token = _scout_account_claim.set((admission.session_id, admission.node_id, request["attempt_id"]))
+    from mino_nexus.loop.script_runtime import ScriptAbort
+    from mino_nexus.resources.accounts.lease import leased_account_for_slot, validate_account_slot
+    from mino_nexus.resources.accounts.runtime_wait import selector_capture
+    selector = {} if record["context"].get("dynamic_account_requeue") else None
+    capture_token = selector_capture.set(selector)
     try:
-        result = _account_impl(admission, params)
-        scout_record_store.save_resources(admission.session_id, request)
-        return result
+        return _account_impl(admission, params)
+    except ScriptAbort as exc:
+        if record["context"].get("dynamic_account_requeue") and exc.reason_code in {
+                "resource_account_missing", "resource_account_lease_held", "account_queue_ahead"}:
+            slot = validate_account_slot(params.get("slot"))
+            declared = admission.case.get("admission_account_slots") or {}
+            if (slot not in declared and not (slot == "default" and admission.case.get("admission_account_id"))
+                    and not leased_account_for_slot(admission.ctx, slot)
+                    and scout_record_store.mark_dynamic_account_wait(admission.session_id, admission.node_id,
+                                                                    request["attempt_id"], slot, exc.reason_code, selector)):
+                exc.reason_detail = {**(getattr(exc, "reason_detail", {}) or {}), "dynamic_account_retry_candidate": True}
+        raise
     finally:
-        _claim.reset(token)
+        selector_capture.reset(capture_token)
+        _scout_account_claim.reset(token)
 
 
 def _account_impl(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
@@ -247,6 +263,7 @@ def _account_impl(admission: ScriptAdmission, params: dict[str, Any]) -> dict[st
     from mino_nexus.resources.accounts.lease import (
         account_login_policy,
         lease_scoped_script_account,
+        leased_account_for_slot,
         validate_account_slot,
     )
     from mino_nexus.resources.account_data import validate_data_need, record_request
@@ -270,7 +287,19 @@ def _account_impl(admission: ScriptAdmission, params: dict[str, Any]) -> dict[st
     if prefer is not None and not isinstance(prefer, list):
         raise ValueError("account_requirements_invalid")
 
+    from mino_nexus.resources.accounts.runtime_wait import selector_capture, selectors_for_retry
     selected_case = dict(admission.case)
+    selected_case["_strict_runtime_account"] = selector_capture.get() is not None
+    selected_case["_learned_runtime_account"] = selectors_for_retry(admission.case).get(wanted_slot)
+    pinned = (selected_case.get("admission_account_slots") or {}).get(wanted_slot)
+    if not pinned and wanted_slot == "default":
+        pinned = selected_case.get("admission_account_id")
+    if pinned:
+        current = leased_account_for_slot(admission.ctx, wanted_slot) or {}
+        if str(current.get("id") or current.get("account_id") or "") != pinned:
+            raise ScriptAbort("原准入账号不可用，不更换账号", reason_code="declared_account_lease_unavailable")
+    if pinned and wanted_slot != "default":
+        selected_case.pop("account_requirements", None)
     selected_case["data_requirements"] = data_requirements
     if explicit is not None:
         selected_case["account_requirements"] = explicit

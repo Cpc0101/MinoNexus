@@ -17,6 +17,7 @@ def _size(value):
 
 
 def snapshot(doc, *, status='', phase='', phase_status='', offset=0, limit=20, view='page'):
+    from mino_nexus.resources.device_admission import only_resource_waits, public_account_waits, public_dispatch_waits, public_waits
     if status not in {'', 'pending', 'running', 'pass', 'fail', 'blocked', 'cancelled', 'unknown', 'queued', 'declined', 'skipped', 'failed', 'passed', 'success'}:
         raise ValueError('snapshot_status_invalid')
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 200 or not isinstance(phase, str) or len(phase) > 80:
@@ -25,8 +26,9 @@ def snapshot(doc, *, status='', phase='', phase_status='', offset=0, limit=20, v
         raise ValueError('snapshot_phase_status_invalid' if view in {'summary', 'page'} else 'snapshot_view_invalid')
     selected, counts = [], Counter()
     digest = hashlib.sha256()
+    waits = [*public_waits(doc), *public_account_waits(doc), *public_dispatch_waits(doc)]
     digest.update(json.dumps([doc.get('run_id'), doc.get('status'), doc.get('cancel_requested'),
-                             doc.get('resource_isolated')], default=str).encode())
+                             doc.get('resource_isolated'), waits], default=str).encode())
     for case in doc.get('cases') or []:
         current = str(case.get('status') or 'pending')
         counts[current] += 1
@@ -51,6 +53,8 @@ def snapshot(doc, *, status='', phase='', phase_status='', offset=0, limit=20, v
               'counts': dict(counts), 'total': len(selected), 'items': [], 'next_offset': offset,
               'has_more': offset < len(selected), 'read_only': True, 'view': view,
               'cancel_requested': bool(doc.get('cancel_requested')),
+              'waiting_resources': waits,
+              'resource_wait_only': only_resource_waits(doc, waits),
               'resource_isolated': bool(doc.get('resource_isolated')) or any(bool(case.get('resource_isolated')) for case in doc.get('cases') or [])}
     if activity:
         result.update(sessions_open=activity['sessions_open'], status_issue=activity['status_issue'])
@@ -75,6 +79,8 @@ def snapshot(doc, *, status='', phase='', phase_status='', offset=0, limit=20, v
                                    'and original Scout stop/evidence checks. Resource recovery is not a business verdict.'}
             result['next_action'] = 'task_snapshot(view=page); then original session_record/session_events; '
             result['next_action'] += 'do not replay, reset, or release isolated resources from terminal status'
+        elif result['resource_wait_only']:
+            result['next_action'] = 'Nexus will dispatch the original task when resources are available; no resubmission or repeated polling is required'
         else:
             result['next_action'] = 'task_snapshot(view=page,status=<needed status>,offset=0); then original session evidence as needed'
         return result
@@ -96,8 +102,12 @@ def snapshot(doc, *, status='', phase='', phase_status='', offset=0, limit=20, v
 
 def wait_result(result, after_version):
     changed = result['version'] != after_version
+    next_action = ('task_snapshot(view=page) for changed evidence; retain returned version'
+                   if changed or not result['execution_pending']
+                   else 'wait on the same task/version; do not reread workflow/source/evidence')
+    if result.get('resource_wait_only'):
+        next_action = 'Report the original queued task; Nexus resumes after release without another submission or repeated polling.'
     # Timeouts never return the page again; clients retain their previous evidence.
     return {**result, 'items': [], 'changed': changed,
             'wait_timed_out': not changed and result['execution_pending'],
-            'next_action': ('task_snapshot(view=page) for changed evidence; retain returned version'
-                            if changed or not result['execution_pending'] else 'wait on the same task/version; do not reread workflow/source/evidence')}
+            'next_action': next_action}

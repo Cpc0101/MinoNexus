@@ -928,6 +928,8 @@ def _restore_leases_for_run(
             return [], "account_slot_scope_mismatch"
         requested_session = str(getattr(ctx, "session_id", "") or "").strip()
         if lease.get("session_id") and requested_session and lease["session_id"] != requested_session:
+            if lease.get("admission_unit_id"):
+                continue
             return [], "account_slot_scope_mismatch"
         if lease_expired(lease):
             return [], "resource_account_missing"
@@ -1144,6 +1146,7 @@ def _lease_for_context(
         ai_reasoning=ai_reasoning,
         env_doc=env_doc,
     )
+    from mino_nexus.resources.accounts.runtime_wait import capture, selector_capture
     from mino_nexus.resources.resource_pool import relax_pool_session_for_device_login
 
     requirements = relax_pool_session_for_device_login(requirements)
@@ -1153,10 +1156,10 @@ def _lease_for_context(
         required = list(requirements.get("all") or [])
         requirements["all"] = [clause for clause in required if clause.get("facet") in strict]
         requirements["prefer"] = [clause for clause in required if clause.get("facet") not in strict] + list(requirements.get("prefer") or [])
-        if not requirements["all"] and not requirements["prefer"]:
-            requirements["prefer"] = [{"facet": "health", "op": "eq", "value": "available"}]
     if not (requirements.get("all") or requirements.get("prefer")):
-        return None, "缺少租号需求（用例前置 / requirements）"
+        if selector_capture.get() is None and not (need_facets or {}).get("advisory_business_data"):
+            return None, "缺少租号需求（用例前置 / requirements）"
+        requirements["prefer"] = [{"facet": "health", "op": "eq", "value": "available"}]
 
     prompt = str((params or {}).get("precondition")
                  or (need_facets or {}).get("prompt") or ai_reasoning or "").strip()
@@ -1190,6 +1193,9 @@ def _lease_for_context(
     env_surface = str(getattr(ctx, "env_surface", "") or "")
     holder_sn = str(getattr(ctx, "sn", "") or "").strip()
     excluded_account_ids = _excluded_accounts_for_slot(ctx, slot)
+
+    if selector_capture.get() is not None:
+        capture(ctx, project_id, requirements, env_doc, login_kind=_login_kind_for_ctx(ctx, env_doc, prompt=prompt))
 
     restored, rerr = restore_lease_slot_for_run(ctx, run_id, slot)
     if rerr and rerr != "本 run 无活跃租约":
@@ -1325,9 +1331,11 @@ def _lease_for_context(
     if not accounts and not gmail_alias_lease_enabled(env_doc, ctx) and not phone_pool_lease_enabled(
         env_doc, ctx
     ):
+        if selector_capture.get():
+            return None, "resource_account_missing"
         if ctx is not None and _login_mode_for_ctx(ctx, env_doc, prompt=prompt) != "auto":
             return None, _lease_failure_base(env_doc, ctx, prompt=prompt)
-        return None, "号池为空，请先在项目里添加测试账号"
+        return None, "resource_account_missing" if (need_facets or {}).get("idempotent_slot") else "号池为空，请先在项目里添加测试账号"
 
     _purge_expired_leases(project_id)
     candidate = _pick_row(
@@ -1379,12 +1387,15 @@ def _lease_for_context(
         if identity_clauses:
             from mino_nexus.resources.resource_pool import lease_blocks_other_holder
             for held in list_test_accounts(env_doc, project_id=project_id):
+                if selector_capture.get() is not None and not _row_matches_ctx_login_kind(held, ctx, env_doc, prompt=prompt):
+                    continue
                 if _script_identity_matches(held, {"account_requirements": {"all": identity_clauses}}, env_doc):
                     lease = held.get("lease") or {}
                     if lease_blocks_other_holder(lease, run_id=run_id, sn=holder_sn):
                         claimed = _mark_leased(project_id, _account_id(held), run_id,
                                      case_id=str(getattr(ctx, "case_id", "") or ""), sn=holder_sn,
                                      app_id=app_id, slot=slot, platform=platform,
+                                     requirements=requirements if selector_capture.get() is not None else None,
                                      target_package=target_id, env_surface=env_surface,
                                      session_id=str(getattr(ctx, "session_id", "") or ""))
                         if claimed:
@@ -1461,7 +1472,7 @@ def _lease_for_context(
         held = claim_failure_code("")
         if held:
             return None, held
-        return None, f"{base}{hint}"
+        return None, "resource_account_missing" if (need_facets or {}).get("idempotent_slot") else f"{base}{hint}"
 
     if not apply_lease_to_ctx(ctx, row, project_id=project_id, slot=slot, app_id=app_id, platform=platform, target_package=target_id, env_surface=env_surface):
         _clear_leased(project_id, str(row.get("id") or ""), run_id, account_slot=slot)
@@ -1584,6 +1595,14 @@ def lease_scoped_script_account(
         )
         if not _script_identity_matches(existing, case, {}):
             return None, None, slot_conflict(ctx, wanted_slot, existing)
+        learned = (case or {}).get("_learned_runtime_account")
+        if learned:
+            if ((requested_app or getattr(ctx, "app_id", "")) != learned["app_id"]
+                    or (requested_platform or getattr(ctx, "platform", "")) != learned["platform"]):
+                return None, None, "account_slot_scope_mismatch"
+            from mino_nexus.resources.accounts.runtime_wait import still_matches
+            if not still_matches(account_id, learned, (case or {}).get("account_requirements")):
+                return None, None, slot_conflict(ctx, slot, existing)
         # This context represents one slot, so compatibility fields must not
         # retain the default or most-recent account from the parent context.
         scoped_ctx.picked_account = dict(existing)
@@ -1692,7 +1711,7 @@ def lease_script_account(ctx: Any, case: dict[str, Any] | None) -> tuple[dict[st
         ]
     need = {
         "need_account": True,
-        "advisory_business_data": True,
+        "advisory_business_data": not row.get("_strict_runtime_account"),
         "idempotent_slot": True,
         "skip_prose": True,
         "prompt": "",

@@ -16,7 +16,7 @@ def _now() -> int:
     return int(time.time())
 
 
-def _facets_for_account(db, project_id: str, account_id: str, *, apply_observations: bool = True) -> dict[str, str]:
+def _facets_for_account(db, project_id: str, account_id: str, *, apply_observations: bool = True, fact_scope=None) -> dict[str, str]:
     rows = (
         db.query(PoolAccountFacet)
         .filter(
@@ -29,7 +29,7 @@ def _facets_for_account(db, project_id: str, account_id: str, *, apply_observati
     if not apply_observations:
         return facets
     from mino_nexus.resources.account_fact_scope import overlay
-    return overlay(db, project_id, account_id, facets)
+    return overlay(db, project_id, account_id, facets, scope=fact_scope)
 
 
 def _registered_at_iso(ts: int) -> str:
@@ -426,6 +426,9 @@ def set_account_lease(project_id: str, account_id: str, lease: dict[str, Any] | 
             return False
         row.lease = payload
         row.updated_at = _now()
+        if payload.get("admission_unit_id") and existing.get("admission_attempt_id") != payload.get("admission_attempt_id"):
+            from mino_nexus.resources.accounts.admission import log
+            log(db, row, payload, "lease_claim")
         return True
 
 
@@ -436,6 +439,8 @@ def try_claim_account_lease(
     *, requirements: dict[str, Any] | None = None,
     field_defs: dict[str, dict[str, Any]] | None = None,
     app_id: str = "",
+    allocation_db=None,
+    fact_scope=None,
 ) -> bool:
     """原子占号：仅当未被其它 run/设备占用（或同 run+同 sn 续租）时写入。"""
     from mino_nexus.resources.resource_pool import lease_blocks_other_holder
@@ -449,9 +454,11 @@ def try_claim_account_lease(
         return False
     rid = str(payload.get("run_id") or "").strip()
     sn = str(payload.get("sn") or "").strip()
-    with session_scope() as db:
+    from contextlib import nullcontext
+    with (session_scope() if allocation_db is None else nullcontext(allocation_db)) as db:
         from sqlalchemy import text
-        db.execute(text("BEGIN IMMEDIATE"))
+        if allocation_db is None:
+            db.execute(text("BEGIN IMMEDIATE"))
         row = (
             db.query(PoolAccount)
             .filter(PoolAccount.project_id == pid, PoolAccount.id == aid)
@@ -466,7 +473,7 @@ def try_claim_account_lease(
             from mino_nexus.resources.resource_claim_tx import deny_claim
             deny_claim("resource_account_scope_mismatch", "account_app_not_in_scope", account_id=aid)
             return False
-        facets = _facets_for_account(db, pid, aid)
+        facets = _facets_for_account(db, pid, aid, fact_scope=fact_scope)
         if facets.get("health") in {"dirty", "quarantine", "bad"}:
             return False
         env = str(payload.get("env") or (requirements or {}).get("env") or row.env or "")
@@ -485,6 +492,10 @@ def try_claim_account_lease(
         from mino_nexus.resources.resource_claim_tx import deny_claim, holder_reason
         holder = str(existing.get("run_id") or "")
         holder_sn = str(existing.get("sn") or "")
+        if not holder:
+            from mino_nexus.resources.accounts.admission import older_bundle
+            if older_bundle(db, pid, {aid}, rid, payload.get("admission_unit_id")):
+                return deny_claim("resource_busy", "account_queue_ahead", retryable=True)
         def lease_detail():
             from mino_nexus.models.scout_record import ScoutRecord
             def session_id(value):
@@ -515,6 +526,9 @@ def try_claim_account_lease(
         # acquire a second account while its first account is still held.
         for bound in db.query(PoolAccount).filter(PoolAccount.project_id == pid, PoolAccount.id != aid).all():
             old = bound.lease or {}
+            if (old.get("admission_unit_id") and payload.get("admission_unit_id")
+                    and old["admission_unit_id"] != payload["admission_unit_id"]):
+                continue
             if (old.get("run_id") == rid and str(old.get("slot") or "default") == str(payload.get("slot") or "default")
                     and str(old.get("sn") or "") == sn and str(old.get("case_id") or "") == str(payload.get("case_id") or "")):
                 deny_claim("resource_busy", "account_slot_already_bound",
@@ -524,8 +538,15 @@ def try_claim_account_lease(
                            request_slot=str(payload.get("slot") or "default"),
                            recommended_action="复用该 slot 的原账号；更换账号必须显式结束原租约或使用独立 slot。")
                 return False
-        from mino_nexus.resources.resource_claim_tx import claim_in_transaction
-        if not claim_in_transaction(db, aid):
+        if holder:
+            # Restoring an existing slot renews its TTL but must preserve its admission fence.
+            for field in ("admission_unit_id", "admission_attempt_id"):
+                if existing.get(field):
+                    if payload.get(field) not in (None, "", existing[field]):
+                        return deny_claim("resource_busy", "account_slot_scope_mismatch", **lease_detail())
+                    payload[field] = existing[field]
+        from mino_nexus.resources.resource_claim_tx import claim_account_in_transaction
+        if not claim_account_in_transaction(db, row, payload):
             return False
         row.lease = payload
         row.updated_at = _now()

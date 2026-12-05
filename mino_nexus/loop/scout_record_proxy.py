@@ -29,6 +29,7 @@ _ERRORS = {
     "allure_render_timeout": (504, "Scout Allure 渲染超时"),
     "report_not_found": (404, "Scout 本地报告不存在"),
     "record_not_found": (404, "执行记录不存在"),
+    "record_store_changed": (409, "原 Scout 记录库身份已变更，不可用替换库的证据核验或释放资源"),
     "artifact_not_found": (404, "执行证据不存在"),
     "artifact_expired": (410, "执行证据已过期"),
     "record_owner_mismatch": (403, "没有这份执行记录的读取权限"),
@@ -86,6 +87,12 @@ def _request(record: dict[str, Any], capability_id: str, params: dict[str, Any] 
     scope["owner_user_id"] = wire_owner(record, node)
     if not node.alive or node.send is None:
         raise RecordReadError("evidence_temporarily_unavailable")
+    if (record.get("context") or {}).get("scoped_store"):
+        from mino_nexus.loop.scout_record_tasks import _supports_admission_feature
+        store_id = record["context"].get(P.SCRIPT_STORE_KEY)
+        if not P.valid_record_store_id(store_id) or not _supports_admission_feature(node, P.SCRIPT_STORE_FEATURE):
+            raise RecordReadError("record_store_changed")
+        scope[P.SCRIPT_STORE_KEY] = store_id
     if capability_id in {"record.network", "record.wait"} and not P.supports_flow_feature(
             getattr(node, "runtime_capabilities", None), capability_id):
         raise RecordReadError("flow_record_runtime_required")
@@ -103,6 +110,11 @@ def _request(record: dict[str, Any], capability_id: str, params: dict[str, Any] 
     if result.status != P.EventStatus.PASS:
         raise RecordReadError(str(result.error or "record_unavailable"))
     if not isinstance(result.data, dict):
+        raise RecordReadError("record_contract_invalid")
+    if capability_id == "record.status" and result.data.get("decision") == "not_accepted":
+        if (P.script_admission_matches(result.data, "not_accepted", scope)
+                and scope.get(P.SCRIPT_STORE_KEY) == result.data.get(P.SCRIPT_STORE_KEY)):
+            raise RecordReadError("record_not_found")
         raise RecordReadError("record_contract_invalid")
     return normalize_incoming(record, result.data, node)
 

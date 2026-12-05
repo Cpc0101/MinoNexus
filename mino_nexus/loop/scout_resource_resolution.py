@@ -141,6 +141,7 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
             run.payload = doc
             db.flush()
         run_store._LIVE.pop(task_id, None)
+        run_store.notify_resource_change()
     return run_store.to_task_json(doc)
 
 
@@ -277,7 +278,8 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
                       "resolved_at": datetime.now(timezone.utc).isoformat(),
                       "device_resources_released": resolved, "account_leases_released": accounts}
         for record in indexed:
-            record.context = {**record.context, "resource_resolution": resolution}
+            if not records.manually_closed(records.view(record)):
+                record.context = {**record.context, "resource_resolution": resolution}
         doc.update(resource_resolution=resolution)
         if not write_isolation:
             for case in doc.get("cases") or []:
@@ -286,6 +288,7 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
             doc["resource_isolated"] = False
         run.payload = doc
         db.flush()
+    run_store.notify_resource_change()
 
 
 def repair_terminal_resources() -> None:

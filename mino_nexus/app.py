@@ -68,16 +68,8 @@ async def lifespan(app: FastAPI):
     from mino_nexus.core.build_info import initialize_instance_id
     initialize_instance_id()
     from mino_nexus.platform.auth_store import ensure_seed_users
-    from mino_nexus.casework.run_store import reconcile_stale_running_runs
 
     ensure_seed_users()
-    stale = reconcile_stale_running_runs()
-    if stale:
-        SLog.w(TAG, f"启动清扫 {len(stale)} 条僵尸 running 任务: {stale[:5]}")
-        from mino_nexus.resources.device_resource_lease import release_device_leases_for_run
-
-        for rid in stale:
-            release_device_leases_for_run(rid)
     from mino_nexus.resources.device_resource_lease import purge_expired_device_leases
 
     purged = purge_expired_device_leases()
@@ -106,20 +98,9 @@ async def lifespan(app: FastAPI):
     delivery_task = asyncio.create_task(_assistant_delivery_loop())
     from mino_nexus.resources.scout_updates import worker as scout_update_worker
     scout_update_task = asyncio.create_task(scout_update_worker())
-    from mino_nexus.platform.identity import execution_user, user_thread
-    from mino_nexus.casework import run_store
-    from mino_nexus.loop.case_exec import _run_in_background
-    from mino_nexus.resources.scout_record_store import resumable_task_ids
-    # reconcile_stale_running_runs skips record-backed runs; this recovery pass
-    # resumes their wait_attempt path so terminal release can finish the task.
-    for rid in dict.fromkeys([*stale, *resumable_task_ids()]):
-        recovered = run_store.get(rid)
-        if not recovered or not run_store.task_is_live(recovered):
-            continue
-        with execution_user(recovered["owner_user_id"]):
-            user_thread(target=_run_in_background, kwargs={"run_id": rid, "package": recovered.get("package") or "",
-                "playbook": recovered.get("playbook") or {}, "provider_id": recovered.get("provider_id") or ""},
-                daemon=True, name="recovered-" + rid).start()
+    from mino_nexus.loop.run_recovery import start_recovered_runs
+    start_recovered_runs()
+
     async def execution_policy_worker():
         from mino_nexus.casework.execution_policy import expire_runs
         from mino_nexus.loop.lease_reaper import reap_expired_account_leases

@@ -81,6 +81,30 @@ def dispatch_script_case(
     # Persist admission before the short ACK. Long execution belongs to Scout.
     from mino_nexus.resources.node_registry import get_registry
     node, node_reason = get_registry().resolve(sn)
+    from mino_nexus.resources.device_admission import bundle_group_for
+    pinned_slots = case.get("admission_account_slots") or (
+        {"default": case["admission_account_id"]} if case.get("admission_account_id") else {})
+    learned = case.get("runtime_account_selectors") or {}
+    filters = set(case.get("admission_account_filters") or {}) | set(learned)
+    if filters:
+        from mino_nexus.resources.resource_claim_tx import _claim
+        assignment = (_claim.get() or {}).get("account_slots") or {}
+        if (set(assignment) != set(pinned_slots) | filters
+                or any(assignment[slot] != aid for slot, aid in pinned_slots.items())):
+            return _outcome("blocked", "原准入账号组合未成功恢复", t0,
+                            reason_code="declared_account_lease_unavailable", failure_stage="admission", started="no")
+        pinned_slots = assignment
+        case = {**case, "admission_account_slots": assignment}
+    if pinned_slots or bundle_group_for(doc, sn):
+        from mino_nexus.resources.accounts.lease import leased_account_for_slot
+        if node is None or getattr(node, "record_api_version", 0) != 1 or project_error:
+            return _outcome("blocked", "组合资源准入需要原节点的持久执行合同", t0,
+                            reason_code="declared_account_needs_durable_scout", failure_stage="admission", started="no")
+        for slot, expected in pinned_slots.items():
+            account = leased_account_for_slot(ctx, slot) or {}
+            if str(account.get("id") or account.get("account_id") or "") != expected:
+                return _outcome("blocked", "原准入账号未成功恢复", t0,
+                                reason_code="declared_account_lease_unavailable", failure_stage="admission", started="no")
     if (node is not None and (doc.get("execution_policy") or {}).get("phase_budgets")
             and not P.supports_flow_feature(getattr(node, "runtime_capabilities", None), "phase_budgets")):
         return _outcome("blocked", "目标 Scout 不支持阶段预算，未开始执行", t0,
