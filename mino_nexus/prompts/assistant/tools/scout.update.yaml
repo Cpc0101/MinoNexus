@@ -1,6 +1,6 @@
 id: scout.update
 title: "Update Scout to a fixed release"
-description: "Request a node update to fixed release_tag/build_id. Return a persistent operation_id; default wait for idle is up to 30 minutes, without interrupting existing batches. After disconnection, query the original operation instead of retrying with a new ID. rollback requires rollback_of referencing the original successful operation. Download URLs are not accepted."
+description: "Request a node update to fixed release_tag/build_id. Return a persistent operation_id; default wait for idle is up to 30 minutes, without interrupting existing batches. After disconnection, query the original operation instead of retrying with a new ID. rollback requires rollback_of referencing the original successful operation. An expired operation confirmed never dispatched can be explicitly resumed with its observed deadline as resume_expired_deadline, keeping the original operation_id and all original parameters. Replaying the same deadline never renews it twice. Status queries and ordinary repeated requests never resume it. Download URLs are not accepted."
 route: POST /runtime/nodes/{node_id}/update
 risk: write
 params_schema:
@@ -15,6 +15,7 @@ params_schema:
     rollback_of: {type: string, maxLength: 100}
     wait_seconds: {type: integer, minimum: 1, maximum: 1800, default: 1800}
     reason: {type: string, maxLength: 500}
+    resume_expired_deadline: {type: number, exclusiveMinimum: 0}
   required: [node_id, operation_id, release_tag, build_id]
 param_resolvers: {}
 result_pick: [data]

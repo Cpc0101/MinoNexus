@@ -20,7 +20,8 @@ def public(row):
     return {"operation_id": row.operation_id, "node_id": row.node_id,
             "state": row.state, "status": row.state, "params": row.params,
             "result": row.result, "created_at": row.created_at,
-            "deadline": row.deadline, "update_hold": row.slot is not None,
+            "deadline": row.deadline, "dispatched_at": row.dispatched_at,
+            "update_hold": row.slot is not None,
             "running_version_verified": row.state == "succeeded"}
 
 
@@ -28,7 +29,8 @@ def hold(db, node_id):
     row = db.query(ScoutUpdate).filter_by(slot=node_id).first()
     # The caller holds BEGIN IMMEDIATE: timeout, cancellation and install compete
     # for the same durable row. Never expire an already dispatched operation.
-    if row and row.state == "waiting_idle" and row.deadline <= time.time():
+    if (row and row.state == "waiting_idle" and row.dispatched_at is None
+            and row.deadline <= time.time()):
         row.state, row.slot = "expired", None
         row.result = {"reason": "等待空闲超过截止时间，未派发更新"}
         db.flush()
@@ -50,7 +52,9 @@ def _supports(node):
         c.get("contract_version") == 1 for c in (node.runtime_capabilities or [])))
 
 
-def request(node_id, owner, opid, params):
+def request(node_id, owner, opid, params, *, resume_expired_deadline=None):
+    if resume_expired_deadline is not None:
+        return _resume_expired(node_id, owner, opid, params, resume_expired_deadline)
     # A Nexus hold blocks new work, not lookup of an existing idempotent request.
     with session_scope() as db:
         previous = db.get(ScoutUpdate, opid)
@@ -59,6 +63,36 @@ def request(node_id, owner, opid, params):
                 raise HTTPException(409, "operation_id 已用于不同目标或参数")
             return public(previous)
     return _request_new(node_id, owner, opid, params)
+
+
+def _resume_expired(node_id, owner, opid, params, expected_deadline):
+    from mino_nexus.resources.node_registry import get_registry
+    live = get_registry().get_node(node_id)
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(ScoutUpdate, opid)
+        if not row or row.node_id != node_id or row.owner_user_id != owner:
+            raise HTTPException(404, "没有这个账号和节点的更新操作")
+        if row.params != params:
+            raise HTTPException(409, "恢复必须保留原操作的全部参数")
+        # The observed deadline is a compare-and-swap token. Replaying a recovery
+        # must not renew the idle window again, including after a second expiry.
+        if row.deadline != expected_deadline:
+            return public(row)
+        if row.state != "expired" or row.dispatched_at is not None or row.slot is not None:
+            raise HTTPException(409, "仅可恢复已过期且确认未派发的原操作")
+        if not live or live.owner_user_id != owner:
+            raise HTTPException(403, "节点不属于当前执行账号")
+        if not _supports(live):
+            raise HTTPException(409, {"reason_code": "unsupported", "message": "当前 Scout 未声明固定版本更新合同 v1"})
+        check_admission(db, [node_id])
+        now = time.time()
+        row.result = {"reason": "原操作等待期限已显式续期，尚未派发",
+                      "resumed_from_deadline": row.deadline, "resumed_at": now}
+        row.state, row.slot = "waiting_idle", node_id
+        row.deadline = now + params["wait_seconds"]
+        db.flush()
+        return public(row)
 
 
 def _request_new(node_id, owner, opid, params):

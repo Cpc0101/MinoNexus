@@ -168,7 +168,6 @@ jobs:
       TENCENT_USER: ${{ vars.TENCENT_USER }}
       HOST_FINGERPRINT: ${{ vars.TENCENT_HOST_KEY_FINGERPRINT }}
       EXPECTED_VERSION: ''
-      EXPECTED_COMMIT: ''
     steps:
       - name: Configure existing pinned deployment transport
         env:
@@ -187,7 +186,7 @@ jobs:
           ssh -i ~/.ssh/inspect -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
           container=mino-production-nexus-1
-          docker inspect --format 'image={{.Config.Image}} image_id={{.Image}} status={{.State.Status}} started={{.State.StartedAt}} restarts={{.RestartCount}}' "$container"
+          docker inspect --format 'image={{.Config.Image}} image_id={{.Image}} status={{.State.Status}} health={{.State.Health.Status}} started={{.State.StartedAt}} restarts={{.RestartCount}}' "$container"
           docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}data_volume={{.Name}} destination={{.Destination}} rw={{.RW}}{{end}}{{end}}' "$container"
           image=$(docker inspect --format '{{.Image}}' "$container")
           docker image inspect --format 'digests={{json .RepoDigests}}' "$image"

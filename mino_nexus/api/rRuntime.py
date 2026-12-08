@@ -44,6 +44,7 @@ class ScoutUpdateBody(BaseModel):
     rollback_of: str = Field(default="", max_length=100)
     wait_seconds: int = Field(default=1800, ge=1, le=1800)
     reason: str = Field(default="mcp", max_length=500)
+    resume_expired_deadline: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 class NodePatchBody(BaseModel):
@@ -995,8 +996,9 @@ async def update_scout(node_id: str, body: ScoutUpdateBody, sess: dict = Depends
         raise HTTPException(422, "必须指定固定 release tag/build_id")
     if (body.action == "rollback") != bool(body.rollback_of):
         raise HTTPException(422, "rollback 动作必须指定原成功 operation_id")
-    params = body.model_dump(exclude={"operation_id"})
-    return ok(request(node_id, str(sess["user_id"]), body.operation_id, params))
+    params = body.model_dump(exclude={"operation_id", "resume_expired_deadline"})
+    return ok(request(node_id, str(sess["user_id"]), body.operation_id, params,
+                      resume_expired_deadline=body.resume_expired_deadline))
 
 
 @router.post("/nodes/{node_id}/updates/{operation_id}/cancel")
