@@ -667,7 +667,7 @@ Workbench 的“预检所选用例”按当前完整选择逐条调用；选择�
 
 - MCP `scout_list` / `scout_update` / `scout_update_status` 复用当前 owner 的节点接口。`scout_update` 必须指定固定 `operation_id` 及已发布的固定 `release_tag` 和 `build_id`，不接受 latest、任意本地包路径或 URL；离线不能宣称升级成功，须通过原操作回执核对运行 build。
 - `GET /runtime/nodes/{node_id}/update-status?operation_id=…` 返回原操作的 `deadline`、`dispatched_at` 和 `update_hold`。普通重复提交只返回原操作，不重新安装或延长等待；状态查询不恢复操作。
-- `POST /runtime/nodes/{node_id}/update`（MCP `scout_update`）可显式携带 `resume_expired_deadline`，值必须来自原操作已确认的 `deadline`。只有 `expired`、`dispatched_at=null` 且无维护槽位的操作可以恢复；账号、节点、operation_id 和全部原参数均保持不变，重新核对节点合同和其他维护占用。续期使用原 `wait_seconds`，不打断运行中的任务。原 deadline 是 CAS 令牌，同一恢复请求重复或迟到不再次续期；令牌已被消费时仅返回原操作当前状态。安装中、未知结果、失败、取消均不能借此恢复。该字段只控制 Nexus 本地等待窗口，不进入 Scout wire。详见 [Scout 过期更新恢复](../排查/Scout过期更新恢复.md)。
+- `POST /runtime/nodes/{node_id}/update`（MCP `scout_update`）可显式携带 `resume_expired_deadline`，值必须来自原操作已确认的 `deadline`。只有 `expired`、`dispatched_at=null`、无维护槽位且持久 `result.last_submit_observation.outcome=not_attempted` 的操作可以恢复；缺失/未知历史或明确 busy 拒绝均返回 409，不续期、不改变状态；账号、节点、operation_id 和全部原参数均保持不变，重新核对节点合同和其他维护占用。续期使用原 `wait_seconds`，不打断运行中的任务。原 deadline 是 CAS 令牌，同一恢复请求重复或迟到不再次续期；令牌已被消费时仅返回原操作当前状态。安装中、未知结果、失败、取消均不能借此恢复。该字段只控制 Nexus 本地等待窗口，不进入 Scout wire。详见 [Scout 过期更新恢复](../排查/Scout过期更新恢复.md)。
 - `POST /case-runner/tasks/{task_id}/write-safety/recheck`（MCP `task_write_safety_recheck`）：仅当前 owner 的已结束任务可显式复核；其他账号任务 404、在途任务 409。只重新获取 Scout 停止证明，不重放原设备写动作。证明缺失仍 `resource_isolated=true`；成功返回逐动作 `recovered`、`mode`、`reason_code`、`baseline_required`，并明确 `business_result_unchanged=true`。跨进程必须有旧代际退役证明，新进程在线本身不是停止证明。停止证明不等于资源复位：只更新停止状态并保留隔离，不提前清空设备会话，也不释放号池。历史失败或阻断不改成通过。要解除隔离并让这台设备重新可调度，用 `POST /case-runner/tasks/{task_id}/write-safety/baseline`（MCP `task_write_safety_baseline`）：先拍当前画面；截图失败则保持隔离，也不释放账号。截图成功后同一次提交把该任务在这些设备上的写隔离标为已复核，设备会话置 unknown，并一起释放执行资源、设备租约、预约和号池账号租约（任务、动作 run_id 与用例 report_run_id）。不能先放设备再单独放号。不改变原任务结论。普通 `release()` 遇到 isolated/protected 仍保持隔离，删账本不能代替这次退出。迟到的有效停止回执只更新停止状态，不走这次退出；普通迟到写回执仅追加对账。资源领取被拒绝时，`reason` 仍是 `resource_isolated` / `resource_busy`，并额外返回账本上的 `reason_code` 与 `reason_detail`（持有任务、资源键、动作引用）。设备准入 409 在原有 `busy_task_id` / `sn` 上增加同样的 `reason`、`reason_code`、`reason_detail`。
 - 文案检查点冻结 `rules.text_match=exact|intent`。作者指定固定文案仍精确检查；明确跨语言意图按原用例含义核验，保留 `observed_text`、`observed_language`、`evidence` 与逐项 `semantic_checks`。新策略通过新编译/草稿生效，不改写历史发布。缺原文、缺逐项证据、输出语言标签非法等仍拒绝，不能退化成普通布尔断言。
 - 单次观察回看可证明某个语言检查点符合，不自动回写整条业务用例结果。身份、协议、交互能力、完整 check 和严格 `verified_pass` 仍各自按合同核验。
@@ -997,3 +997,7 @@ scope条件不全不共享；候选/批准/失效不计业务PASS，affected_uni
 - 新外部结果由 Agent 原生工具完成，再提交 source_write_receipt；正式 verdict 必须匹配服务端候选。调试结果不计正式通过，旧字段/结果样式不证明当前还会自动着色。
 
 本轮开发回归统一见 [开发实现记录](../../../mino/docs/development/native-quality-case-first-2026-12-04.md)：已登记128 HTTP、96纯契约 + 66 HTTP、43 HTTP + 9公共写、573既有quality、178 YAML实际loader、216 skills、14 helpers及Scout回归；Workbench最终20/20、7截图通过。各组不相加，不沿用历史检查替代本轮日志或业务结论。
+
+### Scout 等待门禁观察（未部署）
+
+工作分支在原 update-status 的 operation 附加 current_idle_observation，并在 worker 的 result 保留 last_idle_observation / last_submit_observation；当前观察不是历史或调度健康证明，明确 busy 拒绝不能误记为从未尝试派发。占用标识按操作 owner 隔离。详见 [空闲等待未派发调查](../排查/Scout空闲等待未派发-20261208.md)。

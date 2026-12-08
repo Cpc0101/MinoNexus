@@ -1011,7 +1011,7 @@ def scout_update_diagnostics(node_id: str, operation_id: str = "", sess: dict = 
 def cancel_scout_update(node_id: str, operation_id: str, sess: dict = Depends(current_session)):
     _node_row_for_session(node_id, studio_id="", sess=sess)
     from mino_nexus.resources.scout_updates import cancel
-    return ok(cancel(node_id, operation_id))
+    return ok(cancel(node_id, operation_id, owner=str(sess["user_id"])))
 
 
 class NodeToolTaskBody(BaseModel):
