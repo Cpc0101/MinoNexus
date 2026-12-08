@@ -22,71 +22,34 @@ jobs:
       HOST_FINGERPRINT: ${{ vars.TENCENT_HOST_KEY_FINGERPRINT }}
       TASK: ${{ inputs.task }}
     steps:
+      - name: Checkout exact report source
+        if: inputs.task == 'report'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Configure authenticated maintenance access
         env:
           DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
+          test -n "$DEPLOY_SSH_KEY"
+          test -n "$TENCENT_HOST"
+          test -n "$TENCENT_USER"
+          test -n "$HOST_FINGERPRINT"
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/maintenance
           chmod 600 ~/.ssh/maintenance
+          unset DEPLOY_SSH_KEY
           ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > ~/.ssh/known_hosts
           test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}')" = "$HOST_FINGERPRINT"
-      - name: Inspect live Nexus without reading business data or credentials
+      - name: Read only the fixed incident-window projection
         if: inputs.task == 'report'
-        run: |
-          ssh -i ~/.ssh/maintenance -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "PROFILER='/tmp/mino-mcp-profiler-${GITHUB_RUN_ID}' bash -s" <<'REMOTE'
-          set -euo pipefail
-          trap 'rm -f "$PROFILER"' EXIT
-          container=mino-production-nexus-1
-          docker inspect --format 'status={{.State.Status}} started={{.State.StartedAt}} restarts={{.RestartCount}} image={{.Config.Image}} pid={{.State.Pid}}' "$container"
-          docker stats --no-stream --format 'name={{.Name}} cpu={{.CPUPerc}} memory={{.MemUsage}} tasks={{.PIDs}}' "$container"
-          pid=$(docker inspect --format '{{.State.Pid}}' "$container")
-          export PROFILER
-          timeout 60 python3 - <<'PYREMOTE'
-          import urllib.request,urllib.parse,json,zipfile,io,pathlib,os,hashlib,platform
-          assert platform.machine() == 'x86_64'
-          metadata=json.load(urllib.request.urlopen('https://pypi.org/pypi/py-spy/0.4.1/json',timeout=15))
-          entry=next(row for row in metadata['urls'] if row['filename'].endswith('.whl') and 'manylinux1_x86_64' in row['filename'])
-          assert urllib.parse.urlsplit(entry['url']).hostname == 'files.pythonhosted.org'
-          assert entry['size'] < 5*1024*1024
-          archive=urllib.request.urlopen(entry['url'],timeout=30).read(5*1024*1024)
-          assert hashlib.sha256(archive).hexdigest() == entry['digests']['sha256']
-          with zipfile.ZipFile(io.BytesIO(archive)) as wheel:
-              candidates=[name for name in wheel.namelist() if name.endswith('/py-spy')]
-              assert len(candidates)==1
-              pathlib.Path(os.environ['PROFILER']).write_bytes(wheel.read(candidates[0]))
-          PYREMOTE
-          chmod 700 "$PROFILER"
-          for sample in 1 2; do
-            echo "== stack sample $sample $(date -u +%FT%TZ) =="
-            timeout 30 "$PROFILER" dump --pid "$pid" || true
-            sleep 3
-          done
-          echo '== bounded Nexus log categories =='
-          docker logs --since 90m "$container" 2>&1 | python3 -c '
-          import re,sys,collections
-          rows=collections.deque(maxlen=100)
-          for line in sys.stdin:
-              if re.search(r"MCP|/mcp|deadlock|database is locked|callback.*(expired|timeout)|ThreadPool|NodeWS.*(closed|timeout|retir)",line,re.I):
-                  if re.search(r"authorization|bearer|password|token|cookie|secret",line,re.I):
-                      rows.append("[credential-bearing diagnostic line omitted]")
-                  else: rows.append(line[:800].rstrip())
-          print("\n".join(rows))'
-          echo '== MCP access outcomes (no query/body/header data) =='
-          python3 - <<'PY'
-          import pathlib,re,collections
-          rows=collections.deque(maxlen=60)
-          for path in pathlib.Path('/var/log/nginx').glob('*access*.log'):
-              with path.open(errors='replace') as stream:
-                  for line in stream:
-                      match=re.search(r'\[([^]]+)\] "(POST|GET|DELETE) /mcp(?:[? ][^"]*)? HTTP/[^\"]+" (\d+) (\d+)',line)
-                      if match: rows.append((path.name,*match.groups()))
-          for row in rows: print(row)
-          PY
-          REMOTE
+        run: bash scripts/run-mcp-stall-report.sh
+      - name: Remove report runner credentials on every exit
+        if: always() && inputs.task == 'report'
+        run: rm -f -- "$HOME/.ssh/maintenance" "$HOME/.ssh/known_hosts"
       - name: Restart Nexus only, retaining its volumes and Scout tasks
         if: inputs.task == 'restart-nexus'
         run: |

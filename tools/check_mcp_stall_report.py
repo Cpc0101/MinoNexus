@@ -1,0 +1,137 @@
+"""Offline fixed-window projection, workflow isolation and fake-SSH regression."""
+from contextlib import redirect_stdout
+from importlib.util import module_from_spec, spec_from_file_location
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = spec_from_file_location('stall_projection', ROOT / 'scripts/mcp-stall-report.py')
+report = module_from_spec(spec)
+spec.loader.exec_module(report)
+STAMP = '2026-12-08T08:25:00.123456789Z'
+SECRET = 'ADVERSARIAL_PRIVATE_CONTENT_DO_NOT_PRINT'
+run, session = next(iter(report.SESSIONS.items()))
+rejection = f'W ScriptCallback: callback=case.account node={report.NODE} run={run} session={session} rejected=resource_account_missing'
+stack = 'callback_worker_stack thread=asyncio_2 stack=/usr/local/lib/python3.12/threading.py:1030:run > /app/mino_nexus/loop/script_callback.py:100:_require'
+
+
+def filtered(lines):
+    out = []
+    summary = report.filter_stream(io.BytesIO(('\n'.join(lines)+'\n').encode()), out.append)
+    assert SECRET not in json.dumps([out, summary])
+    return out, summary
+
+
+def check_projection():
+    out, summary = filtered([f'{STAMP} {rejection} password={SECRET} body={SECRET}',
+        f'{STAMP} {stack} > /private/{SECRET}/fake.py:1:{SECRET}',
+        f'{STAMP} worker_deadline pool=mcp-tools call={SECRET} operation={SECRET} stack=/usr/local/lib/python3.12/site-packages/sqlalchemy/engine/default.py:951:do_execute',
+        f'{STAMP} database is locked SQL {SECRET}', f'{STAMP} callback timeout params={SECRET}'])
+    assert [r['type'] for r in out] == ['callback_rejection', 'callback_worker_stack', 'worker_deadline']
+    assert out[1]['locations'] == ['threading.py:1030:run','mino_nexus/loop/script_callback.py:100:_require']
+    assert out[2]['pool'] == 'mcp-tools'
+    assert summary['classification_counts'] == {'database_locked':1,'timeout':2}
+    assert summary['unrecognized_or_capped_locations'] == 1
+    for stamp in ['2026-12-08T08:04:59Z', report.END, '2026-12-08T08:47:00Z', 'invalid']:
+        assert filtered([f'{stamp} {rejection}'])[0] == []
+    assert filtered([f'{report.START} {rejection}'])[0]
+    for bad in [rejection.replace(report.NODE, 'foreign-node'), rejection.replace(run, 'foreign-run'),
+                rejection.replace(session, 'foreign-session'), rejection.replace('ScriptCallback:', 'OtherScriptCallback:'),
+                rejection+' rejected='+SECRET]:
+        assert filtered([f'{STAMP} {bad}'])[0] == []
+    out, _ = filtered([f'{STAMP} {rejection.replace("resource_account_missing", SECRET)}'])
+    assert out[0]['rejected'] == 'unrecognized_code_omitted'
+    assert filtered([f'{STAMP} callback_worker_stack thread={SECRET} stack={SECRET}'])[0] == []
+    assert filtered([f'{STAMP} {SECRET}'])[1]['status'] == 'no_match'
+    with patch.object(report, 'MAX_RECORDS', 2):
+        out, summary = filtered([f'{STAMP} {rejection}'] * 5)
+        assert len(out) == 2 and summary['truncated_or_tail_may_be_incomplete']
+    with patch.object(report, 'MAX_LOG_LINES', 3):
+        assert filtered([f'{STAMP} {rejection}'] * 3)[1]['truncated_or_tail_may_be_incomplete']
+    with patch.object(report, 'MAX_INPUT_BYTES', 20):
+        assert filtered([f'{STAMP} {rejection}'])[1]['truncated_or_tail_may_be_incomplete']
+    with patch.object(report, 'MAX_LINE_BYTES', 64):
+        out, summary = filtered([f'{STAMP} '+SECRET*20])
+        assert not out and summary['truncated_or_tail_may_be_incomplete']
+    print('PASS: UTC boundaries, exact node/run/session, safe codes/frames, adversarial redaction, no-match and real caps')
+
+
+def check_main():
+    metadata = [dict(id='a'*64, image='registry.invalid/mino/nexus:0.1.188', status='running',health='healthy',started_at='2026-12-08T08:00:00Z',restarts=0),
+                dict(name=report.CONTAINER,cpu='83.21%',memory='409.6MiB / 3.631GiB',tasks='17')]
+    for log, code, expected in [(rejection,0,0),(SECRET,0,3),(rejection,124,2)]:
+        commands=[]
+        def run_command(args, **kwargs):
+            commands.append(args)
+            row=metadata[0 if args[1]=='inspect' else 1]
+            return SimpleNamespace(stdout=json.dumps(row).encode())
+        class Process:
+            stdout=io.BytesIO(f'{STAMP} {log}\n'.encode())
+            def wait(self,timeout): assert timeout==5;return code
+        def popen(args,**kwargs):
+            commands.append(args)
+            assert args==['timeout','60s','docker','logs','--timestamps','--since',report.START,'--until',report.END,'--tail',str(report.MAX_LOG_LINES),report.CONTAINER]
+            return Process()
+        out=io.StringIO()
+        with patch.object(report.subprocess,'run',side_effect=run_command),patch.object(report.subprocess,'Popen',side_effect=popen),patch.object(report.sys,'argv',['-']),redirect_stdout(out):
+            assert report.main()==expected
+        assert SECRET not in out.getvalue()
+        assert len(commands)==3 and [c[1] for c in commands[:2]]==['inspect','stats']
+        assert all(c[-1]==report.CONTAINER for c in commands)
+        assert not any(x in {'exec','restart','pull','kill'} for c in commands for x in c)
+    with patch.object(report.subprocess,'run',side_effect=RuntimeError(SECRET)),patch.object(report.subprocess,'Popen') as logs,patch.object(report.sys,'argv',['-']),redirect_stdout(io.StringIO()) as out:
+        assert report.main()==2 and logs.call_count==0 and SECRET not in out.getvalue()
+    print('PASS: exact read-only Docker allowlist; no-match/source failure nonzero; failures never fallback')
+
+
+def check_runner():
+    with tempfile.TemporaryDirectory(prefix='stall-report-runner-') as tmp:
+        base=Path(tmp);home=base/'home';(home/'.ssh').mkdir(parents=True);bin=base/'bin';bin.mkdir()
+        (bin/'ssh-keygen').write_text('#!/bin/bash\nprintf "256 %s fixture\\n" "$MOCK_FINGERPRINT"\n')
+        (bin/'ssh').write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$MOCK_ARGS"\ncat > "$MOCK_CODE"\nexit "$MOCK_EXIT"\n')
+        for f in bin.iterdir():f.chmod(0o700)
+        env={**os.environ,'HOME':str(home),'PATH':str(bin)+':'+os.environ['PATH'],'TASK':'report','TENCENT_HOST':'fixture.invalid','TENCENT_USER':'fixture','HOST_FINGERPRINT':'SHA256:fixture','MOCK_FINGERPRINT':'SHA256:fixture','GITHUB_SHA':'a'*40,'MOCK_ARGS':str(base/'args'),'MOCK_CODE':str(base/'code'),'MOCK_EXIT':'0'}
+        for failure in ['none','ssh','fingerprint','host','empty_user','wrong_mode']:
+            key=home/'.ssh/maintenance';known=home/'.ssh/known_hosts';key.write_text(SECRET);known.write_text('fixture')
+            (base/'args').unlink(missing_ok=True);(base/'code').unlink(missing_ok=True)
+            current=dict(env)
+            if failure=='ssh':current['MOCK_EXIT']='19'
+            if failure=='fingerprint':current['MOCK_FINGERPRINT']='SHA256:mismatch'
+            if failure=='host':current['TENCENT_HOST']='fixture.invalid;'+SECRET
+            if failure=='empty_user':current['TENCENT_USER']=''
+            if failure=='wrong_mode':current['TASK']='restart-nexus'
+            p=subprocess.run(['bash',str(ROOT/'scripts/run-mcp-stall-report.sh')],env=current,capture_output=True,text=True)
+            assert (p.returncode==0)==(failure=='none'), (failure,p.returncode,p.stderr.replace(SECRET,'[fixture-redacted]'))
+            assert not key.exists() and not known.exists()
+            assert SECRET not in p.stdout+p.stderr
+            if failure in {'none','ssh'}:
+                args=(base/'args').read_text();assert 'IdentitiesOnly=yes' in args and 'StrictHostKeyChecking=yes' in args
+                assert args.endswith('fixture@fixture.invalid\npython3 -B -u -\n')
+                assert (base/'code').read_bytes()==(ROOT/'scripts/mcp-stall-report.py').read_bytes()
+            else:assert not (base/'args').exists()
+    print('PASS: fake SSH only; pinned fingerprint/identity; fixed stdin source; all tested exits clean own runner credentials')
+
+
+def check_workflow():
+    import yaml
+    current=(ROOT/'.github/workflows/mcp-stall-maintenance.yml').read_text()
+    old=subprocess.check_output(['git','show','d87ac5a1fcca4b9bd6f0818f8b8cf4deacc77b30:.github/workflows/mcp-stall-maintenance.yml'],cwd=ROOT,text=True)
+    a=yaml.load(current,Loader=yaml.BaseLoader);b=yaml.load(old,Loader=yaml.BaseLoader)
+    for key in ['on','permissions','concurrency']:assert a[key]==b[key]
+    steps=a['jobs']['maintenance']['steps'];oldsteps=b['jobs']['maintenance']['steps']
+    assert steps[-1]==oldsteps[-1] and steps[-1]['if']=="inputs.task == 'restart-nexus'"
+    changed=[s for s in steps if s not in oldsteps]
+    for step in changed:
+        if 'Configure' not in step['name']:assert "inputs.task == 'report'" in step['if']
+    assert 'urllib' not in current and 'PROFILER' not in current and 'py-spy' not in current and '/var/log/nginx' not in current
+    print('PASS: manual events/permissions/concurrency unchanged; restart step byte-semantic unchanged; new steps report-only')
+
+
+if __name__=='__main__':
+    check_projection();check_main();check_runner();check_workflow()
