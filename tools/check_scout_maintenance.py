@@ -69,14 +69,14 @@ def main():
                 try:updates.request('unknown','test-owner','maintenance-other-01',fixed)
                 except HTTPException as exc:assert exc.status_code==403
                 else:raise AssertionError('Unknown/other node admitted')
-                with patch.object(updates,'busy',return_value=True),patch.object(updates,'_send',new_callable=AsyncMock) as send:
+                with patch.object(updates,'occupancy',return_value={'blocked':True}),patch.object(updates,'_send',new_callable=AsyncMock) as send:
                     asyncio.run(updates.tick(op));send.assert_not_called()
                     assert get_lifecycle('testnode',op)['state']=='waiting_idle'
                 with session_scope() as db:
                     try:updates.check_admission(db,['testnode'])
                     except HTTPException as exc:assert exc.status_code==409
                     else:raise AssertionError('New work bypassed pending maintenance hold')
-                with patch.object(updates,'busy',return_value=False),patch.object(updates,'_send',new_callable=AsyncMock) as send:
+                with patch.object(updates,'occupancy',return_value={'blocked':False}),patch.object(updates,'_send',new_callable=AsyncMock) as send:
                     send.return_value={'operation_id':op,'state':'installing'}
                     asyncio.run(updates.tick(op));asyncio.run(updates.tick(op))
                     assert [call.args[1] for call in send.await_args_list]==['submit','status']
@@ -99,6 +99,7 @@ def main():
                     expired=get_lifecycle('testnode',expired_op)
                     assert expired['state']=='expired' and not expired['update_hold']
                     assert expired['dispatched_at'] is None
+                    assert expired['result']['reason_code']=='idle_expired_before_submit'
                     assert updates.request('testnode','test-owner',expired_op,fixed)==expired
                     with session_scope() as db:
                         updates.check_admission(db,['testnode'])
@@ -145,7 +146,7 @@ def main():
                             return {'operation_id':operation,'state':'failed'}
                         return {'operation_id':operation,'state':'succeeded',
                                 'running_build_id':fixed['build_id'],'running_version_verified':True}
-                    with patch.object(updates,'busy',return_value=False),patch.object(updates,'_send',side_effect=send),patch.object(updates.time,'time',return_value=5000):
+                    with patch.object(updates,'occupancy',return_value={'blocked':False}),patch.object(updates,'_send',side_effect=send),patch.object(updates.time,'time',return_value=5000):
                         first=asyncio.create_task(updates.tick(expired_op))
                         await started.wait()
                         with patch.object(updates.time,'time',return_value=9999):
@@ -217,7 +218,7 @@ def main():
                                 asyncio.run(updates.tick(gate_op));send.assert_not_called()
                             assert reason in updates.get('testnode',gate_op)['result']['last_idle_observation']['reason_codes']
                         finally:setattr(live,field,original)
-                    with patch.object(updates,'busy',side_effect=ValueError('private fixture must not leak')),patch.object(updates,'_send',new_callable=AsyncMock) as send:
+                    with patch.object(updates,'occupancy',side_effect=ValueError('private fixture must not leak')),patch.object(updates,'_send',new_callable=AsyncMock) as send:
                         asyncio.run(updates.tick(gate_op));send.assert_not_called()
                         observation=updates.get('testnode',gate_op)['current_idle_observation']
                         assert observation['reason_codes']==['occupancy_observation_unavailable']
@@ -235,6 +236,7 @@ def main():
                 with patch.object(updates.time,'time',return_value=32000):
                     row=updates.get('testnode',busy_op)
                     assert row['state']=='expired' and row['dispatched_at'] is None
+                    assert row['result']['reason_code']=='idle_expired_after_busy'
                     assert row['result']['last_submit_observation']['outcome']=='rejected_busy'
                     assert row['result']['last_submit_observation']['busy_reason']=={'reason_code':'active_script','reason':'fixture script still running'}
                     assert row['result']['last_idle_observation']['reason_codes']==[]

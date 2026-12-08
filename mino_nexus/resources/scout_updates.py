@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -37,8 +38,12 @@ def hold(db, node_id):
     if (row and row.state == "waiting_idle" and row.dispatched_at is None
             and row.deadline <= time.time()):
         row.state, row.slot = "expired", None
-        row.result = {**diagnostic_fields(row),
-                      "reason": "等待空闲超过截止时间，未派发更新"}
+        outcome = ((row.result or {}).get("last_submit_observation") or {}).get("outcome")
+        code, reason = {
+            "not_attempted": ("idle_expired_before_submit", "等待空闲超过截止时间，确认尚未尝试派发"),
+            "rejected_busy": ("idle_expired_after_busy", "等待空闲超过截止时间；曾提交但 Scout 明确以 busy 拒绝"),
+        }.get(outcome, ("idle_expired_history_unknown", "等待空闲超过截止时间；历史派发尝试证据不足"))
+        row.result = {**diagnostic_fields(row), "reason_code": code, "reason": reason}
         db.flush()
         return None
     return row
@@ -93,7 +98,7 @@ def _resume_expired(node_id, owner, opid, params, expected_deadline):
             raise HTTPException(409, {"reason_code": "unsupported", "message": "当前 Scout 未声明固定版本更新合同 v1"})
         check_admission(db, [node_id])
         now = time.time()
-        row.result = {"reason": "原操作等待期限已显式续期，尚未派发",
+        row.result = {**diagnostic_fields(row), "reason": "原操作等待期限已显式续期，尚未重新派发",
                       "resumed_from_deadline": row.deadline, "resumed_at": now}
         row.state, row.slot = "waiting_idle", node_id
         row.deadline = now + params["wait_seconds"]
@@ -119,7 +124,8 @@ def _request_new(node_id, owner, opid, params):
             raise HTTPException(409, {"reason_code": "unsupported", "message": "当前 Scout 未声明固定版本更新合同 v1"})
         check_admission(db, [node_id])
         row = ScoutUpdate(operation_id=opid, node_id=node_id, owner_user_id=owner,
-            slot=node_id, state="waiting_idle", params=params, result={},
+            slot=node_id, state="waiting_idle", params=params,
+            result={"last_submit_observation": {"outcome": "not_attempted"}},
             created_at=time.time(), deadline=time.time() + params["wait_seconds"])
         db.add(row)
         db.flush()
@@ -141,8 +147,11 @@ def get(node_id, opid="", *, owner=None):
         if not row:
             return None
         result = public(row)
-        result["current_idle_observation"] = idle_observation(db, row, live, source="status_request")
-        return result
+        snapshot = SimpleNamespace(node_id=row.node_id, owner_user_id=row.owner_user_id, state=row.state)
+    # Lifecycle convergence commits before potentially expensive read-only diagnostics.
+    with session_scope() as db:
+        result["current_idle_observation"] = idle_observation(db, snapshot, live, source="status_request")
+    return result
 
 
 def cancel(node_id, opid, *, owner=None):
@@ -160,16 +169,16 @@ def cancel(node_id, opid, *, owner=None):
         return public(row)
 
 
-def occupancy(db, node_id, owner=""):
+def occupancy(db, node_id, owner="", *, first_only=False):
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.models.device_reservation import DeviceReservation
     from mino_nexus.resources.device_admission import _recorded_target, target_is_reserved
     from mino_nexus.models.node_tool_task import NodeToolTask
-    reserved = {r.run_id for r in db.query(DeviceReservation)}
+    reserved = db.query(DeviceReservation.run_id)
     rows = db.query(AppRegressionRun).filter(
         (AppRegressionRun.status == "running") | AppRegressionRun.run_id.in_(reserved))
     items, blocked, hidden = [], False, False
-    for run in rows:
+    for run in rows.yield_per(100):
         payload = run.payload or {}
         if any((target_is_reserved(payload, sn) or run.status not in {"running", "queued"})
                and _recorded_target(db, payload, sn).get("node_id") == node_id
@@ -182,9 +191,12 @@ def occupancy(db, node_id, owner=""):
                                   "terminal_retained": run.status not in {"running", "queued"}})
             else:
                 hidden = True
+            if first_only:
+                return {"blocked": True, "owner_visible_items": items,
+                        "other_owner_occupancy": hidden, "item_limit": 1, "complete": False}
     # Unknown IDE effects remain blocking until the existing review path resolves them.
     tools = db.query(NodeToolTask).filter_by(node_id=node_id).filter(NodeToolTask.active_slot.is_not(None))
-    for task in tools:
+    for task in tools.yield_per(100):
         blocked = True
         if owner and task.owner_user_id == owner:
             if len(items) < 8:
@@ -192,15 +204,18 @@ def occupancy(db, node_id, owner=""):
                               "task_status": task.state})
         else:
             hidden = True
+        if first_only:
+            break
     return {"blocked": blocked, "owner_visible_items": items,
-            "other_owner_occupancy": hidden, "item_limit": 8}
+            "other_owner_occupancy": hidden, "item_limit": 1 if first_only else 8,
+            "complete": not (first_only and blocked)}
 
 
 def busy(db, node_id):
-    return occupancy(db, node_id)["blocked"]
+    return occupancy(db, node_id, first_only=True)["blocked"]
 
 
-def idle_observation(db, row, live, *, source):
+def idle_observation(db, row, live, *, source, first_only=False):
     reasons = []
     if not live or not live.alive:
         reasons.append("node_offline")
@@ -211,9 +226,8 @@ def idle_observation(db, row, live, *, source):
     if live and live.draining:
         reasons.append("node_draining")
     try:
-        occupied = busy(db, row.node_id)
-        detail = occupancy(db, row.node_id, row.owner_user_id) if occupied else None
-        if occupied:
+        detail = occupancy(db, row.node_id, row.owner_user_id, first_only=first_only)
+        if detail["blocked"]:
             reasons.append("persisted_occupancy")
     except Exception as exc:
         reasons.append("occupancy_observation_unavailable")
@@ -251,7 +265,7 @@ async def tick(opid):
         if row.state == "waiting_idle" and hold(db, row.node_id) is None:
             return
         if row.state == "waiting_idle":
-            observation = idle_observation(db, row, live, source="maintenance_worker")
+            observation = idle_observation(db, row, live, source="maintenance_worker", first_only=True)
             row.result = {**(row.result or {}), "last_idle_observation": observation}
             if observation["reason_codes"]:
                 return

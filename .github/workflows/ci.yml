@@ -65,6 +65,7 @@ jobs:
           python -B tools/check_mcp_discovery_readiness.py
           python -B tools/check_mcp_boundaries.py
           python -B tools/check_scout_maintenance.py
+          python -B tools/check_scout_update_diagnostic_lock.py
           python -B tools/check_progressive_mcp.py
           python -B tools/check_mcp_worker_isolation.py
           python -B tools/check_nexus_callback_lifecycle.py
