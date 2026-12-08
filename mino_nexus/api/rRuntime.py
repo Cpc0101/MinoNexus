@@ -44,6 +44,7 @@ class ScoutUpdateBody(BaseModel):
     rollback_of: str = Field(default="", max_length=100)
     wait_seconds: int = Field(default=1800, ge=1, le=1800)
     reason: str = Field(default="mcp", max_length=500)
+    resume_expired_deadline: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 class NodePatchBody(BaseModel):
@@ -984,7 +985,7 @@ def scout_update_status(node_id: str, operation_id: str = "", sess: dict = Depen
     live = get_registry().get_node(node_id)
     return ok({"node_id": node_id, "online": bool(live and live.alive),
         "running_version": live.scout_version if live and live.alive else None,
-        "operation": get(node_id, operation_id)})
+        "operation": get(node_id, operation_id, owner=str(sess["user_id"]))})
 
 
 @router.post("/nodes/{node_id}/update")
@@ -995,15 +996,16 @@ async def update_scout(node_id: str, body: ScoutUpdateBody, sess: dict = Depends
         raise HTTPException(422, "必须指定固定 release tag/build_id")
     if (body.action == "rollback") != bool(body.rollback_of):
         raise HTTPException(422, "rollback 动作必须指定原成功 operation_id")
-    params = body.model_dump(exclude={"operation_id"})
-    return ok(request(node_id, str(sess["user_id"]), body.operation_id, params))
+    params = body.model_dump(exclude={"operation_id", "resume_expired_deadline"})
+    return ok(request(node_id, str(sess["user_id"]), body.operation_id, params,
+                      resume_expired_deadline=body.resume_expired_deadline))
 
 
 @router.post("/nodes/{node_id}/updates/{operation_id}/cancel")
 def cancel_scout_update(node_id: str, operation_id: str, sess: dict = Depends(current_session)):
     _node_row_for_session(node_id, studio_id="", sess=sess)
     from mino_nexus.resources.scout_updates import cancel
-    return ok(cancel(node_id, operation_id))
+    return ok(cancel(node_id, operation_id, owner=str(sess["user_id"])))
 
 
 class NodeToolTaskBody(BaseModel):

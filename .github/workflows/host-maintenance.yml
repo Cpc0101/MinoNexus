@@ -9,6 +9,7 @@ on:
         type: choice
         options:
           - report
+          - scout-recovery
           - free-disk
           - deep-disk
 
@@ -28,6 +29,7 @@ env:
 
 jobs:
   maintenance:
+    if: inputs.task != 'scout-recovery'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -156,3 +158,65 @@ jobs:
           df -h /
           docker system df
           REMOTE
+
+  scout-recovery:
+    if: inputs.task == 'scout-recovery'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    env:
+      TENCENT_HOST: ${{ vars.TENCENT_HOST }}
+      TENCENT_USER: ${{ vars.TENCENT_USER }}
+      HOST_FINGERPRINT: ${{ vars.TENCENT_HOST_KEY_FINGERPRINT }}
+      EXPECTED_VERSION: ''
+    steps:
+      - name: Configure existing pinned deployment transport
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/inspect
+          chmod 600 ~/.ssh/inspect
+          ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > ~/.ssh/known_hosts
+          test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}')" = "$HOST_FINGERPRINT"
+      - name: Inspect only Nexus identity, mounts and recovery schema
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/inspect -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          container=mino-production-nexus-1
+          docker inspect --format 'image={{.Config.Image}} image_id={{.Image}} status={{.State.Status}} health={{.State.Health.Status}} started={{.State.StartedAt}} restarts={{.RestartCount}}' "$container"
+          docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}data_volume={{.Name}} destination={{.Destination}} rw={{.RW}}{{end}}{{end}}' "$container"
+          image=$(docker inspect --format '{{.Image}}' "$container")
+          docker image inspect --format 'digests={{json .RepoDigests}}' "$image"
+          docker exec -i "$container" python - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          import mino_nexus
+          from mino_nexus.api.rRuntime import ScoutUpdateBody
+          from mino_nexus.core.schema_migrations import SCHEMA_VERSION
+          import yaml
+          root=Path(mino_nexus.__file__).parent
+          files=['resources/scout_updates.py','api/rRuntime.py','prompts/assistant/tools/scout.update.yaml']
+          properties=ScoutUpdateBody.model_json_schema()['properties']
+          spec=yaml.safe_load((root/files[2]).read_text())
+          print(json.dumps({'version':(root/'VERSION').read_text().strip(),
+              'build':json.loads((root/'BUILD.json').read_text()),'schema_contract':SCHEMA_VERSION,
+              'recovery_http':properties.get('resume_expired_deadline'),
+              'recovery_mcp':spec['params_schema']['properties'].get('resume_expired_deadline'),
+              'sha256':{name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in files}},sort_keys=True))
+          PY
+          REMOTE
+      - name: Verify external HTTPS health and optional fixed version
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 20 https://nexus.minocc.top/health > /tmp/health.json
+          python3 - <<'PY'
+          import json,os
+          data=json.load(open('/tmp/health.json'))
+          assert data['ok'] is True
+          expected=os.environ['EXPECTED_VERSION']
+          if expected: assert data['nexus_version']==expected
+          print(json.dumps({'public_health_ok':data['ok'],'nexus_version':data['nexus_version']}))
+          PY
