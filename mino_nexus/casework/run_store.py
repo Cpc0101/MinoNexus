@@ -290,14 +290,19 @@ def _retention_refs(conn, ids):
     return refs
 
 
-def _retention_unresolved(raw):
-    # Malformed legacy safety metadata is never deletion evidence.
-    from mino_nexus.records.write_state import unresolved
-    if raw is None:
-        return False
+def _retention_unresolved(raw, json_kind):
+    # Missing legacy metadata and explicit non-objects are not deletion evidence.
+    if json_kind != 'object':
+        return True
     try:
         value = json.loads(raw) if isinstance(raw, str) else raw
-        return not isinstance(value, dict) or bool(unresolved({'write_safety': value}))
+        if not isinstance(value, dict):
+            return True
+        # run_write_safety.merge defines the ledger states; only these terminal
+        # states settle entries. Empty objects contain no recorded write intent.
+        return any(not isinstance(entry, dict)
+                   or entry.get('state') not in {'settled', 'recovered'}
+                   for entry in value.values())
     except (ValueError, TypeError, AttributeError):
         return True
 
@@ -315,13 +320,13 @@ def _trim_runs(keep: int = _KEEP_RUNS) -> None:
             _TRIM_CURSOR = 0
             return
         offset = _TRIM_CURSOR if _TRIM_CURSOR < extra else 0
-        rows = conn.execute(text("SELECT run_id, json_extract(payload, '$.write_safety') FROM app_regression_runs WHERE status NOT IN ('running', 'queued') ORDER BY started_at ASC, run_id ASC LIMIT :limit OFFSET :offset"),
+        rows = conn.execute(text("SELECT run_id, json_extract(payload, '$.write_safety'), json_type(payload, '$.write_safety') FROM app_regression_runs WHERE status NOT IN ('running', 'queued') ORDER BY started_at ASC, run_id ASC LIMIT :limit OFFSET :offset"),
             {'limit': min(_TRIM_BATCH, extra - offset), 'offset': offset}).fetchall()
         _TRIM_CURSOR = offset + len(rows) if rows and offset + len(rows) < extra else 0
         if not rows:
             return
         refs = _retention_refs(conn, [str(row[0]) for row in rows])
-        ids = [str(row[0]) for row in rows if str(row[0]) not in refs and not _retention_unresolved(row[1])]
+        ids = [str(row[0]) for row in rows if str(row[0]) not in refs and not _retention_unresolved(row[1], row[2])]
         if not ids:
             return
         # End the read snapshot before taking an independent immediate transaction.
@@ -339,9 +344,9 @@ def _trim_runs(keep: int = _KEEP_RUNS) -> None:
                 return
             binds = {f'id{i}': rid for i, rid in enumerate(ids)}
             keys = ', '.join(':' + key for key in binds)
-            fresh = conn.execute(text(f"SELECT run_id, json_extract(payload, '$.write_safety') FROM app_regression_runs WHERE run_id IN ({keys}) AND run_id IN ({order})"), {**binds, 'extra': current_extra}).fetchall()
+            fresh = conn.execute(text(f"SELECT run_id, json_extract(payload, '$.write_safety'), json_type(payload, '$.write_safety') FROM app_regression_runs WHERE run_id IN ({keys}) AND run_id IN ({order})"), {**binds, 'extra': current_extra}).fetchall()
             refs = _retention_refs(conn, [str(row[0]) for row in fresh]) if fresh else set()
-            deleted = [str(row[0]) for row in fresh if str(row[0]) not in refs and not _retention_unresolved(row[1])]
+            deleted = [str(row[0]) for row in fresh if str(row[0]) not in refs and not _retention_unresolved(row[1], row[2])]
             if deleted:
                 values = {f'd{i}': rid for i, rid in enumerate(deleted)}
                 placeholders = ', '.join(':' + key for key in values)

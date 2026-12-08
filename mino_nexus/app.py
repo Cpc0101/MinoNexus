@@ -113,11 +113,11 @@ async def lifespan(app: FastAPI):
                 # before fetching slower missing evidence from Scout.
                 await asyncio.to_thread(reap_expired_account_leases)
                 await asyncio.to_thread(repair_terminal_resources)
-                await asyncio.to_thread(trim_history)
                 from mino_nexus.loop.workflow_wakes import tick
                 await asyncio.to_thread(tick)
                 from mino_nexus.loop.testing_managed import tick as testing_tick
                 await asyncio.to_thread(testing_tick)
+                await asyncio.to_thread(trim_history)
             except Exception as exc:
                 SLog.w(TAG, f"execution policy tick: {type(exc).__name__}")
             await asyncio.sleep(2)

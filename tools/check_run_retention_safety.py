@@ -32,7 +32,7 @@ def scenario(root, concurrent=False):
     with factory.begin() as db:
         for rid in targets+['queued','running']+['filler-'+str(i) for i in range(400)]+['parent','current']:
             status=rid if rid in {'queued','running'} else 'running' if rid=='current' else 'pass'
-            doc={'run_id':rid,'owner_user_id':owner,'status':status,'cases':[],'started_at':'2026-01-01T00:00:00Z'}
+            doc={'run_id':rid,'owner_user_id':owner,'status':status,'cases':[],'write_safety':{},'started_at':'2026-01-01T00:00:00Z'}
             if rid=='current':doc=deepcopy(current)
             if rid=='parent':doc['derived_from']='derived'
             if rid in {'pending','isolated'}:doc['write_safety']={'original':{'state':rid,'sn':'fixture-sn'}}
@@ -117,7 +117,7 @@ def independent_boundaries():
                 db.query(AgentWorkflow).delete();db.query(RunAdmission).delete();db.query(AppRegressionRun).delete()
                 for i in range(605):
                     rid=f'r{i:04}'
-                    doc={'run_id':rid,'status':'pass'}
+                    doc={'run_id':rid,'status':'pass','write_safety':{}}
                     db.add(AppRegressionRun(run_id=rid,owner_user_id='owner',status='pass',started_at=f'{i:06}',payload=doc))
                     if i<200:db.add(RunAdmission(id=rid,owner_user_id='owner',request_id=rid,request_digest='fixture',run_id=rid))
             run_store._TRIM_CURSOR=0
@@ -190,3 +190,80 @@ def single_sweep():
 
 
 if __name__=='__main__':single_sweep()
+
+
+def json_safety_and_policy():
+    import asyncio
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from mino_nexus.core import database
+    from mino_nexus.models.run import AppRegressionRun
+    from mino_nexus.models.run_admission import RunAdmission
+    from mino_nexus.models.agent_workflow import AgentWorkflow
+    from mino_nexus.casework import run_store
+    missing=object()
+    variants={'string':'{}','null':None,'array':[], 'number':3,'bool':False,
+              'missing':missing,'missing-state':{'x':{}},'unknown':{'x':{'state':'unknown'}},
+              'bad-entry':{'x':'settled'},'pending':{'x':{'state':'pending'}},
+              'isolated':{'x':{'state':'isolated'}},'empty':{},
+              'settled':{'x':{'state':'settled'}},'recovered':{'x':{'state':'recovered'}}}
+    with tempfile.TemporaryDirectory(prefix='retention-json-') as directory:
+        engine=create_engine('sqlite:///'+directory+'/fixture.sqlite')
+        with engine.connect() as conn:conn.exec_driver_sql('PRAGMA journal_mode=WAL')
+        database.Base.metadata.create_all(engine,tables=[AppRegressionRun.__table__,RunAdmission.__table__,AgentWorkflow.__table__])
+        factory=sessionmaker(bind=engine)
+        def seed(values):
+            with factory.begin() as db:
+                db.query(AppRegressionRun).delete()
+                for name,value in values.items():
+                    doc={'run_id':name,'status':'pass'}
+                    if value is not missing:doc['write_safety']=value
+                    db.add(AppRegressionRun(run_id=name,owner_user_id='owner',status='pass',started_at='0000',payload=doc))
+                for i in range(400):
+                    rid=f'z-{i:04}'
+                    db.add(AppRegressionRun(run_id=rid,owner_user_id='owner',status='pass',started_at='9999',payload={'write_safety':{}}))
+            run_store._TRIM_CURSOR=0
+        def names():
+            with factory() as db:return {r.run_id for r in db.query(AppRegressionRun)}
+        with patch.object(database,'engine',engine),patch.object(database,'ensure_db'):
+            seed(variants);run_store._trim_runs()
+            assert set(variants)-{'empty','settled','recovered'} <= names()
+            assert not {'empty','settled','recovered'} & names()
+            seed({'a-invalid':'{}','b-unknown':{'x':{'state':'unknown'}},'c-pending':{'x':{'state':'pending'}},'d-new':{}})
+            run_store._trim_runs(keep=403)
+            assert {'a-invalid','b-unknown','c-pending','d-new'}<=names()
+            for label,value in variants.items():
+                if label in {'empty','settled','recovered'}:continue
+                seed({'a-target':{}});actual=run_store._retention_refs;calls=[0]
+                def change(conn,ids):
+                    result=actual(conn,ids);calls[0]+=1
+                    if calls[0]==1:
+                        with factory.begin() as db:
+                            row=db.get(AppRegressionRun,'a-target');doc={'status':'pass'}
+                            if value is not missing:doc['write_safety']=value
+                            row.payload=doc
+                    return result
+                with patch.object(run_store,'_retention_refs',side_effect=change):run_store._trim_runs()
+                assert calls[0]==2 and 'a-target' in names(),label
+        engine.dispose()
+    # Execute the actual nested policy function without starting app lifespan.
+    source=(Path(__file__).resolve().parents[1]/'mino_nexus/app.py').read_text()
+    tree=ast.parse(source)
+    worker=next(n for n in ast.walk(tree) if isinstance(n,ast.AsyncFunctionDef) and n.name=='execution_policy_worker')
+    module=ast.Module(body=[worker],type_ignores=[]);ast.fix_missing_locations(module)
+    order=[]
+    async def call(fn):
+        order.append(fn.__name__)
+        if fn.__name__=='trim_history':raise RuntimeError('fixture writer busy')
+    class EndIteration(BaseException):pass
+    async def sleep(seconds):raise EndIteration()
+    namespace={'asyncio':SimpleNamespace(to_thread=call,sleep=sleep),'SLog':SimpleNamespace(w=lambda *a:order.append('logged')),'TAG':'fixture'}
+    exec(compile(module,'actual-policy-worker','exec'),namespace)
+    try:asyncio.run(namespace['execution_policy_worker']())
+    except EndIteration:pass
+    assert order==['expire_runs','reap_expired_account_leases','repair_terminal_resources','tick','tick','trim_history','logged'],order
+    print('PASS: real DELETE rejects abnormal/missing JSON and unknown entries in both snapshots; exact four-row prefix preserved')
+    print('PASS: actual policy coroutine executes both wake ticks before busy retention and logs the error')
+
+
+if __name__=='__main__':json_safety_and_policy()
