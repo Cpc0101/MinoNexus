@@ -985,7 +985,7 @@ def scout_update_status(node_id: str, operation_id: str = "", sess: dict = Depen
     live = get_registry().get_node(node_id)
     return ok({"node_id": node_id, "online": bool(live and live.alive),
         "running_version": live.scout_version if live and live.alive else None,
-        "operation": get(node_id, operation_id)})
+        "operation": get(node_id, operation_id, owner_user_id=str(sess["user_id"]))})
 
 
 @router.post("/nodes/{node_id}/update")
@@ -999,6 +999,12 @@ async def update_scout(node_id: str, body: ScoutUpdateBody, sess: dict = Depends
     params = body.model_dump(exclude={"operation_id", "resume_expired_deadline"})
     return ok(request(node_id, str(sess["user_id"]), body.operation_id, params,
                       resume_expired_deadline=body.resume_expired_deadline))
+
+
+@router.get("/nodes/{node_id}/update-diagnostics")
+def scout_update_diagnostics(node_id: str, operation_id: str = "", sess: dict = Depends(current_session)):
+    from mino_nexus.resources.scout_update_diagnostics import diagnose
+    return ok(diagnose(node_id, sess, operation_id))
 
 
 @router.post("/nodes/{node_id}/updates/{operation_id}/cancel")
