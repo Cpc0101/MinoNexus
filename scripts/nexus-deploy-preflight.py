@@ -10,9 +10,9 @@ from datetime import datetime, timezone
 
 ROOT = Path('/home/ubuntu/mino-production')
 CONTAINER = 'mino-production-nexus-1'
-BASE_SHA = '9a975a6e50865db964f7d7d85f8faf04912f7ca5'
-IMAGE = 'hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.187-' + BASE_SHA
-DIGEST = 'hkccr.ccs.tencentyun.com/mino/mino-nexus@sha256:182f402c3f40c79a88df54f11b3b761983361c327dc2d057c673f703bddf07fb'
+BASE_SHA = '2588a1e2b0e651bd6265337924c34bae4ac84004'
+IMAGE = 'hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.188-' + BASE_SHA
+DIGEST = 'hkccr.ccs.tencentyun.com/mino/mino-nexus@sha256:1538dcc4c46cc0ac686bb96acd12e77333530ec185c73010644ad6a3c12d5648'
 
 
 class Refusal(Exception):
