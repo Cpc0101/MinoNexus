@@ -197,6 +197,19 @@ def connection_factory(observer):
                 self._invalidate()
                 return False
 
+        def _mode(self):
+            # Legacy fallback is a property of the native API, never of a
+            # failed instance lookup (getattr defaults swallow AttributeError).
+            if 'autocommit' not in vars(sqlite3.Connection):return 'legacy'
+            try:
+                value=self.autocommit
+                if value is True:return 'automatic'
+                if value is False:return 'transactional'
+                if type(value) is int and value == sqlite3.LEGACY_TRANSACTION_CONTROL:return 'legacy'
+            except Exception:pass
+            self._invalidate()
+            return None
+
         def _operation(self,sql):
             try:
                 value=operation(sql)
@@ -266,11 +279,9 @@ def connection_factory(observer):
                 self._boundary('context_failure_boundary_unknown')
                 raise
             if not self._observation_valid:return result
-            try:mode=getattr(self,'autocommit',sqlite3.LEGACY_TRANSACTION_CONTROL)
-            except Exception:
-                self._invalidate()
-                return result
-            if mode is True:self._observe('context_autocommit_mode_noop_unknown')
+            mode=self._mode()
+            if mode is None:return result
+            if mode == 'automatic':self._observe('context_autocommit_mode_noop_unknown')
             else:self._boundary('context_rollback_complete' if args[0] is not None else 'context_commit_complete')
             return result
 
@@ -303,13 +314,10 @@ def connection_factory(observer):
                 # live; do not discard confirmed ownership in that case.
                 raise
             if not self._observation_valid:return result
-            try:mode=getattr(self,'autocommit',sqlite3.LEGACY_TRANSACTION_CONTROL)
-            except Exception:
-                self._invalidate()
-                return result
-            if mode is True:
+            mode=self._mode()
+            if mode is None:return result
+            if mode == 'automatic':
                 self._observe(label+'_autocommit_mode_noop_unknown')
-            elif mode is None:self._boundary(label+'_mode_unknown_boundary')
             else:self._boundary(label+'_complete')
             return result
 

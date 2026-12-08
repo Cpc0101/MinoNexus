@@ -313,3 +313,46 @@ def transient_failures_after_writer():
 
 
 if __name__=='__main__':transient_failures_after_writer()
+
+
+def strict_mode_counterexamples():
+    with tempfile.TemporaryDirectory(prefix='writer-strict-mode-') as directory:
+        path=str(Path(directory)/'wal.sqlite')
+        raw=sqlite3.connect(path);raw.execute('PRAGMA journal_mode=WAL');raw.execute('CREATE TABLE u(id)');raw.commit();raw.close()
+        def busy():
+            probe=sqlite3.connect(path,timeout=0,isolation_level=None)
+            try:probe.execute('BEGIN IMMEDIATE');probe.rollback();return False
+            except sqlite3.OperationalError:return True
+            finally:probe.close()
+        completed=[]
+        for value in ['attribute_error',None,0,1,'legacy',2]:
+            for entrance in ['context','commit','rollback']:
+                rows=[];observer=W.Observation(300,cap=4096,sink=rows.append);base=W.connection_factory(observer)
+                class Fault(base):
+                    armed=False
+                    def __getattribute__(self,name):
+                        if name=='autocommit' and self.armed:
+                            self.armed=False
+                            if value=='attribute_error':raise AttributeError('PRIVATE_MODE')
+                            return value
+                        return super().__getattribute__(name)
+                db=sqlite3.connect(path,factory=Fault,autocommit=True)
+                db.execute('BEGIN IMMEDIATE');db.execute('INSERT INTO u VALUES (1)')
+                old=db._observation_writer;generation=db._observation_generation
+                assert old is not None and busy()
+                trace=[];db.set_trace_callback(trace.append);db.armed=True
+                if entrance=='context':
+                    with db:pass
+                else:getattr(db,entrance)()
+                assert trace==[] and busy()
+                assert not db._observation_valid and db._observation_writer is None and db._observation_generation>generation
+                observer.drain()
+                assert not any(row['event'] in {'context_commit_complete','commit_complete','rollback_complete'} for row in rows)
+                db.execute('ROLLBACK');assert trace.count('ROLLBACK')==1 and not busy()
+                db.execute('BEGIN IMMEDIATE');assert db._observation_writer is None and not db._observation_valid
+                db.execute('ROLLBACK');db.close();observer.drain();assert not observer.active
+                completed.append((repr(value),entrance))
+        print('PASS strict native-descriptor mode reads: '+str(len(completed))+' writer-first AttributeError/None/int/string invalid no-op cases; native WAL busy and exact SQL traces')
+
+
+if __name__=='__main__':strict_mode_counterexamples()
