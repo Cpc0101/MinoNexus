@@ -49,6 +49,10 @@ def check_projection():
     assert out[0]['rejected'] == 'unrecognized_code_omitted'
     assert filtered([f'{STAMP} callback_worker_stack thread={SECRET} stack={SECRET}'])[0] == []
     assert filtered([f'{STAMP} {SECRET}'])[1]['status'] == 'no_match'
+    frames = ' > '.join(f'/app/mino_nexus/loop/script_callback.py:{i}:_require' for i in range(1,11))
+    out, summary = filtered([f'{STAMP} callback_worker_stack thread=asyncio_1 stack={frames}'])
+    assert len(out[0]['locations']) == report.MAX_LOCATIONS
+    assert out[0]['locations'][-1].endswith(':10:_require') and summary['unrecognized_or_capped_locations'] == 4
     with patch.object(report, 'MAX_RECORDS', 2):
         out, summary = filtered([f'{STAMP} {rejection}'] * 5)
         assert len(out) == 2 and summary['truncated_or_tail_may_be_incomplete']

@@ -97,10 +97,11 @@ def project(raw):
                       if (path == name or path.endswith('/' + name)) and function in functions), None)
         if known is None or not 1 <= int(line) <= 100000:
             omitted += 1
-        elif len(locations) < MAX_LOCATIONS:
-            locations.append(f'{known}:{int(line)}:{function}')
         else:
-            omitted += 1
+            if len(locations) >= MAX_LOCATIONS:
+                locations.pop(0)
+                omitted += 1
+            locations.append(f'{known}:{int(line)}:{function}')
     if not locations:
         return None, classification, omitted
     row = {'type': category, 'time': stamp, 'locations': locations}
