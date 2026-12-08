@@ -33,6 +33,7 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
+          umask 077
           test -n "$DEPLOY_SSH_KEY"
           test -n "$TENCENT_HOST"
           test -n "$TENCENT_USER"

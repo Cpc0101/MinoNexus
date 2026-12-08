@@ -44,7 +44,7 @@ LOCATIONS = {
     'contextlib.py': {'__enter__', '__exit__'},
 }
 ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
-STAMP = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z)\s+(.*)$')
+STAMP = re.compile(r'^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z) (.*)$')
 INSPECT = ('{"id":{{json .Id}},"image":{{json .Config.Image}},"status":{{json .State.Status}},'
            '"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}},'
            '"started_at":{{json .State.StartedAt}},"restarts":{{.RestartCount}}}')
@@ -52,46 +52,67 @@ STATS = '{"name":{{json .Name}},"cpu":{{json .CPUPerc}},"memory":{{json .MemUsag
 
 
 def utc(value):
-    return datetime.fromisoformat(value.replace('Z', '+00:00'))
+    """Strict RFC3339 UTC as integer nanoseconds, including on Python 3.10."""
+    match = re.fullmatch(r'([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?Z', value)
+    if not match:
+        raise ValueError('invalid_utc')
+    year, month, day, hour, minute, second = map(int, match.groups()[:6])
+    date = datetime(year, month, day, hour, minute, second)
+    fraction = int((match.group(7) or '').ljust(9, '0'))
+    return (date.toordinal() * 86400 + hour * 3600 + minute * 60 + second) * 1000000000 + fraction
+
+
+def source_line(raw):
+    match = STAMP.fullmatch(ANSI.sub('', raw.rstrip('\r\n')))
+    if not match:
+        raise ValueError('timestamp_unparseable')
+    stamp, body = match.groups()
+    return stamp, body, utc(stamp)
 
 
 def project(raw):
-    match = STAMP.fullmatch(ANSI.sub('', raw.rstrip('\r\n')))
-    if not match:
-        return None, None, 0
-    stamp, body = match.groups()
     try:
-        if not utc(START) <= utc(stamp) < utc(END):
-            return None, None, 0
+        stamp, body, instant = source_line(raw)
     except ValueError:
+        return None, None, 0
+    if not utc(START) <= instant < utc(END):
         return None, None, 0
     classification = ('database_locked' if 'database is locked' in body.lower() else
                       'timeout' if re.search(r'callback.*timeout|callback_worker_timeout|worker_deadline|等应答超时', body, re.I) else None)
-    if re.search(r'(?:^|\s)ScriptCallback:\s', body):
-        pairs = re.findall(r'\b(callback|node|run|session|rejected)=([^\s]+)', body)
-        fields = dict(pairs)
-        if len(pairs) != 5 or len(fields) != 5:
+    outer = re.fullmatch(r'([0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3})  [0-9]+  [0-9]+ [DIWE] ([A-Za-z_][A-Za-z_0-9]*): (.*)', body)
+    if outer:
+        # Validate the actual deployed SLog date/time shape, not text quoted inside its message.
+        try:
+            datetime.strptime('2026-' + outer.group(1), '%Y-%m-%d %H:%M:%S.%f')
+        except ValueError:
             return None, classification, 0
-        if (fields['node'] != NODE or SESSIONS.get(fields['run']) != fields['session']
-                or fields['callback'] not in {'case.account', 'account'}):
-            return None, None, 0
-        code = fields['rejected'] if fields['rejected'] in CODES else 'unrecognized_code_omitted'
+        if outer.group(2) != 'ScriptCallback':
+            return None, classification, 0
+        fields = re.fullmatch(r'callback=(case\.account|account) node=([A-Za-z0-9._-]{1,80}) run=([A-Za-z0-9._-]{1,80}) session=([A-Za-z0-9:._-]{1,160}) rejected=([A-Za-z_][A-Za-z_0-9]{0,119})', outer.group(3))
+        if fields is None:
+            return None, classification, 0
+        callback, node, run, session, rejected = fields.groups()
+        if node != NODE or SESSIONS.get(run) != session:
+            return None, classification, 0
+        code = rejected if rejected in CODES else 'unrecognized_code_omitted'
         return {'type': 'callback_rejection', 'time': stamp, 'node': NODE,
-                'run': fields['run'], 'session': fields['session'], 'rejected': code}, classification, 0
-    category = 'callback_worker_stack' if 'callback_worker_stack ' in body else 'worker_deadline' if 'worker_deadline ' in body else None
-    if not category:
+                'run': run, 'session': session, 'rejected': code}, classification, 0
+    # bounded_workers uses logging.getLogger(__name__). Last-resort output is bare;
+    # logging.BASIC_FORMAT is the only additional accepted logger envelope.
+    prefix = 'WARNING:mino_nexus.core.bounded_workers:'
+    message = body[len(prefix):] if body.startswith(prefix) else body
+    worker = re.fullmatch(r'callback_worker_stack thread=(asyncio_[0-9]{1,4}) stack=(.+)', message)
+    deadline = re.fullmatch(r'worker_deadline pool=(mcp-auth|mcp-control|mcp-tools) call=[a-f0-9]{32} operation=[^\s]{1,160} elapsed=[0-9]+(?:\.[0-9]+)? stack=(.+)', message)
+    if not worker and not deadline:
         return None, classification, 0
-    thread = re.search(r'\bthread=(asyncio_[0-9]{1,4})\b', body) if category == 'callback_worker_stack' else None
-    pool = re.search(r'\bpool=(mcp-auth|mcp-control|mcp-tools)\b', body) if category == 'worker_deadline' else None
-    if not thread and not pool:
-        return None, classification, 1
-    stack = body.partition(' stack=')[2]
+    match = worker or deadline
+    category = 'callback_worker_stack' if worker else 'worker_deadline'
     locations, omitted = [], 0
-    for piece in stack.split(' > '):
-        frame = re.fullmatch(r'([^\s:]{1,400}):(\d{1,6}):([A-Za-z_][A-Za-z_0-9]{0,79})', piece)
+    for piece in match.group(2).split(' > '):
+        frame = re.fullmatch(r'([^\s:]{1,400}):([0-9]{1,6}):([A-Za-z_][A-Za-z_0-9]{0,79}|<module>|<lambda>|<listcomp>|<dictcomp>|<genexpr>)', piece)
         if not frame:
-            omitted += bool(piece)
-            continue
+            # Appended body/source/locals make the whole event untrustworthy.
+            return None, classification, 1
         path, line, function = frame.groups()
         known = next((name for name, functions in LOCATIONS.items()
                       if (path == name or path.endswith('/' + name)) and function in functions), None)
@@ -105,34 +126,41 @@ def project(raw):
     if not locations:
         return None, classification, omitted
     row = {'type': category, 'time': stamp, 'locations': locations}
-    row['thread' if thread else 'pool'] = (thread or pool).group(1)
+    row['thread' if worker else 'pool'] = match.group(1)
     return row, classification, omitted
 
 
 def filter_stream(stream, emit):
     counters = Counter()
-    emitted = total_bytes = lines = omitted = 0
+    emitted = total_bytes = lines = omitted = invalid_timestamps = in_window = outside_window = 0
     truncated = False
-    while True:
-        raw = stream.readline(MAX_LINE_BYTES + 1)
+    while total_bytes < MAX_INPUT_BYTES and lines < MAX_LOG_LINES:
+        remaining = MAX_INPUT_BYTES - total_bytes
+        raw = stream.readline(min(MAX_LINE_BYTES + 1, remaining))
         if not raw:
             break
         lines += 1
         total_bytes += len(raw)
-        if total_bytes > MAX_INPUT_BYTES or lines > MAX_LOG_LINES:
+        if total_bytes >= MAX_INPUT_BYTES:
             truncated = True
             break
         if len(raw) > MAX_LINE_BYTES:
             truncated = True
-            while raw and not raw.endswith(b'\n'):
-                raw = stream.readline(MAX_LINE_BYTES + 1)
+            while raw and not raw.endswith(b'\n') and total_bytes < MAX_INPUT_BYTES:
+                raw = stream.readline(min(MAX_LINE_BYTES + 1, MAX_INPUT_BYTES - total_bytes))
                 total_bytes += len(raw)
-                if total_bytes > MAX_INPUT_BYTES:
-                    break
-            if total_bytes > MAX_INPUT_BYTES:
-                break
             continue
-        row, category, missing = project(raw.decode('utf-8', errors='replace'))
+        text = raw.decode('utf-8', errors='replace')
+        try:
+            _, _, instant = source_line(text)
+        except ValueError:
+            invalid_timestamps += 1
+            continue
+        if not utc(START) <= instant < utc(END):
+            outside_window += 1
+            continue
+        in_window += 1
+        row, category, missing = project(text)
         omitted += missing
         if category:
             counters[category] += 1
@@ -146,13 +174,18 @@ def filter_stream(stream, emit):
                 else:
                     emit(row)
                     emitted += 1
-    truncated |= lines >= MAX_LOG_LINES
+    truncated |= lines >= MAX_LOG_LINES or total_bytes >= MAX_INPUT_BYTES
     return {'type': 'projection_summary', 'window_start': START, 'window_end_exclusive': END,
             'scanned_lines': lines, 'scanned_bytes': total_bytes, 'emitted_records': emitted,
             'classification_counts': dict(counters), 'classification_scope': 'container_window_not_run_attributed',
+            'classification_kind': 'text_matches_not_event_counts',
+            'invalid_timestamp_lines': invalid_timestamps, 'in_window_lines': in_window,
+            'outside_window_lines': outside_window,
+            'window_observation': 'some_timestamped_lines' if in_window else 'not_observed',
+            'window_coverage': 'not_proven_from_filtered_docker_history',
             'unrecognized_or_capped_locations': omitted, 'truncated_or_tail_may_be_incomplete': truncated,
             'input_tail_limit': MAX_LOG_LINES, 'output_record_limit': MAX_RECORDS,
-            'status': 'truncated' if truncated else 'observed' if emitted else 'no_match',
+            'status': 'incomplete', 'projection_status': 'observed' if emitted else 'no_match',
             'no_match_is_not_recovery': True, 'root_cause': 'not_determined'}
 
 
@@ -205,7 +238,7 @@ def main():
         if code:
             emit({'type': 'error', 'reason': 'log_source_failed', 'source_exit': code})
             return 2
-        return 4 if summary['truncated_or_tail_may_be_incomplete'] else 0 if summary['emitted_records'] else 3
+        return 4  # Historical coverage is not proven; observed projected facts remain useful.
     except Exception:
         emit({'type': 'error', 'reason': 'bounded_report_failed'})
         return 2

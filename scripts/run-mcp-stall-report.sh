@@ -14,7 +14,10 @@ test -s "$known" || exit 2
 test "$(ssh-keygen -lf "$known" | awk '{print $2}')" = "$HOST_FINGERPRINT" || exit 2
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 script="$root/scripts/mcp-stall-report.py"
-printf 'report_source_sha=%s filter_sha256=%s\n' "$GITHUB_SHA" "$(sha256sum "$script" | awk '{print $1}')"
+filter_hash=$(sha256sum "$script" 2>/dev/null) || exit 2
+filter_sha256=${filter_hash%% *}
+[[ "$filter_sha256" =~ ^[a-f0-9]{64}$ ]] || exit 2
+printf 'report_source_sha=%s filter_sha256=%s\n' "$GITHUB_SHA" "$filter_sha256"
 ssh -T -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
   -o "UserKnownHostsFile=$known" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
   "$TENCENT_USER@$TENCENT_HOST" 'python3 -B -u -' < "$script"

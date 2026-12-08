@@ -17,7 +17,7 @@ spec.loader.exec_module(report)
 STAMP = '2026-12-08T08:25:00.123456789Z'
 SECRET = 'ADVERSARIAL_PRIVATE_CONTENT_DO_NOT_PRINT'
 run, session = next(iter(report.SESSIONS.items()))
-rejection = f'W ScriptCallback: callback=case.account node={report.NODE} run={run} session={session} rejected=resource_account_missing'
+rejection = f'12-08 16:25:00.123  10  20 W ScriptCallback: callback=case.account node={report.NODE} run={run} session={session} rejected=resource_account_missing'
 stack = 'callback_worker_stack thread=asyncio_2 stack=/usr/local/lib/python3.12/threading.py:1030:run > /app/mino_nexus/loop/script_callback.py:100:_require'
 
 
@@ -29,9 +29,10 @@ def filtered(lines):
 
 
 def check_projection():
-    out, summary = filtered([f'{STAMP} {rejection} password={SECRET} body={SECRET}',
+    out, summary = filtered([f'{STAMP} {rejection}',
+        f'{STAMP} {rejection} password={SECRET} body={SECRET}',
         f'{STAMP} {stack} > /private/{SECRET}/fake.py:1:{SECRET}',
-        f'{STAMP} worker_deadline pool=mcp-tools call={SECRET} operation={SECRET} stack=/usr/local/lib/python3.12/site-packages/sqlalchemy/engine/default.py:951:do_execute',
+        f'{STAMP} worker_deadline pool=mcp-tools call={"a"*32} operation={SECRET} elapsed=1.25 stack=/usr/local/lib/python3.12/site-packages/sqlalchemy/engine/default.py:951:do_execute',
         f'{STAMP} database is locked SQL {SECRET}', f'{STAMP} callback timeout params={SECRET}'])
     assert [r['type'] for r in out] == ['callback_rejection', 'callback_worker_stack', 'worker_deadline']
     assert out[1]['locations'] == ['threading.py:1030:run','mino_nexus/loop/script_callback.py:100:_require']
@@ -41,6 +42,23 @@ def check_projection():
     for stamp in ['2026-12-08T08:04:59Z', report.END, '2026-12-08T08:47:00Z', 'invalid']:
         assert filtered([f'{stamp} {rejection}'])[0] == []
     assert filtered([f'{report.START} {rejection}'])[0]
+    assert report.utc('2026-12-08T08:05:00.000000000Z') == report.utc(report.START)
+    assert report.utc('2026-12-08T08:45:59.999999999Z') < report.utc(report.END)
+    for bad in ['2026-02-30T08:05:00Z', '2026-12-08T24:05:00Z', '2026-12-08T08:05:60Z',
+                '2026-12-08T08:05:00.1234567890Z', '2026-12-08T08:05:00.Z', '2026-12-08T08:05:00+00:00']:
+        out, summary = filtered([f'{bad} {rejection}'])
+        assert not out and summary['invalid_timestamp_lines'] == 1 and summary['status'] == 'incomplete'
+    out, summary = filtered([f'{STAMP} {rejection}', f'bad {rejection}'])
+    assert len(out) == 1 and summary['invalid_timestamp_lines'] == 1 and summary['status'] == 'incomplete'
+    out, summary = filtered([f'2026-12-08T09:00:00Z {rejection}'])
+    assert not out and summary['window_observation'] == 'not_observed' and summary['status'] == 'incomplete'
+    quoted = [f'12-08 16:25:00.123  10  20 W OtherLogger: {rejection}',
+              f'12-08 16:25:00.123  10  20 W OtherLogger: {stack}',
+              'prefix ' + stack, stack + ' trailing body', rejection + ' trailing body',
+              f'WARNING:other.logger:{stack}']
+    for bad in quoted:
+        assert not filtered([f'{STAMP} {bad}'])[0]
+    assert filtered([f'{STAMP} WARNING:mino_nexus.core.bounded_workers:{stack}'])[0]
     for bad in [rejection.replace(report.NODE, 'foreign-node'), rejection.replace(run, 'foreign-run'),
                 rejection.replace(session, 'foreign-session'), rejection.replace('ScriptCallback:', 'OtherScriptCallback:'),
                 rejection+' rejected='+SECRET]:
@@ -48,7 +66,7 @@ def check_projection():
     out, _ = filtered([f'{STAMP} {rejection.replace("resource_account_missing", SECRET)}'])
     assert out[0]['rejected'] == 'unrecognized_code_omitted'
     assert filtered([f'{STAMP} callback_worker_stack thread={SECRET} stack={SECRET}'])[0] == []
-    assert filtered([f'{STAMP} {SECRET}'])[1]['status'] == 'no_match'
+    assert filtered([f'{STAMP} {SECRET}'])[1]['projection_status'] == 'no_match'
     frames = ' > '.join(f'/app/mino_nexus/loop/script_callback.py:{i}:_require' for i in range(1,11))
     out, summary = filtered([f'{STAMP} callback_worker_stack thread=asyncio_1 stack={frames}'])
     assert len(out[0]['locations']) == report.MAX_LOCATIONS
@@ -63,13 +81,25 @@ def check_projection():
     with patch.object(report, 'MAX_LINE_BYTES', 64):
         out, summary = filtered([f'{STAMP} '+SECRET*20])
         assert not out and summary['truncated_or_tail_may_be_incomplete']
-    print('PASS: UTC boundaries, exact node/run/session, safe codes/frames, adversarial redaction, no-match and real caps')
+    class Counting(io.BytesIO):
+        consumed = 0
+        def readline(self, limit=-1):
+            assert 0 < limit <= report.MAX_INPUT_BYTES - self.consumed
+            value = super().readline(limit)
+            self.consumed += len(value)
+            return value
+    for value in [b'x'*300, (f'{STAMP} {rejection}\n'*5).encode()]:
+        with patch.object(report, 'MAX_INPUT_BYTES', 128), patch.object(report, 'MAX_LINE_BYTES', 32):
+            stream = Counting(value); summary = report.filter_stream(stream, lambda row: None)
+            assert stream.consumed <= 128 and summary['scanned_bytes'] == stream.consumed
+            assert summary['status'] == 'incomplete'
+    print('PASS V2: actual event envelopes, nine-digit UTC/calendar boundaries, invalid/mixed timestamp accounting, unknown history and exact byte caps')
 
 
 def check_main():
-    metadata = [dict(id='a'*64, image='registry.invalid/mino/nexus:0.1.188', status='running',health='healthy',started_at='2026-12-08T08:00:00Z',restarts=0),
+    metadata = [dict(id='a'*64, image='registry.invalid/mino/nexus:0.1.188', status='running',health='healthy',started_at='2026-12-08T08:00:00.123456789Z',restarts=0),
                 dict(name=report.CONTAINER,cpu='83.21%',memory='409.6MiB / 3.631GiB',tasks='17')]
-    for log, code, expected in [(rejection,0,0),(SECRET,0,3),(rejection,124,2)]:
+    for log, code, expected in [(rejection,0,4),(SECRET,0,4),(rejection,124,2)]:
         commands=[]
         def run_command(args, **kwargs):
             commands.append(args)
@@ -101,10 +131,14 @@ def check_runner():
         (bin/'ssh').write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$MOCK_ARGS"\ncat > "$MOCK_CODE"\nexit "$MOCK_EXIT"\n')
         for f in bin.iterdir():f.chmod(0o700)
         env={**os.environ,'HOME':str(home),'PATH':str(bin)+':'+os.environ['PATH'],'TASK':'report','TENCENT_HOST':'fixture.invalid','TENCENT_USER':'fixture','HOST_FINGERPRINT':'SHA256:fixture','MOCK_FINGERPRINT':'SHA256:fixture','GITHUB_SHA':'a'*40,'MOCK_ARGS':str(base/'args'),'MOCK_CODE':str(base/'code'),'MOCK_EXIT':'0'}
-        for failure in ['none','ssh','fingerprint','host','empty_user','wrong_mode']:
+        for failure in ['none','ssh','fingerprint','host','empty_user','wrong_mode','hash_fail','hash_invalid']:
             key=home/'.ssh/maintenance';known=home/'.ssh/known_hosts';key.write_text(SECRET);known.write_text('fixture')
             (base/'args').unlink(missing_ok=True);(base/'code').unlink(missing_ok=True)
             current=dict(env)
+            (bin/'sha256sum').unlink(missing_ok=True)
+            if failure in {'hash_fail','hash_invalid'}:
+                (bin/'sha256sum').write_text('#!/bin/bash\nprintf "%s\\n" "' + ('a'*64 if failure=='hash_fail' else 'invalid') + '"\nexit ' + ('9' if failure=='hash_fail' else '0') + '\n')
+                (bin/'sha256sum').chmod(0o700)
             if failure=='ssh':current['MOCK_EXIT']='19'
             if failure=='fingerprint':current['MOCK_FINGERPRINT']='SHA256:mismatch'
             if failure=='host':current['TENCENT_HOST']='fixture.invalid;'+SECRET
@@ -119,7 +153,7 @@ def check_runner():
                 assert args.endswith('fixture@fixture.invalid\npython3 -B -u -\n')
                 assert (base/'code').read_bytes()==(ROOT/'scripts/mcp-stall-report.py').read_bytes()
             else:assert not (base/'args').exists()
-    print('PASS: fake SSH only; pinned fingerprint/identity; fixed stdin source; all tested exits clean own runner credentials')
+    print('PASS V2: fake SSH only, identity/pin guards, failing/invalid hash stops before SSH, all tested exits clean own credentials')
 
 
 def check_workflow():
@@ -133,6 +167,7 @@ def check_workflow():
     changed=[s for s in steps if s not in oldsteps]
     for step in changed:
         if 'Configure' not in step['name']:assert "inputs.task == 'report'" in step['if']
+    assert current.index('umask 077') < current.index('printf \'%s')
     assert 'urllib' not in current and 'PROFILER' not in current and 'py-spy' not in current and '/var/log/nginx' not in current
     print('PASS: manual events/permissions/concurrency unchanged; restart step byte-semantic unchanged; new steps report-only')
 
