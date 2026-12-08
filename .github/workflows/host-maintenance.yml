@@ -13,6 +13,7 @@ on:
           - free-disk
           - deep-disk
           - deployment-preflight
+          - writer-observation-window
 
 permissions:
   contents: read
@@ -30,7 +31,7 @@ env:
 
 jobs:
   maintenance:
-    if: inputs.task != 'scout-recovery' && inputs.task != 'deployment-preflight'
+    if: inputs.task != 'scout-recovery' && inputs.task != 'deployment-preflight' && inputs.task != 'writer-observation-window'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -232,3 +233,14 @@ jobs:
           if expected: assert data['nexus_version']==expected
           print(json.dumps({'public_health_ok':data['ok'],'nexus_version':data['nexus_version']}))
           PY
+
+  writer-observation-window:
+    if: inputs.task == 'writer-observation-window'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fixed bounded writer window and default restoration
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
+        run: bash .github/scripts/run-nexus-writer-window.sh

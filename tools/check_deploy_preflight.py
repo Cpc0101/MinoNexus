@@ -76,17 +76,17 @@ def main():
     assert current['permissions']==baseline['permissions']=={'contents':'read'}
     assert current['env']==baseline['env']
     event_key='on' if 'on' in current else True
-    expected=copy.deepcopy(baseline[event_key]);expected['workflow_dispatch']['inputs']['task']['options'].append('deployment-preflight')
+    expected=copy.deepcopy(baseline[event_key]);expected['workflow_dispatch']['inputs']['task']['options'].extend(['deployment-preflight','writer-observation-window'])
     assert current[event_key]==expected
     original=copy.deepcopy(current['jobs']['maintenance']);original['if']=baseline['jobs']['maintenance']['if']
     assert original==baseline['jobs']['maintenance']
     assert current['jobs']['scout-recovery']==baseline['jobs']['scout-recovery']
-    for mode in ['report','scout-recovery','free-disk','deep-disk','deployment-preflight']:
+    for mode in ['report','scout-recovery','free-disk','deep-disk','deployment-preflight','writer-observation-window']:
         selected=[]
         for name,job in current['jobs'].items():
             expression=job['if'].replace('inputs.task',repr(mode)).replace('&&','and')
             if eval(expression,{'__builtins__':{}}): selected.append(name)
-        assert selected==(['deployment-preflight'] if mode=='deployment-preflight' else ['scout-recovery'] if mode=='scout-recovery' else ['maintenance'])
+        assert selected==(['writer-observation-window'] if mode=='writer-observation-window' else ['deployment-preflight'] if mode=='deployment-preflight' else ['scout-recovery'] if mode=='scout-recovery' else ['maintenance'])
     assert remote_fixture()[0]==0
     for change in [
         {(module.CONTAINER,'.Config.Image'):'unexpected'},
