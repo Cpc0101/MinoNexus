@@ -56,6 +56,37 @@ def main():
                 removed += 1
             return removed
 
+        # Compare candidate selection against the original on real NULL/missing/live
+        # holders, protected terminal writes, and the keep-run exclusion.
+        with database.session_scope() as db:
+            for rid, status in [('null-state', None), ('empty-state', ''), ('queued-state', 'queued'),
+                                ('protected-state', 'done'), ('terminal-state', 'done'), ('keep-state', 'done')]:
+                db.add(AppRegressionRun(run_id=rid, status=status, payload={
+                    'write_safety': {'x': {'state': 'isolated'}} if rid == 'protected-state' else {}}))
+                db.add(DeviceReservation(resource_key='device:boundary:' + rid, run_id=rid))
+            db.add(DeviceReservation(resource_key='device:boundary:missing', run_id='missing-state'))
+            db.add(DeviceReservation(resource_key='web:boundary:lane:0', run_id='protected-state'))
+        # ORM column defaults replace None on insert; use actual SQL NULL explicitly.
+        with database.session_scope() as db:
+            from sqlalchemy import text
+            db.execute(text("UPDATE app_regression_runs SET status=NULL WHERE run_id='null-state'"))
+        boundaries = []
+        for reaper in (original_reap, device_admission.reap_terminal_reservations):
+            with database.SessionLocal() as db:
+                db.execute(text('BEGIN IMMEDIATE'))
+                removed = reaper(db, keep_run_id='keep-state')
+                db.flush()
+                remaining = sorted(row.resource_key for row in db.query(DeviceReservation).filter(
+                    DeviceReservation.resource_key.contains('boundary')))
+                boundaries.append((removed, remaining))
+                db.rollback()
+        assert boundaries[0] == boundaries[1], boundaries
+        assert boundaries[1][0] == 5, boundaries
+        with database.session_scope() as db:
+            db.query(DeviceReservation).filter(DeviceReservation.resource_key.contains('boundary')).delete()
+            db.query(AppRegressionRun).filter(AppRegressionRun.run_id.in_(
+                ['null-state', 'empty-state', 'queued-state', 'protected-state', 'terminal-state', 'keep-state'])).delete()
+
         def doc(rid, request):
             return dict(run_id=rid, client_request_id=request, request_digest='same', owner_user_id='owner',
                         app_id='fixture', status='running', sn='isolated-fixture-device', platform='android',
