@@ -452,7 +452,9 @@ def _handle_owned(uid: str, msg: dict, token_scope: str):
 def _unauthorized(request: Request, invalid: bool) -> JSONResponse:
     from mino_nexus.platform import mcp_oauth
 
-    metadata = mcp_oauth.public_origin(str(request.base_url)) + "/.well-known/oauth-protected-resource/mcp"
+    metadata = mcp_oauth.client_origin(
+        str(request.base_url), request.headers.get("x-forwarded-port", ""),
+    ) + "/.well-known/oauth-protected-resource/mcp"
     challenge = f'Bearer resource_metadata="{metadata}", scope="mcp"'
     detail = "需要授权"
     if invalid:

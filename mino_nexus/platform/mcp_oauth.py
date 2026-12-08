@@ -62,10 +62,11 @@ def _hash(value: str) -> str:
 
 
 def public_origin(base_url: str) -> str:
-    """对外 origin。部署用 MINO_NEXUS_PUBLIC_URL 固定，否则按请求推断。
+    """Canonical public origin. Prefer MINO_NEXUS_PUBLIC_URL, otherwise the request.
 
-    对外只发布标准 443 入口；请求经 8443 迁移别名或带默认端口进来时同样归一到标准入口，
-    授权发现文档和令牌 resource 才不会把内部端口写给客户端。
+    Tokens and public links use this portless origin. A client that opened the
+    8443 alias still needs discovery documents to name that same URL; see
+    client_origin. Token comparison treats the alias and 443 as one resource.
     """
     raw = str(base_url or "").rstrip("/")
     from mino_nexus.core.url_norm import canonical_origin
@@ -80,13 +81,13 @@ def public_origin(base_url: str) -> str:
 
 
 def discovery_origin(base_url: str) -> str:
-    """Discovery documents echo the origin the client used, for the legacy TLS alias.
+    """Discovery documents echo the legacy TLS alias when the client opened it.
 
-    A client that registered `https://<host>:8443` as its authorization server
-    validates the metadata `issuer` against that exact alias; answering with the
-    canonical portless origin makes strict clients abort before they can
-    re-authorize. Tokens and resource identifiers stay canonical because
-    `_norm_resource` already treats 443 and 8443 as the same resource.
+    Strict MCP clients require both the authorization-server issuer and the
+    protected-resource identifier to match the URL they requested. Answering a
+    `https://<host>:8443/mcp` client with the portless origin makes it abort
+    before consent. Stored tokens stay canonical because `_norm_resource`
+    already treats 443 and 8443 as the same resource.
     """
     canonical = public_origin(base_url)
     try:
@@ -107,6 +108,20 @@ def discovery_origin(base_url: str) -> str:
 
 def canonical_resource(base_url: str) -> str:
     return public_origin(base_url) + "/mcp"
+
+
+def client_origin(base_url: str, forwarded_port: str = "") -> str:
+    """Origin the client opened, including the 8443 alias behind the proxy.
+
+    Nginx keeps `Host` portless and reports the accepted listener in
+    `X-Forwarded-Port`. Direct `:8443` URLs are recognized the same way.
+    """
+    if str(forwarded_port or "").strip() == "8443":
+        host = urlsplit(public_origin(base_url)).hostname or ""
+        if host:
+            literal = f"[{host}]" if ":" in host else host
+            return discovery_origin(f"https://{literal}:8443")
+    return discovery_origin(base_url)
 
 
 def _norm_resource(value: str) -> str:
@@ -294,10 +309,10 @@ def metadata(base_url: str) -> dict[str, Any]:
 
 
 def resource_metadata(base_url: str) -> dict[str, Any]:
-    origin = public_origin(base_url)
+    origin = discovery_origin(base_url)
     return {
-        "resource": canonical_resource(origin),
-        "authorization_servers": [discovery_origin(base_url)],
+        "resource": origin + "/mcp",
+        "authorization_servers": [origin],
         "scopes_supported": [SCOPE],
         "bearer_methods_supported": ["header"],
         "resource_name": "Mino",

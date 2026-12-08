@@ -21,6 +21,10 @@ def _origin(request: Request) -> str:
     return origin
 
 
+def _client_origin(request: Request) -> str:
+    return mcp_oauth.client_origin(str(request.base_url), request.headers.get("x-forwarded-port", ""))
+
+
 def _remote(request: Request) -> str:
     return (request.client.host if request.client else "") or "unknown"
 
@@ -55,7 +59,7 @@ def _form(payload: Any) -> dict[str, str]:
 def _metadata_response(request: Request, producer) -> JSONResponse:
     headers = {"Cache-Control": "no-store"}
     try:
-        data = producer(_origin(request))
+        data = producer(_client_origin(request))
     except (ValueError, TypeError, KeyError):
         return JSONResponse({"error": "mcp_metadata_unavailable"}, status_code=503,
                             headers={**headers, "Retry-After": "2"})

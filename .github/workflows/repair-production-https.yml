@@ -38,6 +38,12 @@ jobs:
             "$TENCENT_USER@$TENCENT_HOST:/tmp/mino-remove-public-ip-$GITHUB_RUN_ID.py"
           ssh -i ~/.ssh/repair -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
             "python3 '/tmp/mino-remove-public-ip-$GITHUB_RUN_ID.py' && rm -f '/tmp/mino-remove-public-ip-$GITHUB_RUN_ID.py'"
+      - name: Forward the accepted Nexus TLS listener
+        run: |
+          scp -i ~/.ssh/repair -o BatchMode=yes scripts/configure-forwarded-port.py \
+            "$TENCENT_USER@$TENCENT_HOST:/tmp/mino-forwarded-port-$GITHUB_RUN_ID.py"
+          ssh -i ~/.ssh/repair -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "python3 '/tmp/mino-forwarded-port-$GITHUB_RUN_ID.py' && rm -f '/tmp/mino-forwarded-port-$GITHUB_RUN_ID.py'"
       - name: Verify domain virtual hosts on Tencent
         run: |
           set -euo pipefail
