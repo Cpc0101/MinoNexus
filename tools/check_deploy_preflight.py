@@ -77,6 +77,7 @@ def main():
     assert current['env']==baseline['env']
     event_key='on' if 'on' in current else True
     expected=copy.deepcopy(baseline[event_key]);expected['workflow_dispatch']['inputs']['task']['options'].extend(['deployment-preflight','writer-observation-window'])
+    expected['workflow_dispatch']['inputs']['release_run_id']={'description':'Exact successful fixed 0.1.190 release run, required only for writer window','required':False,'type':'string','default':''}
     assert current[event_key]==expected
     original=copy.deepcopy(current['jobs']['maintenance']);original['if']=baseline['jobs']['maintenance']['if']
     assert original==baseline['jobs']['maintenance']
@@ -84,7 +85,7 @@ def main():
     for mode in ['report','scout-recovery','free-disk','deep-disk','deployment-preflight','writer-observation-window']:
         selected=[]
         for name,job in current['jobs'].items():
-            expression=job['if'].replace('inputs.task',repr(mode)).replace('&&','and')
+            expression=job['if'].replace('inputs.task',repr(mode)).replace('github.run_attempt','1').replace('&&','and')
             if eval(expression,{'__builtins__':{}}): selected.append(name)
         assert selected==(['writer-observation-window'] if mode=='writer-observation-window' else ['deployment-preflight'] if mode=='deployment-preflight' else ['scout-recovery'] if mode=='scout-recovery' else ['maintenance'])
     assert remote_fixture()[0]==0

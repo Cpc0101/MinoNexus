@@ -1,0 +1,1124 @@
+{
+  "generator_sha256": "5870bb5d97a3fc6cac1e8eba581632361e9fda99d0b814e415e3c72bd13a250b",
+  "modules": {
+    "casework/execution_resources.py": {
+      "functions": [
+        {
+          "line": 18,
+          "name": "admission"
+        },
+        {
+          "line": 31,
+          "name": "claim_without_account"
+        },
+        {
+          "line": 37,
+          "name": "_same_attempt"
+        },
+        {
+          "line": 43,
+          "name": "_attempt_rows"
+        },
+        {
+          "line": 50,
+          "name": "renew_device_leases"
+        },
+        {
+          "line": 64,
+          "name": "renew"
+        },
+        {
+          "line": 127,
+          "name": "heartbeat"
+        },
+        {
+          "line": 154,
+          "name": "release"
+        },
+        {
+          "line": 188,
+          "name": "assert_current"
+        },
+        {
+          "line": 129,
+          "name": "loop"
+        }
+      ],
+      "sha256": "cf556c137f618835502f63c0eb2fed4e49fb3061e875fb82bc447f90febe4e2f"
+    },
+    "casework/run_store.py": {
+      "functions": [
+        {
+          "line": 32,
+          "name": "_now"
+        },
+        {
+          "line": 45,
+          "name": "_parse_payload"
+        },
+        {
+          "line": 65,
+          "name": "_slim_doc"
+        },
+        {
+          "line": 84,
+          "name": "_fetch_payloads"
+        },
+        {
+          "line": 145,
+          "name": "_count_runs"
+        },
+        {
+          "line": 166,
+          "name": "_distinct_app_ids"
+        },
+        {
+          "line": 179,
+          "name": "_upsert_run"
+        },
+        {
+          "line": 265,
+          "name": "trim_history"
+        },
+        {
+          "line": 283,
+          "name": "_retention_refs"
+        },
+        {
+          "line": 293,
+          "name": "_retention_unresolved"
+        },
+        {
+          "line": 310,
+          "name": "_trim_runs"
+        },
+        {
+          "line": 363,
+          "name": "_run_row"
+        },
+        {
+          "line": 388,
+          "name": "new_run_id"
+        },
+        {
+          "line": 402,
+          "name": "report_run_id"
+        },
+        {
+          "line": 417,
+          "name": "_run_case_meta"
+        },
+        {
+          "line": 430,
+          "name": "seed_case"
+        },
+        {
+          "line": 488,
+          "name": "_recompute"
+        },
+        {
+          "line": 513,
+          "name": "_report_url"
+        },
+        {
+          "line": 531,
+          "name": "to_task_json"
+        },
+        {
+          "line": 664,
+          "name": "_case_display_title"
+        },
+        {
+          "line": 668,
+          "name": "_case_brief"
+        },
+        {
+          "line": 679,
+          "name": "_public_case"
+        },
+        {
+          "line": 693,
+          "name": "put"
+        },
+        {
+          "line": 716,
+          "name": "wait_for_resource_group"
+        },
+        {
+          "line": 773,
+          "name": "notify_resource_change"
+        },
+        {
+          "line": 778,
+          "name": "wait_resource_change"
+        },
+        {
+          "line": 783,
+          "name": "resume_account_execution_budget"
+        },
+        {
+          "line": 804,
+          "name": "release_finished_resource_group"
+        },
+        {
+          "line": 853,
+          "name": "get"
+        },
+        {
+          "line": 867,
+          "name": "debug_formal_runs"
+        },
+        {
+          "line": 879,
+          "name": "list_runs"
+        },
+        {
+          "line": 915,
+          "name": "_task_summaries"
+        },
+        {
+          "line": 923,
+          "name": "last_case_results"
+        },
+        {
+          "line": 964,
+          "name": "list_tasks"
+        },
+        {
+          "line": 984,
+          "name": "summary_for_apps"
+        },
+        {
+          "line": 1014,
+          "name": "task_is_live"
+        },
+        {
+          "line": 1018,
+          "name": "request_receipt"
+        },
+        {
+          "line": 1027,
+          "name": "_run_matches_sn"
+        },
+        {
+          "line": 1035,
+          "name": "running_index"
+        },
+        {
+          "line": 1068,
+          "name": "running_run_ids_for_sn"
+        },
+        {
+          "line": 1076,
+          "name": "busy_task_for_sn"
+        },
+        {
+          "line": 1081,
+          "name": "request_cancel"
+        },
+        {
+          "line": 1092,
+          "name": "cancel_requested"
+        },
+        {
+          "line": 1099,
+          "name": "task_cancelled"
+        },
+        {
+          "line": 1112,
+          "name": "clear_cancel"
+        },
+        {
+          "line": 1117,
+          "name": "cancel_run"
+        },
+        {
+          "line": 1148,
+          "name": "reconcile_stale_running_runs"
+        },
+        {
+          "line": 1230,
+          "name": "patch_case"
+        },
+        {
+          "line": 1252,
+          "name": "refresh_scout_case"
+        },
+        {
+          "line": 1318,
+          "name": "_session_status_for_close"
+        },
+        {
+          "line": 1335,
+          "name": "_close_open_sessions"
+        },
+        {
+          "line": 1358,
+          "name": "finish"
+        },
+        {
+          "line": 1422,
+          "name": "begin_report_generation"
+        },
+        {
+          "line": 1441,
+          "name": "patch_report_index"
+        }
+      ],
+      "sha256": "30b1b4d5f315e36f774da4e92beb4f90b671892a83a59286d9348fe931cbac01"
+    },
+    "core/database.py": {
+      "functions": [
+        {
+          "line": 17,
+          "name": "_set_sqlite_pragma"
+        },
+        {
+          "line": 25,
+          "name": "_build_engine"
+        },
+        {
+          "line": 53,
+          "name": "register_model_loader"
+        },
+        {
+          "line": 59,
+          "name": "_load_models"
+        },
+        {
+          "line": 69,
+          "name": "get_db"
+        },
+        {
+          "line": 79,
+          "name": "session_scope"
+        },
+        {
+          "line": 98,
+          "name": "register_bootstrap"
+        },
+        {
+          "line": 107,
+          "name": "ensure_db"
+        },
+        {
+          "line": 127,
+          "name": "rebind_sqlite_to_data_dir"
+        }
+      ],
+      "sha256": "ec913c244ca8b4eb4025abb9703e7d234732835b44cfbc41b5704ea4b8bc4821"
+    },
+    "loop/scout_record_tasks.py": {
+      "functions": [
+        {
+          "line": 17,
+          "name": "_owner_or_physical"
+        },
+        {
+          "line": 24,
+          "name": "_supports_capacity_deferral"
+        },
+        {
+          "line": 28,
+          "name": "_supports_admission_feature"
+        },
+        {
+          "line": 35,
+          "name": "project"
+        },
+        {
+          "line": 43,
+          "name": "_project"
+        },
+        {
+          "line": 144,
+          "name": "receive"
+        },
+        {
+          "line": 168,
+          "name": "restore_admission"
+        },
+        {
+          "line": 201,
+          "name": "dispatch"
+        },
+        {
+          "line": 281,
+          "name": "_request"
+        },
+        {
+          "line": 303,
+          "name": "wait_attempt"
+        },
+        {
+          "line": 451,
+          "name": "_sleep_for_receipt"
+        },
+        {
+          "line": 458,
+          "name": "_predecessor_confirmed"
+        },
+        {
+          "line": 475,
+          "name": "_observe_receipt_gap"
+        },
+        {
+          "line": 482,
+          "name": "_receipt_wait"
+        },
+        {
+          "line": 493,
+          "name": "_project_capacity_wait"
+        },
+        {
+          "line": 515,
+          "name": "refresh_resources"
+        }
+      ],
+      "sha256": "aece3b8778b53f7f1305fd5e5c674fd8a29009de3279d86958cf3e5f28f4f087"
+    },
+    "resources/accounts/lease.py": {
+      "functions": [
+        {
+          "line": 35,
+          "name": "normalize_account_slot"
+        },
+        {
+          "line": 41,
+          "name": "validate_account_slot"
+        },
+        {
+          "line": 55,
+          "name": "_account_id"
+        },
+        {
+          "line": 60,
+          "name": "slot_conflict"
+        },
+        {
+          "line": 75,
+          "name": "leased_account_entries"
+        },
+        {
+          "line": 81,
+          "name": "leased_account_for_slot"
+        },
+        {
+          "line": 89,
+          "name": "_excluded_accounts_for_slot"
+        },
+        {
+          "line": 99,
+          "name": "_seed_legacy_account_views"
+        },
+        {
+          "line": 130,
+          "name": "_rebuild_account_views"
+        },
+        {
+          "line": 173,
+          "name": "_lease_ttl_sec"
+        },
+        {
+          "line": 180,
+          "name": "_requirements_from_ctx"
+        },
+        {
+          "line": 234,
+          "name": "format_accounts_brief"
+        },
+        {
+          "line": 251,
+          "name": "_effective_secrets_for_ctx"
+        },
+        {
+          "line": 277,
+          "name": "_login_kind_for_ctx"
+        },
+        {
+          "line": 283,
+          "name": "_login_mode_for_ctx"
+        },
+        {
+          "line": 289,
+          "name": "_row_matches_ctx_login_kind"
+        },
+        {
+          "line": 305,
+          "name": "_lease_failure_base"
+        },
+        {
+          "line": 315,
+          "name": "_lease_unavailable_hint"
+        },
+        {
+          "line": 380,
+          "name": "_purge_expired_leases"
+        },
+        {
+          "line": 385,
+          "name": "_pick_row"
+        },
+        {
+          "line": 457,
+          "name": "_mark_leased"
+        },
+        {
+          "line": 541,
+          "name": "_clear_leased"
+        },
+        {
+          "line": 582,
+          "name": "renew_run_lease"
+        },
+        {
+          "line": 621,
+          "name": "apply_lease_to_ctx"
+        },
+        {
+          "line": 798,
+          "name": "current_lease_is_active"
+        },
+        {
+          "line": 877,
+          "name": "_restore_leases_for_run"
+        },
+        {
+          "line": 1029,
+          "name": "restore_leases_for_run"
+        },
+        {
+          "line": 1034,
+          "name": "restore_lease_slot_for_run"
+        },
+        {
+          "line": 1047,
+          "name": "restore_lease_for_run"
+        },
+        {
+          "line": 1055,
+          "name": "row_satisfies_requirements"
+        },
+        {
+          "line": 1088,
+          "name": "persist_account_facets"
+        },
+        {
+          "line": 1104,
+          "name": "lease_for_context"
+        },
+        {
+          "line": 1112,
+          "name": "_lease_for_context"
+        },
+        {
+          "line": 1484,
+          "name": "account_login_policy"
+        },
+        {
+          "line": 1516,
+          "name": "_script_identity_matches"
+        },
+        {
+          "line": 1523,
+          "name": "lease_scoped_script_account"
+        },
+        {
+          "line": 1694,
+          "name": "lease_script_account"
+        },
+        {
+          "line": 1727,
+          "name": "ensure_case_account_lease"
+        },
+        {
+          "line": 1800,
+          "name": "ensure_run_account_lease"
+        },
+        {
+          "line": 1822,
+          "name": "release_ctx_account"
+        },
+        {
+          "line": 1882,
+          "name": "release_ctx_slot"
+        },
+        {
+          "line": 1900,
+          "name": "release_ctx_lease"
+        },
+        {
+          "line": 1934,
+          "name": "release_run_lease"
+        },
+        {
+          "line": 828,
+          "name": "scoped"
+        },
+        {
+          "line": 832,
+          "name": "same_scope"
+        }
+      ],
+      "sha256": "5f4f299bdea4df357d514de33972b2f611d3dae05fa6d29423c472e122025588"
+    },
+    "resources/node_registry.py": {
+      "functions": [
+        {
+          "line": 38,
+          "name": "heartbeat_liveness_window_sec"
+        },
+        {
+          "line": 79,
+          "name": "_channel_value"
+        },
+        {
+          "line": 85,
+          "name": "_channel_connected"
+        },
+        {
+          "line": 91,
+          "name": "_device_identity_valid"
+        },
+        {
+          "line": 103,
+          "name": "_plain_values"
+        },
+        {
+          "line": 118,
+          "name": "_secret_names"
+        },
+        {
+          "line": 131,
+          "name": "_plugin_status"
+        },
+        {
+          "line": 169,
+          "name": "_plugin_platforms"
+        },
+        {
+          "line": 189,
+          "name": "sanitize_plugins"
+        },
+        {
+          "line": 261,
+          "name": "_public_plugin_job"
+        },
+        {
+          "line": 873,
+          "name": "_ev_device_lost"
+        },
+        {
+          "line": 886,
+          "name": "_ev_device_found"
+        },
+        {
+          "line": 895,
+          "name": "_ev_channel_changed"
+        },
+        {
+          "line": 915,
+          "name": "_ev_shutting_down"
+        },
+        {
+          "line": 923,
+          "name": "_ev_engine_crashed"
+        },
+        {
+          "line": 930,
+          "name": "_ev_update_progress"
+        },
+        {
+          "line": 946,
+          "name": "_ev_plugin_progress"
+        },
+        {
+          "line": 957,
+          "name": "_ev_im_message"
+        },
+        {
+          "line": 974,
+          "name": "register_node_event"
+        },
+        {
+          "line": 982,
+          "name": "known_node_events"
+        },
+        {
+          "line": 986,
+          "name": "get_registry"
+        },
+        {
+          "line": 313,
+          "name": "alive"
+        },
+        {
+          "line": 316,
+          "name": "available_executors"
+        },
+        {
+          "line": 319,
+          "name": "provides"
+        },
+        {
+          "line": 327,
+          "name": "connectivity_flags"
+        },
+        {
+          "line": 331,
+          "name": "brief"
+        },
+        {
+          "line": 381,
+          "name": "persist_snapshot"
+        },
+        {
+          "line": 399,
+          "name": "__init__"
+        },
+        {
+          "line": 406,
+          "name": "_callback_lock"
+        },
+        {
+          "line": 414,
+          "name": "callback_scope"
+        },
+        {
+          "line": 439,
+          "name": "register"
+        },
+        {
+          "line": 526,
+          "name": "_record_device"
+        },
+        {
+          "line": 553,
+          "name": "_place_device"
+        },
+        {
+          "line": 615,
+          "name": "heartbeat"
+        },
+        {
+          "line": 674,
+          "name": "_update_binding_epoch"
+        },
+        {
+          "line": 698,
+          "name": "execution_snapshot"
+        },
+        {
+          "line": 716,
+          "name": "note_seen"
+        },
+        {
+          "line": 722,
+          "name": "note_host_mode"
+        },
+        {
+          "line": 737,
+          "name": "note_plugins"
+        },
+        {
+          "line": 747,
+          "name": "node_event"
+        },
+        {
+          "line": 781,
+          "name": "disconnect"
+        },
+        {
+          "line": 809,
+          "name": "nodes"
+        },
+        {
+          "line": 813,
+          "name": "get_node"
+        },
+        {
+          "line": 817,
+          "name": "resolve"
+        },
+        {
+          "line": 842,
+          "name": "devices"
+        },
+        {
+          "line": 416,
+          "name": "require_current"
+        }
+      ],
+      "sha256": "40a426f4b542bb520a455c0c7fd874144bd2b841cdacfec862a78f3246f357df"
+    },
+    "resources/node_store.py": {
+      "functions": [
+        {
+          "line": 11,
+          "name": "_now_iso"
+        },
+        {
+          "line": 15,
+          "name": "sanitize_id"
+        },
+        {
+          "line": 19,
+          "name": "_root"
+        },
+        {
+          "line": 40,
+          "name": "_node_row"
+        },
+        {
+          "line": 53,
+          "name": "_save"
+        },
+        {
+          "line": 72,
+          "name": "list_nodes"
+        },
+        {
+          "line": 84,
+          "name": "get_node"
+        },
+        {
+          "line": 104,
+          "name": "upsert"
+        },
+        {
+          "line": 136,
+          "name": "_studio_root"
+        },
+        {
+          "line": 155,
+          "name": "_save_studios"
+        },
+        {
+          "line": 179,
+          "name": "remember_studio"
+        },
+        {
+          "line": 201,
+          "name": "list_studios"
+        },
+        {
+          "line": 214,
+          "name": "is_admin"
+        },
+        {
+          "line": 219,
+          "name": "node_visible"
+        },
+        {
+          "line": 227,
+          "name": "ownership_label"
+        },
+        {
+          "line": 243,
+          "name": "filter_nodes"
+        }
+      ],
+      "sha256": "c361a2bdbf66ba1f9619934509f752f60ce85d2dc27819496f758c889d8b2d4d"
+    },
+    "resources/pool_account_store.py": {
+      "functions": [
+        {
+          "line": 15,
+          "name": "_now"
+        },
+        {
+          "line": 19,
+          "name": "_facets_for_account"
+        },
+        {
+          "line": 35,
+          "name": "_registered_at_iso"
+        },
+        {
+          "line": 44,
+          "name": "_account_to_dict"
+        },
+        {
+          "line": 90,
+          "name": "_read_credentials"
+        },
+        {
+          "line": 109,
+          "name": "_write_facets"
+        },
+        {
+          "line": 129,
+          "name": "_upsert_row"
+        },
+        {
+          "line": 196,
+          "name": "count_accounts"
+        },
+        {
+          "line": 207,
+          "name": "list_accounts"
+        },
+        {
+          "line": 225,
+          "name": "get_account"
+        },
+        {
+          "line": 242,
+          "name": "read_account_credentials"
+        },
+        {
+          "line": 270,
+          "name": "read_leased_account_credentials"
+        },
+        {
+          "line": 323,
+          "name": "replace_all"
+        },
+        {
+          "line": 357,
+          "name": "upsert_one"
+        },
+        {
+          "line": 378,
+          "name": "delete_one"
+        },
+        {
+          "line": 403,
+          "name": "set_account_lease"
+        },
+        {
+          "line": 435,
+          "name": "try_claim_account_lease"
+        },
+        {
+          "line": 556,
+          "name": "clear_leases_for_run"
+        },
+        {
+          "line": 613,
+          "name": "env_without_test_accounts_blob"
+        },
+        {
+          "line": 499,
+          "name": "lease_detail"
+        },
+        {
+          "line": 501,
+          "name": "session_id"
+        }
+      ],
+      "sha256": "0a189e34025b9bb2f7384761e5eecfe6cc09344f13bb129b94c0a205be6aee02"
+    },
+    "resources/resource_claim_tx.py": {
+      "functions": [
+        {
+          "line": 11,
+          "name": "reset_claim_failure"
+        },
+        {
+          "line": 18,
+          "name": "claim_failure_detail"
+        },
+        {
+          "line": 23,
+          "name": "_without_code"
+        },
+        {
+          "line": 27,
+          "name": "deny_claim"
+        },
+        {
+          "line": 39,
+          "name": "claim_failure_code"
+        },
+        {
+          "line": 46,
+          "name": "holder_reason"
+        },
+        {
+          "line": 71,
+          "name": "web_capacity"
+        },
+        {
+          "line": 100,
+          "name": "admission_block"
+        },
+        {
+          "line": 129,
+          "name": "_lease_holder_terminal"
+        },
+        {
+          "line": 136,
+          "name": "_same_attempt"
+        },
+        {
+          "line": 143,
+          "name": "execution_resource_key"
+        },
+        {
+          "line": 151,
+          "name": "claim_account_in_transaction"
+        },
+        {
+          "line": 196,
+          "name": "claim_in_transaction"
+        }
+      ],
+      "sha256": "ee5f8ae0a36ad8dbb5477396c8f61f3c9b89a78f6966c0f17d952afd40138e81"
+    },
+    "resources/scout_record_store.py": {
+      "functions": [
+        {
+          "line": 41,
+          "name": "_now"
+        },
+        {
+          "line": 45,
+          "name": "_view"
+        },
+        {
+          "line": 54,
+          "name": "view"
+        },
+        {
+          "line": 59,
+          "name": "admission_without_execution"
+        },
+        {
+          "line": 69,
+          "name": "web_stop_proof_valid"
+        },
+        {
+          "line": 150,
+          "name": "_finite_positive"
+        },
+        {
+          "line": 159,
+          "name": "_process_tree_stop_valid"
+        },
+        {
+          "line": 190,
+          "name": "resource_isolated"
+        },
+        {
+          "line": 196,
+          "name": "execution_outcome_unknown"
+        },
+        {
+          "line": 204,
+          "name": "stop_evidence_confirmed"
+        },
+        {
+          "line": 224,
+          "name": "manually_closed"
+        },
+        {
+          "line": 228,
+          "name": "release_evidence_confirmed"
+        },
+        {
+          "line": 270,
+          "name": "dynamic_account_terminal"
+        },
+        {
+          "line": 278,
+          "name": "mark_dynamic_account_wait"
+        },
+        {
+          "line": 292,
+          "name": "web_stop_recovery_candidate"
+        },
+        {
+          "line": 308,
+          "name": "save_resource_stop"
+        },
+        {
+          "line": 338,
+          "name": "register"
+        },
+        {
+          "line": 366,
+          "name": "get"
+        },
+        {
+          "line": 373,
+          "name": "bind_admission_store"
+        },
+        {
+          "line": 393,
+          "name": "begin_scoped_submission"
+        },
+        {
+          "line": 411,
+          "name": "acknowledge_scoped_deferral"
+        },
+        {
+          "line": 423,
+          "name": "for_node"
+        },
+        {
+          "line": 432,
+          "name": "retire_attempt"
+        },
+        {
+          "line": 458,
+          "name": "for_task"
+        },
+        {
+          "line": 465,
+          "name": "pending_for_node"
+        },
+        {
+          "line": 473,
+          "name": "receive"
+        },
+        {
+          "line": 579,
+          "name": "request_cancel"
+        },
+        {
+          "line": 592,
+          "name": "reject_unstarted"
+        },
+        {
+          "line": 616,
+          "name": "resumable_task_ids"
+        },
+        {
+          "line": 625,
+          "name": "settle_resources"
+        },
+        {
+          "line": 661,
+          "name": "_terminal_scan_page"
+        },
+        {
+          "line": 711,
+          "name": "terminal_records_for_projection"
+        },
+        {
+          "line": 716,
+          "name": "terminal_records_for_settlement"
+        },
+        {
+          "line": 721,
+          "name": "terminal_records_for_recovery"
+        },
+        {
+          "line": 726,
+          "name": "persist_resource_request"
+        },
+        {
+          "line": 735,
+          "name": "sealed_task_ids_for_node"
+        },
+        {
+          "line": 671,
+          "name": "query_page"
+        }
+      ],
+      "sha256": "d8269451b978baf04368ce6de299cb307c841fcda94f98b8d722f7423fc8dbb6"
+    }
+  },
+  "source_sha": "603e9db66aedb627c761451dff4680f3747479bd"
+}

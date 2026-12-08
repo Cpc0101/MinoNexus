@@ -15,6 +15,12 @@ on:
           - deployment-preflight
           - writer-observation-window
 
+      release_run_id:
+        description: Exact successful fixed 0.1.190 release run, required only for writer window
+        required: false
+        type: string
+        default: ''
+
 permissions:
   contents: read
 
@@ -235,12 +241,17 @@ jobs:
           PY
 
   writer-observation-window:
-    if: inputs.task == 'writer-observation-window'
+    permissions:
+      contents: read
+      actions: read
+    if: inputs.task == 'writer-observation-window' && github.run_attempt == 1
     runs-on: ubuntu-22.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
       - name: Fixed bounded writer window and default restoration
         env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN_ID: ${{ inputs.release_run_id }}
           DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
         run: bash .github/scripts/run-nexus-writer-window.sh
