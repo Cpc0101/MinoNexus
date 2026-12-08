@@ -79,6 +79,44 @@ def main():
                     expired = updates.get('node', legacy)
                     assert expired['result']['reason_code'] == 'idle_expired_history_unknown'
                     assert not expired['update_hold']
+                from fastapi import HTTPException
+                for history in ('not_attempted', 'rejected_busy', 'unknown'):
+                    recovery = f'recovery-{history}'
+                    updates.request(recovery, 'owner', recovery, params)
+                    if history == 'rejected_busy':
+                        with patch.object(updates, '_send', new_callable=AsyncMock,
+                                return_value={'operation_id': recovery, 'state': 'busy'}):
+                            asyncio.run(updates.tick(recovery))
+                    elif history == 'unknown':
+                        with session_scope() as db:
+                            db.get(ScoutUpdate, recovery).result = {}
+                    with patch.object(updates.time, 'time', return_value=3000):
+                        updates.get(recovery, recovery)
+                        with session_scope() as db:
+                            before = updates.public(db.get(ScoutUpdate, recovery))
+                        assert before['state'] == 'expired' and not before['update_hold']
+                        with patch.object(updates, '_send', new_callable=AsyncMock) as send:
+                            assert updates.request(recovery, 'owner', recovery, params,
+                                resume_expired_deadline=before['deadline'] - 1) == before
+                            if history == 'not_attempted':
+                                resumed = updates.request(recovery, 'owner', recovery, params,
+                                    resume_expired_deadline=before['deadline'])
+                                assert resumed['state'] == 'waiting_idle' and resumed['update_hold']
+                                assert resumed['deadline'] == 4800
+                                assert updates.request(recovery, 'owner', recovery, params,
+                                    resume_expired_deadline=before['deadline']) == resumed
+                            else:
+                                try:
+                                    updates.request(recovery, 'owner', recovery, params,
+                                        resume_expired_deadline=before['deadline'])
+                                except HTTPException as exc:
+                                    assert exc.status_code == 409
+                                    assert exc.detail['reason_code'] == 'update_dispatch_history_not_unattempted'
+                                else:
+                                    raise AssertionError('Unproven or rejected submit history resumed')
+                                with session_scope() as db:
+                                    assert updates.public(db.get(ScoutUpdate, recovery)) == before
+                            send.assert_not_called()
                 # Unknown transport result is queried under the same operation even beyond deadline.
                 unknown = 'unknown-receipt-fixture'
                 updates.request('empty', 'owner', unknown, params)
@@ -93,7 +131,7 @@ def main():
                     result = updates.get('empty', unknown)
                     assert result['state'] == 'needs_operator' and result['update_hold']
                     assert result['dispatched_at'] == 1000
-            print('PASS: 2000 retained history rows; active and terminal status diagnostics allow a second WAL writer; one occupancy scan; owner privacy; atomic busy gate; legacy expiry unknown; uncertain submit never replayed')
+            print('PASS: 2000 retained history rows; active and terminal status diagnostics allow a second WAL writer; one occupancy scan; owner privacy; atomic busy gate; legacy expiry unknown; uncertain submit never replayed; three history classes exercised through CAS recovery')
 
 
 if __name__ == '__main__':

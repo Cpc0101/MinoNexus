@@ -12,7 +12,7 @@
 ## 原操作恢复
 
 1. 经 Mino MCP `scout_list` 及原维护回执取得真实 node_id、operation_id；不得从版本号猜 ID。查询 `scout_update_status` 的原操作，保存完整回执。
-2. 只有已确认 `state=expired`、`dispatched_at=null`、`update_hold=false` 时，才可显式恢复。旧部署缺少 dispatched_at 或工具 schema 未包含恢复字段时，先由维护者加载本次 Nexus 修复；不要退回旧命令或另建操作。
+2. 只有已确认 `state=expired`、`dispatched_at=null`、`update_hold=false` 且持久 `result.last_submit_observation.outcome=not_attempted` 时，才可显式恢复。旧行缺少历史证据或明确被 Scout busy 拒绝时服务端返回 409，不续期、不改 deadline/slot；不能仅凭 dispatched_at 为空确认从未派发。旧部署缺少 dispatched_at 或工具 schema 未包含恢复字段时，先由维护者加载本次 Nexus 修复；不要退回旧命令或另建操作。
 3. 调用 MCP `scout_update`，复用相同 node_id、operation_id 及原回执 params 的全部字段（build_id、release_tag、action、rollback_of、wait_seconds、reason），另加 `resume_expired_deadline=原回执.deadline`。原参数仍需原授权，不能用当前 latest 覆盖固定目标。
 4. 将返回原操作回执保存为 JSON 文件，交给原 self_update 的 `record-scout --file <原回执文件>` 命令（保留原 policy 路径），再继续查询该 operation_id。这样现有技能能够离开本地 expired 绑定，无需删本地记录或替换操作。自动 run 尚不会自行生成恢复请求；若需要自动恢复，应在 mino 技能源仓另行实现、测试并按官方安装流程发布，不能覆盖已安装技能文件。
 5. 相同恢复请求重试不会再次延长窗口；如果第二次过期，应重新读取并明确决定是否使用新的 deadline 续期，不能自动循环续期。其他操作占槽、节点不在线/不支持合同、目标或账号不符均拒绝恢复。

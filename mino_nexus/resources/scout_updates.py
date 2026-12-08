@@ -92,6 +92,9 @@ def _resume_expired(node_id, owner, opid, params, expected_deadline):
             return public(row)
         if row.state != "expired" or row.dispatched_at is not None or row.slot is not None:
             raise HTTPException(409, "仅可恢复已过期且确认未派发的原操作")
+        if ((row.result or {}).get("last_submit_observation") or {}).get("outcome") != "not_attempted":
+            raise HTTPException(409, {"reason_code": "update_dispatch_history_not_unattempted",
+                "message": "恢复需要持久证据确认从未尝试派发；busy 拒绝或未知历史不可续期"})
         if not live or live.owner_user_id != owner:
             raise HTTPException(403, "节点不属于当前执行账号")
         if not _supports(live):
