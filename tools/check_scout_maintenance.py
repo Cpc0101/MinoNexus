@@ -226,16 +226,31 @@ def main():
                 busy_op='maintenance-scout-busy-01'
                 with patch.object(updates.time,'time',return_value=30000):
                     updates.request('testnode','test-owner',busy_op,fixed)
-                    with patch.object(updates,'_send',new_callable=AsyncMock,return_value={'operation_id':busy_op,'state':'busy'}) as send:
+                    with patch.object(updates,'_send',new_callable=AsyncMock,return_value={'operation_id':busy_op,'state':'busy','reason_code':'active_script','reason':'fixture script still running'}) as send:
                         asyncio.run(updates.tick(busy_op));send.assert_awaited_once()
                     row=updates.get('testnode',busy_op)
                     assert row['dispatched_at'] is None and row['state']=='waiting_idle'
-                    assert row['result']['last_submit_observation']=={'submitted_at':30000,'outcome':'rejected_busy'}
+                    assert row['result']['last_submit_observation']=={'submitted_at':30000,'outcome':'rejected_busy',
+                        'busy_reason':{'reason_code':'active_script','reason':'fixture script still running'}}
                 with patch.object(updates.time,'time',return_value=32000):
                     row=updates.get('testnode',busy_op)
                     assert row['state']=='expired' and row['dispatched_at'] is None
                     assert row['result']['last_submit_observation']['outcome']=='rejected_busy'
+                    assert row['result']['last_submit_observation']['busy_reason']=={'reason_code':'active_script','reason':'fixture script still running'}
                     assert row['result']['last_idle_observation']['reason_codes']==[]
+                legacy_op='maintenance-scout-legacy-busy'
+                with patch.object(updates.time,'time',return_value=33000):
+                    updates.request('testnode','test-owner',legacy_op,fixed)
+                    with patch.object(updates,'_send',new_callable=AsyncMock,return_value={'operation_id':legacy_op,'state':'busy'}):
+                        asyncio.run(updates.tick(legacy_op))
+                    assert updates.get('testnode',legacy_op)['result']['last_submit_observation']['busy_reason']=={
+                        'reason_code':'scout_busy_reason_unavailable'}
+                with patch.object(updates.time,'time',return_value=35000):
+                    row=updates.get('testnode',legacy_op)
+                    assert row['state']=='expired' and not row['update_hold']
+                    assert row['result']['last_submit_observation']['busy_reason']['reason_code']=='scout_busy_reason_unavailable'
+                    with patch.object(updates,'_send',new_callable=AsyncMock) as send:
+                        asyncio.run(updates.tick(legacy_op));send.assert_not_called()
             print('PASS: MCP maintenance exposed; no QA binding; MCP-only; ownership; busy wait; original-operation anti-replay; runtime build verification; expiration releases admission; explicit CAS recovery; duplicate recovery; active hold conflict; late receipt frozen; owner-scoped occupancy diagnostics; retained expiry evidence; Scout busy-submit distinguished')
 
 

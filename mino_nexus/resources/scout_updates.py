@@ -285,7 +285,10 @@ async def tick(opid):
         elif state == "busy" and action == "submit":
             row.state, row.dispatched_at = "waiting_idle", None
             row.result = {**receipt, **diagnostic_fields(row), "last_submit_observation": {
-                **((row.result or {}).get("last_submit_observation") or {}), "outcome": "rejected_busy"}}
+                **((row.result or {}).get("last_submit_observation") or {}), "outcome": "rejected_busy",
+                "busy_reason": {key: receipt[key] for key in ("reason_code", "reason")
+                                if isinstance(receipt.get(key), str) and receipt[key]}
+                               or {"reason_code": "scout_busy_reason_unavailable"}}}
         elif state in {"installing", "restarting", "verifying", "needs_operator", "failed", "rolled_back", "succeeded"}:
             # Executor validates loaded build; a file version on disk is insufficient.
             if state == "succeeded" and not (receipt.get("running_build_id") == row.params["build_id"]
