@@ -260,12 +260,15 @@ def reap_terminal_reservations(db, *, keep_run_id: str = "") -> int:
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.records.write_state import protected
     removed = 0
-    for row in db.query(DeviceReservation).all():
-        if keep_run_id and row.run_id == keep_run_id:
-            continue
-        holder = db.get(AppRegressionRun, row.run_id)
-        if holder is not None and str(holder.status or "") in {"running", "queued"}:
-            continue
+    from sqlalchemy import or_
+    # Filter before ORM payload decoding while the caller owns the SQLite writer.
+    candidates = db.query(DeviceReservation).outerjoin(
+        AppRegressionRun, AppRegressionRun.run_id == DeviceReservation.run_id).filter(
+        or_(AppRegressionRun.run_id.is_(None), AppRegressionRun.status.is_(None),
+            AppRegressionRun.status.notin_(("running", "queued"))))
+    if keep_run_id:
+        candidates = candidates.filter(DeviceReservation.run_id != keep_run_id)
+    for row in candidates.all():
         try:
             if protected(row.run_id, db=db) and not row.resource_key.startswith("web:"):
                 # A terminal Web run's lane token is pool capacity, not evidence.
