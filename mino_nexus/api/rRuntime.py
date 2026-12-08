@@ -985,7 +985,7 @@ def scout_update_status(node_id: str, operation_id: str = "", sess: dict = Depen
     live = get_registry().get_node(node_id)
     return ok({"node_id": node_id, "online": bool(live and live.alive),
         "running_version": live.scout_version if live and live.alive else None,
-        "operation": get(node_id, operation_id)})
+        "operation": get(node_id, operation_id, owner=str(sess["user_id"]))})
 
 
 @router.post("/nodes/{node_id}/update")
@@ -1005,7 +1005,7 @@ async def update_scout(node_id: str, body: ScoutUpdateBody, sess: dict = Depends
 def cancel_scout_update(node_id: str, operation_id: str, sess: dict = Depends(current_session)):
     _node_row_for_session(node_id, studio_id="", sess=sess)
     from mino_nexus.resources.scout_updates import cancel
-    return ok(cancel(node_id, operation_id))
+    return ok(cancel(node_id, operation_id, owner=str(sess["user_id"])))
 
 
 class NodeToolTaskBody(BaseModel):

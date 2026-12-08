@@ -997,3 +997,7 @@ scope条件不全不共享；候选/批准/失效不计业务PASS，affected_uni
 - 新外部结果由 Agent 原生工具完成，再提交 source_write_receipt；正式 verdict 必须匹配服务端候选。调试结果不计正式通过，旧字段/结果样式不证明当前还会自动着色。
 
 本轮开发回归统一见 [开发实现记录](../../../mino/docs/development/native-quality-case-first-2026-12-04.md)：已登记128 HTTP、96纯契约 + 66 HTTP、43 HTTP + 9公共写、573既有quality、178 YAML实际loader、216 skills、14 helpers及Scout回归；Workbench最终20/20、7截图通过。各组不相加，不沿用历史检查替代本轮日志或业务结论。
+
+### Scout 等待门禁观察（未部署）
+
+工作分支在原 update-status 的 operation 附加 current_idle_observation，并在 worker 的 result 保留 last_idle_observation / last_submit_observation；当前观察不是历史或调度健康证明，明确 busy 拒绝不能误记为从未尝试派发。占用标识按操作 owner 隔离。详见 [空闲等待未派发调查](../排查/Scout空闲等待未派发-20261208.md)。
