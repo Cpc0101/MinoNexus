@@ -105,6 +105,7 @@ async def lifespan(app: FastAPI):
         from mino_nexus.casework.execution_policy import expire_runs
         from mino_nexus.loop.lease_reaper import reap_expired_account_leases
         from mino_nexus.loop.scout_resource_resolution import repair_terminal_resources
+        from mino_nexus.casework.run_store import trim_history
         while True:
             try:
                 await asyncio.to_thread(expire_runs)
@@ -112,6 +113,7 @@ async def lifespan(app: FastAPI):
                 # before fetching slower missing evidence from Scout.
                 await asyncio.to_thread(reap_expired_account_leases)
                 await asyncio.to_thread(repair_terminal_resources)
+                await asyncio.to_thread(trim_history)
                 from mino_nexus.loop.workflow_wakes import tick
                 await asyncio.to_thread(tick)
                 from mino_nexus.loop.testing_managed import tick as testing_tick
