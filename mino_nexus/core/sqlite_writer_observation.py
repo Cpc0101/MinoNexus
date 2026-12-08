@@ -154,20 +154,38 @@ def connection_factory(observer):
                 self._observe('connection_open')
             except Exception:pass
 
-        def _observe(self,event,**fields):
-            try:observer.emit(event,self._observation_token,self._observation_generation,**fields)
+        def _invalidate(self):
+            # Discard identity before any optional sampling or event delivery.
+            self._observation_valid=False
+            self._observation_writer=None
+            self._observation_started=None
+            self._observation_generation += 1
+            try:observer.writer_end(self._observation_token)
+            except Exception:pass
+            try:observer.dropped += 1
+            except Exception:pass
+            try:observer.emit('connection_observation_disabled_unknown',self._observation_token,self._observation_generation)
             except Exception:pass
 
+        def _observe(self,event,**fields):
+            try:observer.emit(event,self._observation_token,self._observation_generation,**fields)
+            except Exception:self._invalidate()
+
         def _transaction(self):
-            try:return self.in_transaction
-            except Exception:return None
+            try:
+                value=self.in_transaction
+                if type(value) is not bool:raise ValueError('invalid_transaction_sample')
+                return value
+            except Exception:
+                self._invalidate()
+                return None
 
         def _finish(self,event):
             try:
                 writer=self._observation_writer
                 if writer is not None:
                     self._observe(event,writer=writer,duration_ms=(observer.clock()-self._observation_started)*1000)
-            except Exception:pass
+            except Exception:self._invalidate()
             finally:
                 try:observer.writer_end(self._observation_token)
                 except Exception:pass
@@ -175,7 +193,9 @@ def connection_factory(observer):
 
         def _enabled(self):
             try:return self._observation_valid and observer.enabled()
-            except Exception:return False
+            except Exception:
+                self._invalidate()
+                return False
 
         def _operation(self,sql):
             try:
@@ -192,6 +212,9 @@ def connection_factory(observer):
         def _call(self, fn, kind):
             if not self._enabled():return fn()
             before=self._transaction()
+            if before is None:
+                self._invalidate()
+                return fn()
             if kind in {'batch','script','unknown'}:
                 # One DBAPI call may commit, open, or partially execute several
                 # transactions. End attribution, never infer a batch's writer.
@@ -199,7 +222,9 @@ def connection_factory(observer):
             try:
                 started=observer.clock()
                 if kind in {'begin_write','dml','batch'}:self._observe('write_request')
-            except Exception:return fn()
+            except Exception:
+                self._invalidate()
+                return fn()
             try:result=fn()
             except BaseException as exc:
                 try:
@@ -208,27 +233,30 @@ def connection_factory(observer):
                     if after is False:self._boundary('error_transaction_ended_release_time_unknown')
                     elif after is None:self._boundary('error_transaction_state_unknown')
                     elif kind in {'batch','script','unknown'}:self._observe('statement_write_ownership_unknown')
-                except Exception:pass
+                except Exception:self._invalidate()
                 raise
+            if not self._observation_valid:return result
             try:
                 after=self._transaction()
                 if before is False and after is True:self._observation_generation += 1
                 if kind in {'begin_write','dml'} and after is True and self._observation_writer is None:
                     try:writer=observer.writer_start(self._observation_token,self._observation_generation)
-                    except Exception:writer=None
+                    except Exception:
+                        self._invalidate()
+                        writer=None
                     if writer is not None:
                         self._observation_writer=writer;self._observation_started=observer.clock()
                         self._observe('writer_acquired',writer=writer,acquisition='explicit_begin' if kind=='begin_write' else 'successful_dml_in_transaction')
                     else:self._observe('writer_tracking_unknown')
                 if kind=='dml' and before is False and after is False:
                     self._observe('autocommit_write_interval_unknown',duration_ms=(observer.clock()-started)*1000)
-                if before is True and after is False:
+                if after is False:
                     end={'commit_sql':'commit_sql_complete','rollback_sql':'rollback_sql_complete','release':'outer_release_complete'}.get(kind,'transaction_end_unknown')
                     self._boundary(end)
-                if after is None:self._boundary('transaction_sampling_failed_unknown')
+                if after is None:self._invalidate()
                 if kind in {'unknown','script','batch'} or after is None:
                     self._observe('statement_write_ownership_unknown')
-            except Exception:pass
+            except Exception:self._invalidate()
             return result
 
         def __exit__(self,*args):
@@ -237,8 +265,11 @@ def connection_factory(observer):
                 self._observe('context_exit_error',error=type(exc).__name__)
                 self._boundary('context_failure_boundary_unknown')
                 raise
+            if not self._observation_valid:return result
             try:mode=getattr(self,'autocommit',sqlite3.LEGACY_TRANSACTION_CONTROL)
-            except Exception:mode=None
+            except Exception:
+                self._invalidate()
+                return result
             if mode is True:self._observe('context_autocommit_mode_noop_unknown')
             else:self._boundary('context_rollback_complete' if args[0] is not None else 'context_commit_complete')
             return result
@@ -271,8 +302,11 @@ def connection_factory(observer):
                 # A direct deferred-FK commit failure leaves the old transaction
                 # live; do not discard confirmed ownership in that case.
                 raise
+            if not self._observation_valid:return result
             try:mode=getattr(self,'autocommit',sqlite3.LEGACY_TRANSACTION_CONTROL)
-            except Exception:mode=None
+            except Exception:
+                self._invalidate()
+                return result
             if mode is True:
                 self._observe(label+'_autocommit_mode_noop_unknown')
             elif mode is None:self._boundary(label+'_mode_unknown_boundary')

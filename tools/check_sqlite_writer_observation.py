@@ -236,3 +236,80 @@ def review_counterexamples():
 
 
 if __name__=='__main__':review_counterexamples()
+
+
+def transient_failures_after_writer():
+    with tempfile.TemporaryDirectory(prefix='writer-transient-') as directory:
+        path=str(Path(directory)/'wal.sqlite')
+        raw=sqlite3.connect(path);raw.execute('PRAGMA journal_mode=WAL');raw.execute('CREATE TABLE u(id UNIQUE)');raw.commit();raw.close()
+        def busy():
+            probe=sqlite3.connect(path,timeout=0,isolation_level=None)
+            try:probe.execute('BEGIN IMMEDIATE');probe.rollback();return False
+            except sqlite3.OperationalError:return True
+            finally:probe.close()
+        outcomes=[]
+        for index,scenario in enumerate(['commit_clock','error_clock','before_state','after_state','context_mode','commit_emit']):
+            rows=[];observer=W.Observation(300,cap=4096,sink=rows.append);base=W.connection_factory(observer)
+            class OneFaultConnection(base):
+                fail_state=False;fail_mode=False
+                def __getattribute__(self,name):
+                    if name=='in_transaction' and self.fail_state:
+                        self.fail_state=False;raise RuntimeError('PRIVATE_STATE')
+                    if name=='autocommit' and self.fail_mode:
+                        self.fail_mode=False;raise RuntimeError('PRIVATE_MODE')
+                    return super().__getattribute__(name)
+            db=sqlite3.connect(path,factory=OneFaultConnection,**({'autocommit':True} if scenario=='context_mode' else {}))
+            if scenario=='context_mode':db.execute('BEGIN IMMEDIATE')
+            db.execute('INSERT INTO u VALUES (?)',(index,));old=db._observation_writer;generation=db._observation_generation
+            assert old is not None and busy()
+            trace=[]
+            def tracing(sql):
+                trace.append(sql)
+                if scenario=='after_state' and sql=='ROLLBACK':db.fail_state=True
+            db.set_trace_callback(tracing)
+            original_clock=observer.clock;triggered=[]
+            def clock():
+                should=(scenario=='commit_clock' or scenario=='error_clock' and any('OR ROLLBACK' in sql for sql in trace))
+                if should and not triggered:triggered.append(1);raise RuntimeError('PRIVATE_CLOCK')
+                return original_clock()
+            if scenario in {'commit_clock','error_clock'}:
+                with patch.object(observer,'clock',side_effect=clock):
+                    if scenario=='commit_clock':db.commit()
+                    else:
+                        try:db.execute('INSERT OR ROLLBACK INTO u VALUES (?)',(index,))
+                        except sqlite3.IntegrityError:pass
+                        else:raise AssertionError('native conflict lost')
+            elif scenario in {'before_state','after_state'}:
+                if scenario=='before_state':db.fail_state=True
+                db.execute('ROLLBACK')
+            elif scenario=='context_mode':
+                db.fail_mode=True
+                with db:pass
+            else:
+                original_emit=observer.emit;failed=[]
+                def emit(*args,**kwargs):
+                    if args[0]=='commit_enter' and not failed:failed.append(1);raise RuntimeError('PRIVATE_EMIT')
+                    return original_emit(*args,**kwargs)
+                with patch.object(observer,'emit',side_effect=emit):db.commit()
+            assert not db._observation_valid and db._observation_writer is None and db._observation_generation>generation
+            assert busy()==(scenario=='context_mode')
+            if scenario=='commit_clock' or scenario=='commit_emit':assert trace.count('COMMIT')==1
+            elif scenario in {'before_state','after_state'}:assert trace.count('ROLLBACK')==1
+            elif scenario=='error_clock':assert sum('INSERT OR ROLLBACK' in sql for sql in trace)==1
+            else:assert not any(sql in {'COMMIT','ROLLBACK'} for sql in trace)
+            observer.drain()
+            if scenario=='context_mode':
+                assert not any(row['event']=='context_commit_complete' for row in rows)
+                db.execute('ROLLBACK')
+            # Restore every sampler and begin a new real transaction. This
+            # connection must remain unobserved rather than reusing old identity.
+            db.execute('INSERT INTO u VALUES (?)',(100+index,))
+            assert db._observation_writer is None and not db._observation_valid
+            db.commit();db.close();observer.drain()
+            assert not observer.active and observer.dropped>0
+            assert 'PRIVATE' not in json.dumps(rows)
+            outcomes.append(scenario)
+        print('PASS writer-first single transient faults with native WAL oracle and exact SQL counts: '+','.join(outcomes))
+
+
+if __name__=='__main__':transient_failures_after_writer()
