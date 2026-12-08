@@ -14,10 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = spec_from_file_location('stall_projection', ROOT / 'scripts/mcp-stall-report.py')
 report = module_from_spec(spec)
 spec.loader.exec_module(report)
-STAMP = '2026-12-08T08:25:00.123456789Z'
+STAMP = '2026-12-08T10:12:00.123456789Z'
 SECRET = 'ADVERSARIAL_PRIVATE_CONTENT_DO_NOT_PRINT'
 run, session = next(iter(report.SESSIONS.items()))
-rejection = f'12-08 16:25:00.123  10  20 W ScriptCallback: callback=case.account node={report.NODE} run={run} session={session} rejected=resource_account_missing'
+rejection = f'12-08 18:12:00.123  10  20 W ScriptCallback: callback=case.account node={report.NODE} run={run} session={session} rejected=resource_account_missing'
 stack = 'callback_worker_stack thread=asyncio_2 stack=/usr/local/lib/python3.12/threading.py:1030:run > /app/mino_nexus/loop/script_callback.py:100:_require'
 
 
@@ -39,11 +39,11 @@ def check_projection():
     assert out[2]['pool'] == 'mcp-tools'
     assert summary['classification_counts'] == {'database_locked':1,'timeout':2}
     assert summary['unrecognized_or_capped_locations'] == 1
-    for stamp in ['2026-12-08T08:04:59Z', report.END, '2026-12-08T08:47:00Z', 'invalid']:
+    for stamp in ['2026-12-08T10:11:39Z', report.END, '2026-12-08T10:13:01Z', 'invalid']:
         assert filtered([f'{stamp} {rejection}'])[0] == []
     assert filtered([f'{report.START} {rejection}'])[0]
-    assert report.utc('2026-12-08T08:05:00.000000000Z') == report.utc(report.START)
-    assert report.utc('2026-12-08T08:45:59.999999999Z') < report.utc(report.END)
+    assert report.utc('2026-12-08T10:11:40.000000000Z') == report.utc(report.START)
+    assert report.utc('2026-12-08T10:12:59.999999999Z') < report.utc(report.END)
     for bad in ['2026-02-30T08:05:00Z', '2026-12-08T24:05:00Z', '2026-12-08T08:05:60Z',
                 '2026-12-08T08:05:00.1234567890Z', '2026-12-08T08:05:00.Z', '2026-12-08T08:05:00+00:00']:
         out, summary = filtered([f'{bad} {rejection}'])
@@ -52,8 +52,8 @@ def check_projection():
     assert len(out) == 1 and summary['invalid_timestamp_lines'] == 1 and summary['status'] == 'incomplete'
     out, summary = filtered([f'2026-12-08T09:00:00Z {rejection}'])
     assert not out and summary['window_observation'] == 'not_observed' and summary['status'] == 'incomplete'
-    quoted = [f'12-08 16:25:00.123  10  20 W OtherLogger: {rejection}',
-              f'12-08 16:25:00.123  10  20 W OtherLogger: {stack}',
+    quoted = [f'12-08 18:12:00.123  10  20 W OtherLogger: {rejection}',
+              f'12-08 18:12:00.123  10  20 W OtherLogger: {stack}',
               'prefix ' + stack, stack + ' trailing body', rejection + ' trailing body',
               f'WARNING:other.logger:{stack}']
     for bad in quoted:
