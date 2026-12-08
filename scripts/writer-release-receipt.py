@@ -20,6 +20,37 @@ def api(path):
     finally:process.stdout.close()
 
 
+TARGET='hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-'+SOURCE
+
+
+def paired_digest(log):
+    # The deployed workflow brackets docker pull with these fixed messages.
+    opened=False;digest=None;status=False;closed=False;healthy=False
+    for raw in log.splitlines():
+        line=re.sub(r'\x1b\[[0-9;]*m','',raw)
+        match=re.fullmatch(r'\d{4}-\d\d-\d\dT[^ ]+ (.*)',line)
+        if not match:continue
+        line=match[1]
+        if line.startswith('Pulling '):
+            if opened or closed or line!='Pulling '+TARGET+' attempt 1':raise ValueError('pull_pair_ambiguous')
+            opened=True
+        elif line.startswith('Digest: '):
+            if not opened or closed or digest is not None or not re.fullmatch(r'Digest: sha256:[a-f0-9]{64}',line):raise ValueError('digest_pair_ambiguous')
+            digest=line[len('Digest: '):]
+        elif line.startswith('Status: '):
+            if not opened or closed or digest is None or status or line not in ('Status: Downloaded newer image for '+TARGET,'Status: Image is up to date for '+TARGET):raise ValueError('pull_status_ambiguous')
+            status=True
+        elif line.startswith('Pulled immutable Nexus image on Tencent: '):
+            if not opened or closed or not status or line!='Pulled immutable Nexus image on Tencent: '+TARGET:raise ValueError('pull_end_ambiguous')
+            closed=True
+        elif line.startswith('Nexus image already exists on Tencent: '):raise ValueError('cached_image_without_pair')
+        elif line=='Production Nexus is healthy at version 0.1.190':
+            if not closed:raise ValueError('health_before_pull_pair')
+            healthy=True
+    if not closed or not healthy:raise ValueError('exact_deployment_digest_missing')
+    return digest
+
+
 def main():
     try:
         run=os.environ.get('RELEASE_RUN_ID','')
@@ -31,14 +62,8 @@ def main():
         matches=[job for job in jobs.get('jobs',[]) if job.get('name')=='deploy-tencent / deploy' and job.get('conclusion')=='success']
         if len(matches)!=1 or type(matches[0].get('id')) is not int:raise ValueError('release_job_ambiguous')
         log=api('jobs/'+str(matches[0]['id'])+'/logs')
-        digests=[];healthy=False
-        for line in log.splitlines():
-            line=re.sub(r'\x1b\[[0-9;]*m','',line)
-            match=re.fullmatch(r'\d{4}-\d\d-\d\dT[^ ]+ Digest: (sha256:[a-f0-9]{64})',line)
-            if match:digests.append(match[1])
-            healthy |= bool(re.fullmatch(r'\d{4}-\d\d-\d\dT[^ ]+ Production Nexus is healthy at version 0\.1\.190',line))
-        if len(digests)!=1 or not healthy:raise ValueError('exact_deployment_digest_missing')
-        print(json.dumps({'release_run_id':run,'source_sha':SOURCE,'digest':digests[0]}))
+        digest=paired_digest(log)
+        print(json.dumps({'release_run_id':run,'source_sha':SOURCE,'digest':digest}))
         return 0
     except Exception:
         print('fixed_release_receipt_unavailable',file=sys.stderr)

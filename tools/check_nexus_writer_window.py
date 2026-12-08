@@ -51,8 +51,12 @@ def lifecycle(failure=None):
     def inspect(kind,target,template):
         assert kind==['image','inspect'] and target==W.IMAGE
         return ['sha256:'+'f'*64,['hkccr.ccs.tencentyun.com/mino/mino-nexus@sha256:'+('e' if failure=='wrong_digest' else 'f')*64]]
-    def proof(deadline,marker):
+    def proof(container_id,deadline,marker):
+        assert container_id==state[0]
         if not commands:return [False]*5
+        if failure=='enable_proof_drift' and not sleep_count[0]:state[0]='d'*64
+        if failure=='restore_proof_drift' and sleep_count[0] and len(commands)==1:state[0]='d'*64
+        if failure in {'final_proof_drift','final_name_drift'} and len(commands)==2:state[0]='d'*64
         if len(commands)==2:return [True,False,False,False,False] if failure=='restore_keys_left' else [False]*5
         if failure=='wrong_marker':return [True,True,False,True,False]
         if failure=='wrong_deadline':return [True,False,False,True,True]
@@ -88,10 +92,11 @@ def lifecycle(failure=None):
     last=json.loads(output.getvalue().splitlines()[-1])
     assert 'PRIVATE' not in output.getvalue()
     no_write={'pre_identity','wrong_digest','rerun'}
-    no_restore={'enable_unknown','after_enable_read','foreign_rebuild','same_cid','wrong_image','wrong_marker','wrong_deadline'}
+    no_restore={'enable_unknown','after_enable_read','foreign_rebuild','same_cid','wrong_image','wrong_marker','wrong_deadline','enable_proof_drift','restore_proof_drift'}
     assert len(commands)==(0 if failure in no_write else 1 if failure in no_restore else 2)
     if failure in {'disconnect','log_timeout',None}:assert last['restore']=='completed' and last['dedicated_keys_absent_verified']
     if failure=='enable_unknown':assert last['enable']=='unknown' and last['restore']=='not_submitted'
+    if failure in {'final_proof_drift','final_name_drift'}:assert last['restore']=='unknown' and not last.get('dedicated_keys_absent_verified')
     if failure=='restore_unknown':assert last['restore']=='unknown'
     if failure=='restore_keys_left':assert last['restore']=='verification_failed' and not last.get('dedicated_keys_absent_verified')
     return last
@@ -136,7 +141,7 @@ def runner_fixture():
         root=Path(directory);binary=root/'bin';binary.mkdir()
         scripts={
             'timeout':"import os,sys;os.execvp(sys.argv[2],sys.argv[2:])",
-            'gh':"import json,sys;endpoint=sys.argv[-1];result=({'head_sha':'2d4c167be7c04200878548653493813923ebfa69','event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'} if endpoint.endswith('/runs/123') else {'jobs':[{'id':789,'name':'deploy-tencent / deploy','conclusion':'success'}]});print('2026-12-08T12:00:00Z Digest: sha256:'+ 'f'*64+'\\n2026-12-08T12:00:01Z Production Nexus is healthy at version 0.1.190' if endpoint.endswith('/logs') else json.dumps(result))",
+            'gh':"import json,sys;endpoint=sys.argv[-1];result=({'head_sha':'2d4c167be7c04200878548653493813923ebfa69','event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'} if endpoint.endswith('/runs/123') else {'jobs':[{'id':789,'name':'deploy-tencent / deploy','conclusion':'success'}]});print('2026-12-08T11:59:59Z Pulling hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69 attempt 1\\n2026-12-08T12:00:00Z Digest: sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\\n2026-12-08T12:00:00Z Status: Downloaded newer image for hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\\n2026-12-08T12:00:00Z Pulled immutable Nexus image on Tencent: hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\\n2026-12-08T12:00:01Z Production Nexus is healthy at version 0.1.190' if endpoint.endswith('/logs') else json.dumps(result))",
             'ssh-keyscan':"print('pinned-public-key')",
             'ssh-keygen':"import os;print('256 '+os.environ.get('FAKE_PIN','SHA256:fixture')+' fixed')",
             'sha256sum':"import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest()+'  '+sys.argv[1])",
@@ -182,7 +187,7 @@ def review_v2_counterexamples():
     assert reconstructed['locations']==['core/database.py:79:session_scope']
     for result in [[True,True,False,True,True],[False]*5]:
         with patch.object(W,'inspect',return_value=result) as read:
-            assert W.dedicated_proof(123,'fixed_marker')==result
+            assert W.dedicated_proof('a'*64,123,'fixed_marker')==result
             template=read.call_args.args[2]
             assert '{{json .Config.Env}}' not in template and '{{.Config.Env}}' not in template
             assert W.SETTING in template and W.MARKER_LABEL in template and template.endswith('{{$markerEqual}}]')
@@ -227,7 +232,7 @@ def release_receipt_fixture():
     spec=importlib.util.spec_from_file_location('release_receipt',ROOT/'scripts/writer-release-receipt.py');R=importlib.util.module_from_spec(spec);spec.loader.exec_module(R)
     meta={'head_sha':R.SOURCE,'event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'}
     jobs={'jobs':[{'id':789,'name':'deploy-tencent / deploy','conclusion':'success'}]}
-    log='2026-12-08T12:00:00Z Digest: sha256:'+'f'*64+'\n2026-12-08T12:00:01Z Production Nexus is healthy at version 0.1.190\n'
+    log='2026-12-08T11:59:59Z Pulling hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69 attempt 1'+'\n2026-12-08T12:00:00Z Digest: sha256:'+'f'*64+'\n2026-12-08T12:00:00Z Status: Downloaded newer image for hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\n2026-12-08T12:00:00Z Pulled immutable Nexus image on Tencent: hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\n2026-12-08T12:00:01Z Production Nexus is healthy at version 0.1.190\n'
     for changes in [{},{'head_sha':'0'*40},{'run_attempt':2},{'conclusion':'failure'},{'path':'other.yml'}]:
         def api(path):return json.dumps({**meta,**changes}) if path=='runs/123' else json.dumps(jobs) if '/jobs?' in path else log
         out=io.StringIO();err=io.StringIO()
@@ -240,3 +245,36 @@ def release_receipt_fixture():
 
 
 if __name__=='__main__':review_v2_counterexamples();release_receipt_fixture()
+
+
+def review_v3_counterexamples():
+    for kind in ['enable_proof_drift','restore_proof_drift','final_proof_drift','final_name_drift']:
+        lifecycle(kind)
+    with patch.object(W,'inspect',return_value=[False]*5) as read:
+        W.dedicated_proof('e'*64,123,'fixed_marker')
+        assert read.call_args.args[1]=='e'*64
+    spec=importlib.util.spec_from_file_location('release_pair',ROOT/'scripts/writer-release-receipt.py')
+    R=importlib.util.module_from_spec(spec);spec.loader.exec_module(R)
+    def stamped(*lines):return ''.join('2026-12-08T12:00:00Z '+line+'\n' for line in lines)
+    start='Pulling '+R.TARGET+' attempt 1'
+    digest='Digest: sha256:'+'f'*64
+    status='Status: Downloaded newer image for '+R.TARGET
+    end='Pulled immutable Nexus image on Tencent: '+R.TARGET
+    health='Production Nexus is healthy at version 0.1.190'
+    good=stamped(start,digest,status,end,health)
+    assert R.paired_digest(good)=='sha256:'+'f'*64
+    cases=[
+        stamped('Nexus image already exists on Tencent: '+R.TARGET,'Pulling foreign/image:v1 attempt 1',digest,health),
+        good+stamped('Pulling foreign/image:v1 attempt 1',digest),
+        stamped(start.replace(R.TARGET,R.TARGET+'-similar'),digest,status,end,health),
+        stamped(start,digest,digest,status,end,health),
+        stamped(digest,status,end,health),stamped(start,digest,status,health),
+        stamped(start,digest,'Status: Downloaded newer image for foreign/image:v1',end,health)]
+    for log in cases:
+        try:R.paired_digest(log)
+        except ValueError:pass
+        else:raise AssertionError('unpaired release digest accepted')
+    print('PASS V3 full-CID dedicated proof and enable/restore/final-name drift; fixed target pull/status/end digest pairing, cache/foreign/multiple/similar/missing/ambiguous rejected')
+
+
+if __name__=='__main__':review_v3_counterexamples()

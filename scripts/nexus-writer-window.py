@@ -89,7 +89,8 @@ def acquire_deploy_lock():
     return fd
 
 
-def dedicated_proof(deadline,marker):
+def dedicated_proof(container_id,deadline,marker):
+    if not re.fullmatch("[a-f0-9]{64}",container_id):raise Refusal("invalid_proof_container")
     # Docker evaluates only dedicated key/marker predicates at the source.
     # No Env value or complete Env object leaves the Docker formatter.
     template=('{{$seen := false}}{{$equal := false}}{{$duplicate := false}}'
@@ -100,7 +101,7 @@ def dedicated_proof(deadline,marker):
         '{{range $key,$value := .Config.Labels}}{{if eq $key "'+MARKER_LABEL+'"}}'
         '{{$markerSeen = true}}{{if eq $value "'+marker+'"}}{{$markerEqual = true}}{{end}}{{end}}{{end}}'
         '[{{$seen}},{{$equal}},{{$duplicate}},{{$markerSeen}},{{$markerEqual}}]')
-    result=inspect(['inspect'],CONTAINER,template)
+    result=inspect(['inspect'],container_id,template)
     if not isinstance(result,list) or len(result)!=5 or any(type(v) is not bool for v in result):raise Refusal('dedicated_proof_unavailable')
     return result
 
@@ -238,7 +239,7 @@ def main():
         expected_digest='hkccr.ccs.tencentyun.com/mino/mino-nexus@'+trusted
         if not isinstance(image,list) or len(image)!=2 or image[0]!=first[2] or not isinstance(image[1],list) or expected_digest not in image[1]:raise Refusal('trusted_immutable_digest_mismatch')
         receipt.update(container_before=first[0],runtime_repo_digest=expected_digest)
-        if dedicated_proof(0,'absent') != [False,False,False,False,False]:raise Refusal('dedicated_state_not_default')
+        if dedicated_proof(first[0],0,'absent') != [False,False,False,False,False]:raise Refusal('dedicated_state_not_default')
         if sample(base=True)!=first:raise Refusal('preflight_container_changed')
         start=int(time.time());deadline=start+120
         marker='gha-'+str(CI_RUN_ID)+'-'+str(CI_SOURCE_SHA)[:12]
@@ -247,7 +248,8 @@ def main():
         compose(first[2],deadline,marker);receipt['enable']='command_returned'
         candidate=sample(healthy=False,expected_image=first[2])
         if candidate[2]!=first[2] or candidate[0]==first[0]:raise Refusal('enabled_rebuild_not_confirmed')
-        if dedicated_proof(deadline,marker)!=[True,True,False,True,True]:raise Refusal('enable_ownership_not_proven')
+        if dedicated_proof(candidate[0],deadline,marker)!=[True,True,False,True,True]:raise Refusal('enable_ownership_not_proven')
+        if sample(healthy=False,expected_image=first[2])[0]!=candidate[0]:raise Refusal("enable_name_changed")
         active=candidate;owned=True
         receipt.update(enable='owned',enabled_ownership_verified=True,container_enabled=active[0])
         healthy_instance(active)
@@ -262,12 +264,15 @@ def main():
         if owned:
             try:
                 current=sample(healthy=False,running=False,expected_image=active[1])
-                if current[0]!=active[0] or current[2]!=active[2] or dedicated_proof(deadline,marker)!=[True,True,False,True,True]:raise Refusal('restoration_ownership_lost')
-                config_hash();receipt['restore']='submitted'
+                if current[0]!=active[0] or current[2]!=active[2] or dedicated_proof(active[0],deadline,marker)!=[True,True,False,True,True]:raise Refusal('restoration_ownership_lost')
+                config_hash()
+                if sample(healthy=False,running=False,expected_image=active[1])[0]!=active[0]:raise Refusal('restoration_name_changed')
+                receipt['restore']='submitted'
                 compose(active[2]);receipt['restore']='command_returned'
                 restored=sample(healthy=False,expected_image=active[2]);healthy_instance(restored)
                 if restored[0]==active[0] or restored[2]!=active[2]:raise Refusal('default_rebuild_not_confirmed')
-                if dedicated_proof(deadline,marker)!=[False,False,False,False,False]:raise Refusal('default_dedicated_keys_not_absent')
+                if dedicated_proof(restored[0],deadline,marker)!=[False,False,False,False,False]:raise Refusal('default_dedicated_keys_not_absent')
+                if sample(healthy=False,expected_image=active[2])[0]!=restored[0]:raise UnknownWrite('final_name_changed')
                 receipt.update(restore='completed',dedicated_keys_absent_verified=True,container_restored=restored[0])
             except UnknownWrite:receipt['restore']='unknown'
             except Exception:receipt['restore']='verification_failed'
