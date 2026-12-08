@@ -25,36 +25,39 @@ TARGET='hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-'+SOURCE
 
 def paired_digest(log):
     # The deployed workflow brackets docker pull with these fixed messages.
-    opened=False;digest=None;status=False;closed=False;healthy=False
+    attempt=0;state='idle';digest=None;healthy=False
     for raw in log.splitlines():
         line=re.sub(r'\x1b\[[0-9;]*m','',raw)
         match=re.fullmatch(r'\d{4}-\d\d-\d\dT[^ ]+ (.*)',line)
         if not match:continue
         line=match[1]
         if line.startswith('Pulling '):
-            if opened or closed or line!='Pulling '+TARGET+' attempt 1':raise ValueError('pull_pair_ambiguous')
-            opened=True
+            if state not in ('idle','failed') or attempt>=6 or line!='Pulling '+TARGET+' attempt '+str(attempt+1):raise ValueError('pull_pair_ambiguous')
+            attempt+=1;state='pulling'
+        elif line=='Pull connection failed; retrying after 15s':
+            if state!='pulling':raise ValueError('failed_pull_boundary_ambiguous')
+            state='failed'
         elif line.startswith('Digest: '):
-            if not opened or closed or digest is not None or not re.fullmatch(r'Digest: sha256:[a-f0-9]{64}',line):raise ValueError('digest_pair_ambiguous')
-            digest=line[len('Digest: '):]
+            if state!='pulling' or digest is not None or not re.fullmatch(r'Digest: sha256:[a-f0-9]{64}',line):raise ValueError('digest_pair_ambiguous')
+            digest=line[len('Digest: '):];state='digest'
         elif line.startswith('Status: '):
-            if not opened or closed or digest is None or status or line not in ('Status: Downloaded newer image for '+TARGET,'Status: Image is up to date for '+TARGET):raise ValueError('pull_status_ambiguous')
-            status=True
+            if state!='digest' or line not in ('Status: Downloaded newer image for '+TARGET,'Status: Image is up to date for '+TARGET):raise ValueError('pull_status_ambiguous')
+            state='status'
         elif line.startswith('Pulled immutable Nexus image on Tencent: '):
-            if not opened or closed or not status or line!='Pulled immutable Nexus image on Tencent: '+TARGET:raise ValueError('pull_end_ambiguous')
-            closed=True
+            if state!='status' or line!='Pulled immutable Nexus image on Tencent: '+TARGET:raise ValueError('pull_end_ambiguous')
+            state='closed'
         elif line.startswith('Nexus image already exists on Tencent: '):raise ValueError('cached_image_without_pair')
         elif line=='Production Nexus is healthy at version 0.1.190':
-            if not closed:raise ValueError('health_before_pull_pair')
+            if state!='closed' or healthy:raise ValueError('health_before_pull_pair')
             healthy=True
-    if not closed or not healthy:raise ValueError('exact_deployment_digest_missing')
+    if state!='closed' or not healthy:raise ValueError('exact_deployment_digest_missing')
     return digest
 
 
 def main():
     try:
         run=os.environ.get('RELEASE_RUN_ID','')
-        if not re.fullmatch('[1-9][0-9]{0,19}',run):raise ValueError('invalid_release_run')
+        if run!='48057630323':raise ValueError('fixed_release_run_required')
         metadata=json.loads(api('runs/'+run))
         if any(metadata.get(k)!=v for k,v in {'head_sha':SOURCE,'event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'}.items()):raise ValueError('release_identity_mismatch')
         if type(metadata.get('run_attempt')) is not int:raise ValueError('release_attempt_invalid')

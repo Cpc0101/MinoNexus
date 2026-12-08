@@ -141,14 +141,14 @@ def runner_fixture():
         root=Path(directory);binary=root/'bin';binary.mkdir()
         scripts={
             'timeout':"import os,sys;os.execvp(sys.argv[2],sys.argv[2:])",
-            'gh':"import json,sys;endpoint=sys.argv[-1];result=({'head_sha':'2d4c167be7c04200878548653493813923ebfa69','event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'} if endpoint.endswith('/runs/123') else {'jobs':[{'id':789,'name':'deploy-tencent / deploy','conclusion':'success'}]});print('2026-12-08T11:59:59Z Pulling hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69 attempt 1\\n2026-12-08T12:00:00Z Digest: sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\\n2026-12-08T12:00:00Z Status: Downloaded newer image for hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\\n2026-12-08T12:00:00Z Pulled immutable Nexus image on Tencent: hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\\n2026-12-08T12:00:01Z Production Nexus is healthy at version 0.1.190' if endpoint.endswith('/logs') else json.dumps(result))",
+            'gh':"import json,sys;endpoint=sys.argv[-1];result=({'head_sha':'2d4c167be7c04200878548653493813923ebfa69','event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'} if endpoint.endswith('/runs/48057630323') else {'jobs':[{'id':789,'name':'deploy-tencent / deploy','conclusion':'success'}]});print('2026-12-08T11:59:59Z Pulling hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69 attempt 1\\n2026-12-08T12:00:00Z Digest: sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\\n2026-12-08T12:00:00Z Status: Downloaded newer image for hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\\n2026-12-08T12:00:00Z Pulled immutable Nexus image on Tencent: hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\\n2026-12-08T12:00:01Z Production Nexus is healthy at version 0.1.190' if endpoint.endswith('/logs') else json.dumps(result))",
             'ssh-keyscan':"print('pinned-public-key')",
             'ssh-keygen':"import os;print('256 '+os.environ.get('FAKE_PIN','SHA256:fixture')+' fixed')",
             'sha256sum':"import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest()+'  '+sys.argv[1])",
             'ssh':"import os,sys,json;from pathlib import Path;assert 'DEPLOY_SSH_KEY' not in os.environ and 'GH_TOKEN' not in os.environ;Path(os.environ['MARKER']).write_text(json.dumps(sys.argv[1:]));Path(os.environ['PAYLOAD']).write_text(sys.stdin.read());sys.exit(int(os.environ.get('FAKE_SSH_EXIT','4')))"}
         for name,body in scripts.items():
             path=binary/name;path.write_text('#!'+sys.executable+'\nimport os,sys\nif os.environ.get("FAIL_TOOL")=='+repr(name)+':sys.exit(9)\n'+body+'\n');path.chmod(0o700)
-        env={**os.environ,'PATH':str(binary)+os.pathsep+os.environ['PATH'],'TENCENT_HOST':'fixture.invalid','TENCENT_USER':'fixture','HOST_FINGERPRINT':'SHA256:fixture','GITHUB_SHA':'b'*40,'GITHUB_RUN_ID':'456','GITHUB_RUN_ATTEMPT':'1','RELEASE_RUN_ID':'123','GH_TOKEN':'PRIVATE_GH_TOKEN','RUNNER_TEMP':str(root),'DEPLOY_SSH_KEY':'PRIVATE_FIXTURE_KEY','MARKER':str(root/'called'),'PAYLOAD':str(root/'payload')}
+        env={**os.environ,'PATH':str(binary)+os.pathsep+os.environ['PATH'],'TENCENT_HOST':'fixture.invalid','TENCENT_USER':'fixture','HOST_FINGERPRINT':'SHA256:fixture','GITHUB_SHA':'b'*40,'GITHUB_RUN_ID':'456','GITHUB_RUN_ATTEMPT':'1','RELEASE_RUN_ID':'48057630323','GH_TOKEN':'PRIVATE_GH_TOKEN','RUNNER_TEMP':str(root),'DEPLOY_SSH_KEY':'PRIVATE_FIXTURE_KEY','MARKER':str(root/'called'),'PAYLOAD':str(root/'payload')}
         runner=ROOT/'.github/scripts/run-nexus-writer-window.sh'
         for override,called in [({},True),({'FAKE_SSH_EXIT':'255'},True),({'FAKE_PIN':'SHA256:wrong'},False),({'DEPLOY_SSH_KEY':''},False),({'FAIL_TOOL':'sha256sum'},False),({'GITHUB_RUN_ATTEMPT':'2'},False),({'RELEASE_RUN_ID':'bad;command'},False),({'TENCENT_HOST':'bad;command'},False)]:
             (root/'called').unlink(missing_ok=True)
@@ -234,9 +234,9 @@ def release_receipt_fixture():
     jobs={'jobs':[{'id':789,'name':'deploy-tencent / deploy','conclusion':'success'}]}
     log='2026-12-08T11:59:59Z Pulling hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69 attempt 1'+'\n2026-12-08T12:00:00Z Digest: sha256:'+'f'*64+'\n2026-12-08T12:00:00Z Status: Downloaded newer image for hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\n2026-12-08T12:00:00Z Pulled immutable Nexus image on Tencent: hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\n2026-12-08T12:00:01Z Production Nexus is healthy at version 0.1.190\n'
     for changes in [{},{'head_sha':'0'*40},{'run_attempt':2},{'conclusion':'failure'},{'path':'other.yml'}]:
-        def api(path):return json.dumps({**meta,**changes}) if path=='runs/123' else json.dumps(jobs) if '/jobs?' in path else log
+        def api(path):return json.dumps({**meta,**changes}) if path=='runs/48057630323' else json.dumps(jobs) if '/jobs?' in path else log
         out=io.StringIO();err=io.StringIO()
-        with patch.dict(os.environ,{'RELEASE_RUN_ID':'123'}),patch.object(R,'api',side_effect=api),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):
+        with patch.dict(os.environ,{'RELEASE_RUN_ID':'48057630323'}),patch.object(R,'api',side_effect=api),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):
             code=R.main()
         assert code==(0 if not changes else 1)
         if not changes:assert json.loads(out.getvalue())['digest']=='sha256:'+'f'*64
@@ -278,3 +278,40 @@ def review_v3_counterexamples():
 
 
 if __name__=='__main__':review_v3_counterexamples()
+
+
+def retry_pair_fixture():
+    spec=importlib.util.spec_from_file_location('retry_pair',ROOT/'scripts/writer-release-receipt.py')
+    R=importlib.util.module_from_spec(spec);spec.loader.exec_module(R)
+    workflow=yaml.safe_load((ROOT/'.github/workflows/deploy-tencent.yml').read_text())
+    step=next(s for s in workflow['jobs']['deploy']['steps'] if s.get('name')=='Ensure immutable Nexus image on Tencent')
+    with tempfile.TemporaryDirectory(prefix='fixed-release-loop-') as directory:
+        root=Path(directory);binary=root/'bin';binary.mkdir();count=root/'pull_count'
+        scripts={
+            'ssh':"import os,sys;os.execv('/bin/bash',['bash','-c',sys.argv[-1]])",
+            'timeout':"import os,sys;os.execvp(sys.argv[2],sys.argv[2:])",
+            'sleep':"pass",
+            'docker':"import os,sys;from pathlib import Path;p=Path(os.environ['PULL_COUNT']);n=int(p.read_text()) if p.exists() else 0;a=sys.argv[1:];\nif a[:2]==['image','inspect']:sys.exit(0 if n>=int(os.environ['SUCCEED_AT']) else 1)\nif a[0]=='login':sys.stdin.read();sys.exit(0)\nif a[0]=='logout':sys.exit(0)\nif a[0]=='pull':\n n+=1;p.write_text(str(n));\n if n<int(os.environ['SUCCEED_AT']):sys.exit(1)\n print('Digest: sha256:'+'f'*64);print('Status: Downloaded newer image for '+a[-1]);sys.exit(0)\nsys.exit(9)"}
+        for name,body in scripts.items():
+            path=binary/name;path.write_text('#!'+sys.executable+'\n'+body+'\n');path.chmod(0o700)
+        env={**os.environ,'PATH':str(binary)+os.pathsep+os.environ['PATH'],'PULL_COUNT':str(count),'TCR_IMAGE':R.TARGET.rsplit(':',1)[0],'NEXUS_IMAGE_TAG':R.TARGET.rsplit(':',1)[1],'TCR_REGISTRY':'fixture.invalid','TCR_USERNAME':'fixture','TCR_PASSWORD':'PRIVATE_FIXTURE','TENCENT_USER':'fixture','TENCENT_HOST':'fixture.invalid'}
+        for succeed in [1,3,6]:
+            count.unlink(missing_ok=True)
+            result=subprocess.run(['bash','-c',step['run']],env={**env,'SUCCEED_AT':str(succeed)},stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=10)
+            assert result.returncode==0 and 'PRIVATE' not in result.stdout+(result.stderr or '')
+            assert int(count.read_text())==succeed
+            log=''.join('2026-12-08T12:00:00Z '+line+'\n' for line in result.stdout.splitlines())+'2026-12-08T12:00:01Z Production Nexus is healthy at version 0.1.190\n'
+            try:got=R.paired_digest(log)
+            except ValueError as error:raise AssertionError(repr(log)) from error
+            assert got=='sha256:'+'f'*64
+            if succeed==3:three=log
+    fail='2026-12-08T12:00:00Z Pull connection failed; retrying after 15s\n'
+    negatives=[three.replace(fail,'',1),three.replace('attempt 2','attempt 4'),three.replace('attempt 3','attempt 7'),three.replace('attempt 3','attempt 2'),three.replace(fail,fail+'2026-12-08T12:00:00Z Digest: sha256:'+'e'*64+'\n',1),three.split('Pulled immutable')[0],three+three]
+    for log in negatives:
+        try:R.paired_digest(log)
+        except ValueError:pass
+        else:raise AssertionError('incomplete or ambiguous retry chain accepted')
+    print('PASS exact deployed shell with local fakeSSH/Docker: first/third/sixth success, contiguous complete failure boundaries; missing/gapped/duplicate/over6/foreign digest/truncated/multiple success refused')
+
+
+if __name__=='__main__':retry_pair_fixture()
