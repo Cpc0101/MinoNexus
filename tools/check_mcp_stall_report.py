@@ -69,8 +69,8 @@ def check_projection():
     assert filtered([f'{STAMP} {SECRET}'])[1]['projection_status'] == 'no_match'
     frames = ' > '.join(f'/app/mino_nexus/loop/script_callback.py:{i}:_require' for i in range(1,11))
     out, summary = filtered([f'{STAMP} callback_worker_stack thread=asyncio_1 stack={frames}'])
-    assert len(out[0]['locations']) == report.MAX_LOCATIONS
-    assert out[0]['locations'][-1].endswith(':10:_require') and summary['unrecognized_or_capped_locations'] == 4
+    assert len(out[0]['locations']) == 3
+    assert out[0]['locations'][-1].endswith(':10:_require') and summary['unrecognized_or_capped_locations'] == 7
     with patch.object(report, 'MAX_RECORDS', 2):
         out, summary = filtered([f'{STAMP} {rejection}'] * 5)
         assert len(out) == 2 and summary['truncated_or_tail_may_be_incomplete']
@@ -174,3 +174,43 @@ def check_workflow():
 
 if __name__=='__main__':
     check_projection();check_main();check_runner();check_workflow()
+
+
+def check_split_locations_and_dictionary():
+    import ast
+    import builtins
+    import sqlalchemy.exc
+    import inspect
+    import re
+    spec = spec_from_file_location('dictionary_generator', ROOT/'tools/generate_stall_projection_dictionary.py')
+    generator=module_from_spec(spec);spec.loader.exec_module(generator)
+    sample=ast.parse('raise ValueError("machine_denied")\nf(reason_code="specific_denied")\nf(code="other_denied")\ndeny_claim("lease_denied")\nx={"reason_code":"dict_denied"}\nx="sensitive_arbitrary_token"\nf("sensitive_argument")\nraise ValueError("sensitive message body")')
+    assert {v for v,_ in generator.literals(sample)}=={'machine_denied','specific_denied','other_denied','lease_denied','dict_denied'}
+    manifest=json.loads((ROOT/'tools/stall_projection_dictionary_sources.json').read_text())
+    assert manifest['source_sha']=='3c41746ba7f08555672cf236d8e9ed164e699d95'
+    assert set(manifest['code_sources'])==report.CODES
+    assert {'IntegrityError','OperationalError','PermissionError'} <= report.CODES
+    for code in ['IntegrityError','OperationalError','PermissionError']:
+        out,_=filtered([f'{STAMP} '+rejection.replace('resource_account_missing',code)])
+        assert out[0]['rejected']==code
+    for code, origins in manifest['code_sources'].items():
+        assert origins and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]{0,119}',code)
+        for origin in origins:
+            if origin['kind']=='explicit_machine_code':assert origin['file'].startswith('mino_nexus/') and origin['line']>0
+            else:
+                module=builtins if origin['module']=='builtins' else sqlalchemy.exc
+                assert inspect.isclass(getattr(module,code)) and issubclass(getattr(module,code),Exception)
+    nexus=[f'/app/mino_nexus/casework/run_store.py:{i}:put' for i in range(1,6)]
+    libs=[f'/usr/local/lib/python3.12/site-packages/sqlalchemy/engine/default.py:{i}:do_execute' for i in range(11,18)]
+    for frames,expected,omitted in [(nexus+libs,nexus[-3:]+libs[-3:],6),(libs,libs[-3:],4),(nexus,nexus[-3:],2)]:
+        out,summary=filtered([f'{STAMP} callback_worker_stack thread=asyncio_1 stack='+ ' > '.join(frames)])
+        actual=out[0]['locations']
+        assert actual==[x.replace('/app/','').replace('/usr/local/lib/python3.12/site-packages/','') for x in expected]
+        assert len(actual)<=6 and summary['unrecognized_or_capped_locations']==omitted
+    for token in ['sensitive_arbitrary_token','private_token_123',SECRET]:
+        out,_=filtered([f'{STAMP} '+rejection.replace('resource_account_missing',token)])
+        assert out[0]['rejected']=='unrecognized_code_omitted' and token not in json.dumps(out)
+    print('PASS: source-position machine-code dictionary; unknown sensitive tokens hidden; deepest3 Nexus + deepest3 library selectors')
+
+
+if __name__=='__main__':check_split_locations_and_dictionary()
