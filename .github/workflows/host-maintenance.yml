@@ -12,6 +12,7 @@ on:
           - scout-recovery
           - free-disk
           - deep-disk
+          - deployment-preflight
 
 permissions:
   contents: read
@@ -29,7 +30,7 @@ env:
 
 jobs:
   maintenance:
-    if: inputs.task != 'scout-recovery'
+    if: inputs.task != 'scout-recovery' && inputs.task != 'deployment-preflight'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -158,6 +159,17 @@ jobs:
           df -h /
           docker system df
           REMOTE
+
+  deployment-preflight:
+    if: inputs.task == 'deployment-preflight'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read only fixed deployment identity through existing pinned transport
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
+        run: bash .github/scripts/run-nexus-deploy-preflight.sh
 
   scout-recovery:
     if: inputs.task == 'scout-recovery'
