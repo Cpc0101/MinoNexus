@@ -184,8 +184,11 @@ def check_split_locations_and_dictionary():
     import re
     spec = spec_from_file_location('dictionary_generator', ROOT/'tools/generate_stall_projection_dictionary.py')
     generator=module_from_spec(spec);spec.loader.exec_module(generator)
-    sample=ast.parse('raise ValueError("machine_denied")\nf(reason_code="specific_denied")\nf(code="other_denied")\ndeny_claim("lease_denied")\nx={"reason_code":"dict_denied"}\nx="sensitive_arbitrary_token"\nf("sensitive_argument")\nraise ValueError("sensitive message body")')
-    assert {v for v,_ in generator.literals(sample)}=={'machine_denied','specific_denied','other_denied','lease_denied','dict_denied'}
+    sample=ast.parse('raise ValueError("credentials")\nraise InternalError("short")\nraise ValueError("ordinary_marker")\nraise ScriptAbort("message_marker",reason_code="specific_denied")\nx={"reason_code":"dict_denied"}\nx="sensitive_arbitrary_token"\nf("sensitive_argument")')
+    assert {v for v,_,_ in generator.literals(sample)}=={'specific_denied','dict_denied'}
+    claim_sample=ast.parse('deny_claim("resource_busy","account_queue_ahead")')
+    assert {v for v,_,_ in generator.literals(claim_sample,'mino_nexus/resources/pool_account_store.py')}=={'resource_busy','account_queue_ahead'}
+    assert not list(generator.literals(claim_sample,'unverified_module.py'))
     manifest=json.loads((ROOT/'tools/stall_projection_dictionary_sources.json').read_text())
     assert manifest['source_sha']=='3c41746ba7f08555672cf236d8e9ed164e699d95'
     assert set(manifest['code_sources'])==report.CODES
@@ -196,7 +199,9 @@ def check_split_locations_and_dictionary():
     for code, origins in manifest['code_sources'].items():
         assert origins and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]{0,119}',code)
         for origin in origins:
-            if origin['kind']=='explicit_machine_code':assert origin['file'].startswith('mino_nexus/') and origin['line']>0
+            if origin['kind']!='public_exception_class':
+                assert origin['file'].startswith('mino_nexus/') and origin['line']>0
+                assert re.fullmatch(r'[a-f0-9]{64}',origin['source_sha256'])
             else:
                 module=builtins if origin['module']=='builtins' else sqlalchemy.exc
                 assert inspect.isclass(getattr(module,code)) and issubclass(getattr(module,code),Exception)
@@ -207,7 +212,12 @@ def check_split_locations_and_dictionary():
         actual=out[0]['locations']
         assert actual==[x.replace('/app/','').replace('/usr/local/lib/python3.12/site-packages/','') for x in expected]
         assert len(actual)<=6 and summary['unrecognized_or_capped_locations']==omitted
-    for token in ['sensitive_arbitrary_token','private_token_123',SECRET]:
+    assert set(manifest['parent_nine_item_audit']) <= report.CODES
+    assert {'callback_overloaded','callback_outcome_unknown'} <= report.CODES
+    for code in manifest['parent_nine_item_audit']:
+        out,_=filtered([f'{STAMP} '+rejection.replace('resource_account_missing',code)])
+        assert out[0]['rejected']==code
+    for token in ['credentials','short','ordinary_marker','message_marker','sensitive_arbitrary_token','private_token_123',SECRET]:
         out,_=filtered([f'{STAMP} '+rejection.replace('resource_account_missing',token)])
         assert out[0]['rejected']=='unrecognized_code_omitted' and token not in json.dumps(out)
     print('PASS: source-position machine-code dictionary; unknown sensitive tokens hidden; deepest3 Nexus + deepest3 library selectors')
