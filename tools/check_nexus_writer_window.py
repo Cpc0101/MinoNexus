@@ -20,6 +20,17 @@ CLOSED={'schema':1,'epoch':EPOCH,'event':'observation_closed','dropped':0,'sink_
 STAMP='2026-12-08T12:00:00.123456789Z'
 
 
+B_DIGEST='sha256:ad48915d171fea07b06cd7550535535b3be6e4887d57d9e1e2a363b06415cdf2'
+B_TARGET='hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69'
+B_LOG=''.join('2026-12-08T12:00:00Z '+line+'\n' for line in [
+    'Pulling '+B_TARGET+' attempt 1','Pull connection failed; retrying after 15s',
+    'Pulling '+B_TARGET+' attempt 2','Pull connection failed; retrying after 15s',
+    'Pulling '+B_TARGET+' attempt 3','Digest: '+B_DIGEST,
+    'Status: Downloaded newer image for '+B_TARGET,'Pulled immutable Nexus image on Tencent: '+B_TARGET,
+    'Production Nexus is healthy at version 0.1.190'])
+B_JOB={'id':147450092828,'run_id':48057630323,'run_attempt':1,'head_sha':'2d4c167be7c04200878548653493813923ebfa69','name':'deploy-tencent / deploy','status':'completed','conclusion':'success','run_url':'https://api.github.com/repos/Cpc0101/MinoNexus/actions/runs/48057630323','html_url':'https://github.com/Cpc0101/MinoNexus/actions/runs/48057630323/job/147450092828'}
+
+
 class Process:
     def __init__(self,raw,code=0):self.stdout=io.BytesIO(raw);self.code=code;self.terminated=False
     def wait(self,timeout):return self.code
@@ -141,7 +152,7 @@ def runner_fixture():
         root=Path(directory);binary=root/'bin';binary.mkdir()
         scripts={
             'timeout':"import os,sys;os.execvp(sys.argv[2],sys.argv[2:])",
-            'gh':"import json,sys;endpoint=sys.argv[-1];result=({'head_sha':'2d4c167be7c04200878548653493813923ebfa69','event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'} if endpoint.endswith('/runs/48057630323') else {'jobs':[{'id':789,'name':'deploy-tencent / deploy','conclusion':'success'}]});print('2026-12-08T11:59:59Z Pulling hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69 attempt 1\\n2026-12-08T12:00:00Z Digest: sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\\n2026-12-08T12:00:00Z Status: Downloaded newer image for hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\\n2026-12-08T12:00:00Z Pulled immutable Nexus image on Tencent: hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\\n2026-12-08T12:00:01Z Production Nexus is healthy at version 0.1.190' if endpoint.endswith('/logs') else json.dumps(result))",
+            'gh':"import json,sys;endpoint=sys.argv[-1];result=({'head_sha':'2d4c167be7c04200878548653493813923ebfa69','event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'} if endpoint.endswith('/runs/48057630323') else {'jobs':[{'id': 147450092828, 'run_id': 48057630323, 'run_attempt': 1, 'head_sha': '2d4c167be7c04200878548653493813923ebfa69', 'name': 'deploy-tencent / deploy', 'status': 'completed', 'conclusion': 'success', 'run_url': 'https://api.github.com/repos/Cpc0101/MinoNexus/actions/runs/48057630323', 'html_url': 'https://github.com/Cpc0101/MinoNexus/actions/runs/48057630323/job/147450092828'}]});print('2026-12-08T12:00:00Z Pulling hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69 attempt 1\\n2026-12-08T12:00:00Z Pull connection failed; retrying after 15s\\n2026-12-08T12:00:00Z Pulling hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69 attempt 2\\n2026-12-08T12:00:00Z Pull connection failed; retrying after 15s\\n2026-12-08T12:00:00Z Pulling hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69 attempt 3\\n2026-12-08T12:00:00Z Digest: sha256:ad48915d171fea07b06cd7550535535b3be6e4887d57d9e1e2a363b06415cdf2\\n2026-12-08T12:00:00Z Status: Downloaded newer image for hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\\n2026-12-08T12:00:00Z Pulled immutable Nexus image on Tencent: hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\\n2026-12-08T12:00:00Z Production Nexus is healthy at version 0.1.190\\n' if endpoint.endswith('/logs') else json.dumps(result))",
             'ssh-keyscan':"print('pinned-public-key')",
             'ssh-keygen':"import os;print('256 '+os.environ.get('FAKE_PIN','SHA256:fixture')+' fixed')",
             'sha256sum':"import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest()+'  '+sys.argv[1])",
@@ -231,15 +242,15 @@ def review_v2_counterexamples():
 def release_receipt_fixture():
     spec=importlib.util.spec_from_file_location('release_receipt',ROOT/'scripts/writer-release-receipt.py');R=importlib.util.module_from_spec(spec);spec.loader.exec_module(R)
     meta={'head_sha':R.SOURCE,'event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'}
-    jobs={'jobs':[{'id':789,'name':'deploy-tencent / deploy','conclusion':'success'}]}
-    log='2026-12-08T11:59:59Z Pulling hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69 attempt 1'+'\n2026-12-08T12:00:00Z Digest: sha256:'+'f'*64+'\n2026-12-08T12:00:00Z Status: Downloaded newer image for hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\n2026-12-08T12:00:00Z Pulled immutable Nexus image on Tencent: hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-2d4c167be7c04200878548653493813923ebfa69\n2026-12-08T12:00:01Z Production Nexus is healthy at version 0.1.190\n'
+    jobs={'jobs':[B_JOB]}
+    log=B_LOG
     for changes in [{},{'head_sha':'0'*40},{'run_attempt':2},{'conclusion':'failure'},{'path':'other.yml'}]:
         def api(path):return json.dumps({**meta,**changes}) if path=='runs/48057630323' else json.dumps(jobs) if '/jobs?' in path else log
         out=io.StringIO();err=io.StringIO()
         with patch.dict(os.environ,{'RELEASE_RUN_ID':'48057630323'}),patch.object(R,'api',side_effect=api),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):
             code=R.main()
         assert code==(0 if not changes else 1)
-        if not changes:assert json.loads(out.getvalue())['digest']=='sha256:'+'f'*64
+        if not changes:assert json.loads(out.getvalue())['digest']==B_DIGEST
         else:assert not out.getvalue() and err.getvalue()=='fixed_release_receipt_unavailable\n'
     print('PASS exact B successful source/workflow/tag/attempt/job digest receipt; mismatches rejected without raw CI log output')
 
@@ -315,3 +326,38 @@ def retry_pair_fixture():
 
 
 if __name__=='__main__':retry_pair_fixture()
+
+
+def original_attempt_identity_fixture():
+    spec=importlib.util.spec_from_file_location('original_pair',ROOT/'scripts/writer-release-receipt.py')
+    R=importlib.util.module_from_spec(spec);spec.loader.exec_module(R)
+    metadata={'head_sha':R.SOURCE,'event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'}
+    jobs_path='runs/48057630323/attempts/1/jobs?per_page=100'
+    for changes in [{},{'run_attempt':2},{'id':147450092829},{'run_id':48057630324},{'head_sha':'0'*40},{'run_url':'https://api.github.com/repos/foreign/repo/actions/runs/48057630323'},{'status':'in_progress'}]:
+        calls=[]
+        def api(path):
+            calls.append(path)
+            if path=='runs/48057630323':return json.dumps(metadata)
+            if path==jobs_path:return json.dumps({'jobs':[{**B_JOB,**changes}]})
+            assert not changes,'invalid job identity reached logs'
+            assert path=='jobs/147450092828/logs'
+            return B_LOG
+        out=io.StringIO();err=io.StringIO()
+        with patch.dict(os.environ,{'RELEASE_RUN_ID':'48057630323'}),patch.object(R,'api',side_effect=api),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):code=R.main()
+        assert code==(1 if changes else 0)
+        assert calls[:2]==['runs/48057630323',jobs_path]
+        if changes:assert len(calls)==2 and not out.getvalue()
+        else:assert json.loads(out.getvalue())['digest']==B_DIGEST
+    original_lines=B_LOG.splitlines(keepends=True)
+    # Delete everything after first start through third start inclusive.
+    shortened=''.join([original_lines[0]]+original_lines[5:])
+    assert R.paired_digest(shortened)==B_DIGEST
+    for log in [shortened,B_LOG.replace('attempt 3','attempt 4'),B_LOG.replace('Pull connection failed; retrying after 15s\n','',1),B_LOG.replace(B_DIGEST,'sha256:'+'e'*64)]:
+        try:R.original_digest(log)
+        except ValueError:pass
+        else:raise AssertionError('changed original B chain accepted')
+    assert R.original_digest(B_LOG)==B_DIGEST
+    print('PASS attempt1 endpoint plus original job147450092828/run/source/repo ownership before any logs; attempt2 race refused; original1fail/2fail/3success+observed digest pinned; actual-style deleted segment/forged first success rejected')
+
+
+if __name__=='__main__':original_attempt_identity_fixture()

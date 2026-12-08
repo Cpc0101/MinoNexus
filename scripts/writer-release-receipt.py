@@ -23,9 +23,9 @@ def api(path):
 TARGET='hkccr.ccs.tencentyun.com/mino/mino-nexus:0.1.190-'+SOURCE
 
 
-def paired_digest(log):
+def paired_chain(log):
     # The deployed workflow brackets docker pull with these fixed messages.
-    attempt=0;state='idle';digest=None;healthy=False
+    attempt=0;failed=0;state='idle';digest=None;healthy=False
     for raw in log.splitlines():
         line=re.sub(r'\x1b\[[0-9;]*m','',raw)
         match=re.fullmatch(r'\d{4}-\d\d-\d\dT[^ ]+ (.*)',line)
@@ -36,7 +36,7 @@ def paired_digest(log):
             attempt+=1;state='pulling'
         elif line=='Pull connection failed; retrying after 15s':
             if state!='pulling':raise ValueError('failed_pull_boundary_ambiguous')
-            state='failed'
+            state='failed';failed+=1
         elif line.startswith('Digest: '):
             if state!='pulling' or digest is not None or not re.fullmatch(r'Digest: sha256:[a-f0-9]{64}',line):raise ValueError('digest_pair_ambiguous')
             digest=line[len('Digest: '):];state='digest'
@@ -51,6 +51,16 @@ def paired_digest(log):
             if state!='closed' or healthy:raise ValueError('health_before_pull_pair')
             healthy=True
     if state!='closed' or not healthy:raise ValueError('exact_deployment_digest_missing')
+    return digest,attempt,failed
+
+
+def paired_digest(log):
+    return paired_chain(log)[0]
+
+
+def original_digest(log):
+    digest,attempt,failed=paired_chain(log)
+    if (attempt,failed)!=(3,2) or digest!='sha256:ad48915d171fea07b06cd7550535535b3be6e4887d57d9e1e2a363b06415cdf2':raise ValueError('original_chain_incomplete_or_changed')
     return digest
 
 
@@ -61,11 +71,14 @@ def main():
         metadata=json.loads(api('runs/'+run))
         if any(metadata.get(k)!=v for k,v in {'head_sha':SOURCE,'event':'push','status':'completed','conclusion':'success','run_attempt':1,'path':'.github/workflows/release-wheel.yml','head_branch':'v0.1.190'}.items()):raise ValueError('release_identity_mismatch')
         if type(metadata.get('run_attempt')) is not int:raise ValueError('release_attempt_invalid')
-        jobs=json.loads(api('runs/'+run+'/jobs?per_page=100'))
+        jobs=json.loads(api('runs/'+run+'/attempts/1/jobs?per_page=100'))
         matches=[job for job in jobs.get('jobs',[]) if job.get('name')=='deploy-tencent / deploy' and job.get('conclusion')=='success']
         if len(matches)!=1 or type(matches[0].get('id')) is not int:raise ValueError('release_job_ambiguous')
-        log=api('jobs/'+str(matches[0]['id'])+'/logs')
-        digest=paired_digest(log)
+        job=matches[0]
+        fixed={'id':147450092828,'run_id':48057630323,'run_attempt':1,'head_sha':SOURCE,'status':'completed','conclusion':'success','run_url':'https://api.github.com/repos/'+REPO+'/actions/runs/'+run,'html_url':'https://github.com/'+REPO+'/actions/runs/'+run+'/job/147450092828'}
+        if any(job.get(k)!=v for k,v in fixed.items()) or any(type(job.get(k)) is not int for k in ('id','run_id','run_attempt')):raise ValueError('original_job_identity_mismatch')
+        log=api('jobs/147450092828/logs')
+        digest=original_digest(log)
         print(json.dumps({'release_run_id':run,'source_sha':SOURCE,'digest':digest}))
         return 0
     except Exception:
