@@ -89,10 +89,13 @@ jobs:
           CNB_API_TOKEN: ${{ secrets.CNB_API_TOKEN }}
         run: bash .github/scripts/wait-for-cnb-build.sh
 
-  deploy-tencent:
-    needs: [validate, build]
-    uses: ./.github/workflows/deploy-tencent.yml
-    with:
-      version: ${{ needs.validate.outputs.version }}
-      image_tag: ${{ needs.validate.outputs.image_tag }}
-    secrets: inherit
+      - name: Record immutable image without restarting production
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          IMAGE_TAG: ${{ needs.validate.outputs.image_tag }}
+        run: |
+          {
+            echo "Nexus $VERSION image: hkccr.ccs.tencentyun.com/mino/mino-nexus:$IMAGE_TAG"
+            echo 'Image publication does not stop or restart Nexus.'
+            echo 'Deploy the existing immutable image through deploy-tencent.yml only after current in-flight safety is established.'
+          } >> "$GITHUB_STEP_SUMMARY"
