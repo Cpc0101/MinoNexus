@@ -14,7 +14,10 @@ KEY = 'worker_checkpoint'
 def initial(doc):
     doc.pop(KEY, None)
     if (doc.get('execution_kind', 'case') == 'case' and doc.get('owner_user_id')
-            and doc.get('cases') and all(case.get('script_path') for case in doc['cases'])
+            and doc.get('client_request_id') and doc.get('request_digest')
+            and doc.get('cases') and all(case.get('script_path') and case.get('status') in {None, 'pending'}
+                                        and not case.get('attempt_id') and not case.get('started_at')
+                                        for case in doc['cases'])
             and not any(entry.get('mode') == 'bundle' for entry in (doc.get('resource_queue') or {}).values())):
         # Created in the original request/admission transaction, before any job.
         doc[KEY] = dict(contract=1, generation=0, phase='unstarted', token='')
@@ -50,10 +53,13 @@ def transition(run_id, expected, *, dispatch=False):
                 if updated['phase'] == 'preparing':
                     from mino_nexus.models.scout_record import ScoutRecord
                     from mino_nexus.models.execution_resource import ExecutionResource
+                    from mino_nexus.models.session_event import SessionMeta
+                    from mino_nexus.records.write_state import unresolved
                     # Positive admission checkpoint is required; contradictory
                     # execution evidence always downgrades it to unknown.
                     if (db.query(ScoutRecord).filter_by(task_id=run_id).first()
-                            or db.query(ExecutionResource).filter_by(run_id=run_id).first()):
+                            or db.query(ExecutionResource).filter_by(run_id=run_id).first()
+                            or db.query(SessionMeta).filter_by(run_id=run_id).first() or unresolved(doc)):
                         updated['phase'] = 'may_dispatch'
             doc[KEY] = updated
             row.payload = doc
