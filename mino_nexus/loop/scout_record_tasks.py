@@ -375,7 +375,9 @@ def wait_attempt(row: dict[str, Any]) -> dict[str, Any]:
                 try:
                     result = _request(row, node, "record.cancel" if cancel_rpc else "record.status", cancel_scope)
                 except (TimeoutError, ConnectionError, OSError):
-                    if not row["context"].get("scoped_store") or verified_lookup and store_id and (sent_unconfirmed or row["summary_version"]):
+                    if ((not row["context"].get("scoped_store")
+                         and row["context"].get("legacy_never_submitted") is not True)
+                            or verified_lookup and store_id and (sent_unconfirmed or row["summary_version"])):
                         _observe_receipt_gap(row, "record_verification_unreachable")
                     raise
                 error = str(getattr(result, "error", "") or "")
@@ -384,8 +386,8 @@ def wait_attempt(row: dict[str, Any]) -> dict[str, Any]:
                                   and P.script_admission_matches(data, "not_accepted", wire_scope)
                                   and data.get(P.SCRIPT_STORE_KEY) == store_id)
                 if (not row["context"].get("scoped_store")
-                        and row["context"].get("legacy_never_submitted") is not True) and (result is None or error in {
-                        "record_not_found", "record_unavailable"} or
+                        and row["context"].get("legacy_never_submitted") is not True) and (
+                        result is None or getattr(result, "status", None) != P.EventStatus.PASS or
                         P.script_admission_matches(data, "not_accepted", wire_scope)):
                     _observe_receipt_gap(row, "record_history_unconfirmed")
                     _sleep_for_receipt(records.get(row["session_id"]) or row, delay)
