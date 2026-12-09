@@ -1,4 +1,4 @@
-name: Observe SR035 account 193 handover without cutover
+name: Authorized fixed SR035 account Nexus 193 cutover
 on:
   workflow_dispatch:
 permissions:
@@ -9,7 +9,7 @@ concurrency:
   group: deploy-tencent-nexus
   cancel-in-progress: false
 jobs:
-  observe:
+  cutover:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
@@ -28,17 +28,17 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          transport=$(mktemp -d "$RUNNER_TEMP/sr035-account193-observe.XXXXXX")
+          transport=$(mktemp -d "$RUNNER_TEMP/sr035-account193-cutover.XXXXXX")
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$transport/key"
           unset DEPLOY_SSH_KEY
           ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > "$transport/known_hosts" 2>/dev/null
           test "$(ssh-keygen -lf "$transport/known_hosts" | awk '{print $2}')" = "$HOST_FINGERPRINT"
           opts=(-i "$transport/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$transport/known_hosts" -o ConnectTimeout=15 -o ConnectionAttempts=1)
           target="$TENCENT_USER@$TENCENT_HOST"
-          remote=$(ssh "${opts[@]}" "$target" 'umask 077; mktemp -d /tmp/sr035-account193-observe.XXXXXX')
-          [[ $remote =~ ^/tmp/sr035-account193-observe\.[A-Za-z0-9]{6}$ ]]
-          scp "${opts[@]}" scripts/observe-sr035-account193-handover.py scripts/prepare-sr035-account193-image.py "$target:$remote/"
-          ssh "${opts[@]}" "$target" "cd '$remote'; nohup python3 -B observe-sr035-account193-handover.py > receipt.json 2>private.err < /dev/null &"
+          remote=$(ssh "${opts[@]}" "$target" 'umask 077; mktemp -d /tmp/sr035-account193-cutover.XXXXXX')
+          [[ $remote =~ ^/tmp/sr035-account193-cutover\.[A-Za-z0-9]{6}$ ]]
+          scp "${opts[@]}" scripts/cutover-sr035-account193-maintenance.py "$target:$remote/"
+          ssh "${opts[@]}" "$target" "cd '$remote'; nohup python3 -B cutover-sr035-account193-maintenance.py > receipt.json 2>private.err < /dev/null &"
           echo "TRANSPORT=$transport" >> "$GITHUB_ENV"
           echo "REMOTE=$remote" >> "$GITHUB_ENV"
           for attempt in $(seq 1 45); do
@@ -49,16 +49,22 @@ jobs:
             if ssh "${opts[@]}" "$target" "test -s '$remote/receipt.json'"; then
               scp "${opts[@]}" "$target:$remote/receipt.json" receipt.json
               cat receipt.json
+              if python3 -c 'import json; r=json.load(open("receipt.json")); assert r.get("ok") is True and r.get("already_switched") is True'; then
+                echo 'ALREADY_SWITCHED=true' >> "$GITHUB_ENV"
+                exit 0
+              fi
               exit 1
             fi
             sleep 1
           done
           exit 1
       - uses: actions/upload-artifact@v4
+        if: env.ALREADY_SWITCHED != 'true'
         with:
-          name: sr035-account193-lock-preflight
+          name: sr035-account193-switch-preflight
           path: preflight.json
-      - name: Deliver fresh supported control-plane snapshot and await bounded read-only observation
+      - name: Deliver fresh supported control-plane snapshot and await bounded cutover
+        if: env.ALREADY_SWITCHED != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TENCENT_HOST: ${{ vars.TENCENT_HOST }}
@@ -67,7 +73,7 @@ jobs:
           set -euo pipefail
           opts=(-i "$TRANSPORT/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$TRANSPORT/known_hosts" -o ConnectTimeout=15 -o ConnectionAttempts=1)
           target="$TENCENT_USER@$TENCENT_HOST"
-          prefix="SR035_ACCOUNT193_OBSERVE:$GITHUB_RUN_ID"
+          prefix="SR035_ACCOUNT193_SWITCH:$GITHUB_RUN_ID"
           for attempt in $(seq 1 70); do
             gh api "repos/$GITHUB_REPOSITORY/issues/12/comments?per_page=100" > comments.json
             PREFIX="$prefix" python3 - <<'PY'
@@ -99,7 +105,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sr035-account193-observe-receipts
+          name: sr035-account193-cutover-receipts
           path: |
             preflight.json
             gate.json
