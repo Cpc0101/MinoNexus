@@ -14,10 +14,10 @@ KEY = 'worker_checkpoint'
 def initial(doc):
     doc.pop(KEY, None)
     if (doc.get('execution_kind', 'case') == 'case' and doc.get('owner_user_id')
-            and doc.get('client_request_id') and doc.get('request_digest')
-            and doc.get('cases') and all(case.get('script_path') and case.get('status') in {None, 'pending'}
-                                        and not case.get('attempt_id') and not case.get('started_at')
-                                        for case in doc['cases'])
+            and doc.get('cases') and any(case.get('script_path') for case in doc['cases'])
+            and all(case.get('status') in {None, 'pending'}
+                    and not case.get('attempt_id') and not case.get('started_at')
+                    for case in doc['cases'])
             and not any(entry.get('mode') == 'bundle' for entry in (doc.get('resource_queue') or {}).values())):
         # Created in the original request/admission transaction, before any job.
         doc[KEY] = dict(contract=1, generation=0, phase='unstarted', token='', units=[])
@@ -70,6 +70,10 @@ def transition(run_id, expected, *, dispatch=False, units=None, nonblocking=Fals
                             or db.query(ExecutionResource).filter_by(run_id=run_id).first()
                             or db.query(SessionMeta).filter_by(run_id=run_id).first() or unresolved(doc)):
                         updated['phase'] = 'may_dispatch'
+                        if 'units' in updated:
+                            all_units = [case['execution_unit_id'] for case in doc.get('cases') or []
+                                         if case.get('execution_unit_id')]
+                            updated['units'] = sorted(set(updated['units']) | set(all_units))
             doc[KEY] = updated
             row.payload = doc
         run_store._LIVE[run_id] = doc
@@ -86,15 +90,16 @@ def allow_dispatch(run_id, checkpoint, *, units=None):
                 (units is None or set(units).issubset(checkpoint.get('units', [])))):
             rows = run_store._fetch_payloads(limit=1, run_id=run_id)
             return bool(rows and current(rows[0]) == checkpoint and run_store.task_is_live(rows[0]))
-        updated = transition(run_id, checkpoint, dispatch=True, units=units)
+        updated = transition(run_id, deepcopy(checkpoint), dispatch=True, units=units)
         if updated is None:
             return False
-        checkpoint.clear()
         checkpoint.update(updated)
         return True
 
 
 def owns(run_id, checkpoint):
     from mino_nexus.casework import run_store
+    with run_store._LOCK:
+        expected = deepcopy(checkpoint)
     rows = run_store._fetch_payloads(limit=1, run_id=run_id)
-    return bool(rows and current(rows[0]) == checkpoint)
+    return bool(rows and current(rows[0]) == expected)

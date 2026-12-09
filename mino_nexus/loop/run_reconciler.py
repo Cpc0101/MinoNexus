@@ -22,7 +22,7 @@ def _progress(doc):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _execute(work):
+def _execute(work, *, recovery_probe: bool = True):
     from mino_nexus.loop.case_exec import _run_in_background
     error = ""
     with execution_user(work["owner_user_id"]):
@@ -39,7 +39,7 @@ def _execute(work):
                         and not any(entry.get('mode') == 'bundle' for entry in (doc.get('resource_queue') or {}).values()))
                     _run_in_background(run_id=work["task_id"], package=doc.get("package") or "",
                         playbook=doc.get("playbook") or {}, provider_id=doc.get("provider_id") or "",
-                        recovery=legacy_script, recovery_probe=True)
+                        recovery=legacy_script, recovery_probe=recovery_probe)
         except ExecutionYield:
             pass
         except Exception as exc:
@@ -54,7 +54,7 @@ def reconcile_now(task_id):
     queue.schedule(task_id)
     work = queue.claim(task_id=task_id)
     if work is not None:
-        _execute(work)
+        _execute(work, recovery_probe=False)
 
 
 class RunReconciler:

@@ -12,6 +12,27 @@ from mino_nexus.models.project import App
 from mino_nexus.platform.identity import execution_user
 
 
+def _evaluate_workflow(db, identity, row, stamp):
+    state = deepcopy(row.state)
+    tasks = {}
+    for tid in state.get('task_contexts', {}):
+        run = db.get(AppRegressionRun, tid)
+        tasks[tid] = deepcopy(run.payload) if run and run.owner_user_id == identity[0] else None
+    sync_receipts(state, tasks, identity[0])
+    for job in state.get('testing_managed', {}).get('jobs', {}).values():
+        if job['status'] not in {'dispatching', 'unknown'}:
+            continue
+        admission = db.query(RunAdmission).filter_by(owner_user_id=identity[0], request_id=job['request_id']).one_or_none()
+        if admission:
+            job.update(status='admitted', task_id=admission.run_id, error='', updated_at=stamp)
+        else:
+            job.update(status='unknown', error='reconcile_original_admission', updated_at=stamp)
+    claim = select_job(state, stamp)
+    needs_seal = (state.get('testing_managed', {}).get('status') == 'complete'
+                  and state.get('delivery_status') not in {'delivered', 'delivered_with_findings'})
+    return state, claim, needs_seal
+
+
 def tick(*, dispatch=None):
     from mino_nexus.loop.case_runner import run_cases
     dispatch = dispatch or run_cases
@@ -20,28 +41,22 @@ def tick(*, dispatch=None):
             AgentWorkflow.state['testing_managed']['enabled'].as_boolean() == True
         ).order_by(AgentWorkflow.updated_at).limit(20)]
     for identity in keys:
+        with session_scope() as db:
+            row = db.get(AgentWorkflow, identity)
+            if not row:
+                continue
+            probe_state, probe_claim, probe_seal = _evaluate_workflow(db, identity, row, now())
+            if probe_state == row.state and not probe_claim and not probe_seal:
+                continue
         claim = None
         with session_scope() as db:
             db.execute(text('BEGIN IMMEDIATE'))
             row = db.get(AgentWorkflow, identity)
             if not row:
                 continue
-            state, stamp = deepcopy(row.state), now()
-            tasks = {}
-            for tid in state.get('task_contexts', {}):
-                run = db.get(AppRegressionRun, tid)
-                tasks[tid] = deepcopy(run.payload) if run and run.owner_user_id == identity[0] else None
-            sync_receipts(state, tasks, identity[0])
-            for job in state.get('testing_managed', {}).get('jobs', {}).values():
-                if job['status'] not in {'dispatching', 'unknown'}:
-                    continue
-                admission = db.query(RunAdmission).filter_by(owner_user_id=identity[0], request_id=job['request_id']).one_or_none()
-                if admission:
-                    job.update(status='admitted', task_id=admission.run_id, error='', updated_at=stamp)
-                else:
-                    job.update(status='unknown', error='reconcile_original_admission', updated_at=stamp)
-            claim = select_job(state, stamp)
-            if state.get('testing_managed', {}).get('status') == 'complete' and state.get('delivery_status') not in {'delivered', 'delivered_with_findings'}:
+            stamp = now()
+            state, claim, needs_seal = _evaluate_workflow(db, identity, row, stamp)
+            if needs_seal:
                 from mino_nexus.contract.workflow_delivery import seal_report
                 seal_report(state, stamp, final=True)
                 for report in state.get('reports', []):

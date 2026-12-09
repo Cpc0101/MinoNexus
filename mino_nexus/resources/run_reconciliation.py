@@ -38,6 +38,18 @@ def ensure_in_transaction(db, doc, *, wake=False):
 
 def schedule(task_id, *, wake=False):
     owner = require_user_id()
+    if not wake:
+        with session_scope() as db:
+            task = db.get(AppRegressionRun, task_id)
+            if task is None or task.owner_user_id != owner:
+                raise PermissionError("reconciliation_task_not_found")
+            if task.status not in {"running", "queued"}:
+                return
+            existing = db.get(RunReconciliation, task_id)
+            if existing is not None:
+                if existing.owner_user_id != owner:
+                    raise PermissionError("reconciliation_owner_mismatch")
+                return
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         task = db.get(AppRegressionRun, task_id)
@@ -49,6 +61,18 @@ def schedule(task_id, *, wake=False):
 
 def claim(*, task_id="", now=None):
     now = time() if now is None else now
+    owner = require_user_id() if task_id else ""
+    with session_scope() as db:
+        probe = db.query(RunReconciliation.task_id).filter(
+            RunReconciliation.state != "finished",
+            RunReconciliation.due_at <= now,
+            RunReconciliation.claim_until <= now,
+        )
+        if task_id:
+            probe = probe.filter(RunReconciliation.task_id == task_id,
+                                 RunReconciliation.owner_user_id == owner)
+        if probe.first() is None:
+            return None
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         query = db.query(RunReconciliation).outerjoin(AppRegressionRun,
@@ -56,7 +80,7 @@ def claim(*, task_id="", now=None):
             RunReconciliation.due_at <= now, RunReconciliation.claim_until <= now)
         if task_id:
             query = query.filter(RunReconciliation.task_id == task_id,
-                                 RunReconciliation.owner_user_id == require_user_id())
+                                 RunReconciliation.owner_user_id == owner)
         row = query.order_by(func.coalesce(AppRegressionRun.payload["cancel_requested"].as_boolean(), False).desc(),
                              RunReconciliation.due_at, RunReconciliation.task_id).first()
         if row is None:

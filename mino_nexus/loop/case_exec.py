@@ -251,10 +251,6 @@ def _run_case_list(
             continue
         if not _task_still_running(run_id):
             break
-        if worker_checkpoint:
-            from mino_nexus.casework.worker_checkpoint import allow_dispatch
-            if not allow_dispatch(run_id, worker_checkpoint, units=[case['execution_unit_id']]):
-                return
         from mino_nexus.resources.scout_record_store import get as get_record
         record = get_record(str(case.get("report_run_id") or ""))
         if record:
@@ -310,6 +306,10 @@ def _run_case_list(
                 reason_code="resource_isolated", execution_started="no", resource_isolated=True,
                 execution_unit_id=str(case.get("execution_unit_id") or ""))
             continue
+        if worker_checkpoint:
+            from mino_nexus.casework.worker_checkpoint import allow_dispatch
+            if not allow_dispatch(run_id, worker_checkpoint, units=[case['execution_unit_id']]):
+                return None
         cid = str(case.get("case_id") or "")
         sn = str(case.get("sn") or doc.get("sn") or "")
         from mino_nexus.contract.execution.task_target import for_device
@@ -654,14 +654,27 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             doc = run_store.get(run_id)
             if not run_store.task_is_live(doc):
                 return
+        prior_units = None
+        blocked_sns: set[str] = set()
         if checkpoint:
             checkpoint = transition(run_id, checkpoint, nonblocking=recovery_probe)
             if checkpoint is None:
                 return
             if checkpoint['phase'] == 'may_dispatch':
+                prior_units = frozenset(checkpoint['units']) if isinstance(checkpoint.get('units'), list) else None
                 from mino_nexus.loop.worker_recovery import reconcile
-                reconcile(run_id, checkpoint)
-                return
+                reconciled = reconcile(run_id, checkpoint) or {}
+                if reconciled.get('finished') or not reconciled.get('has_unstarted'):
+                    return
+                doc = run_store.get(run_id) or doc
+                if not run_store.task_is_live(doc) or not owns(run_id, checkpoint):
+                    return
+                blocked_sns = set(reconciled.get('isolated_sns') or ())
+                platforms = doc.get('platforms_by_sn') or {}
+                default_platform = str(doc.get('platform') or '')
+                for sn in (reconciled.get('pending_sns') or ()):
+                    if str(platforms.get(sn) or default_platform) != 'web':
+                        blocked_sns.add(sn)
         from collections import defaultdict
         from queue import Empty, Queue
 
@@ -671,8 +684,16 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
 
         targets = defaultdict(list)
         for case in doc.get("cases") or []:
-            if case.get("status") in {None, "pending", "queued", "running"}:
-                targets[str(case.get("sn") or doc.get("sn") or "")].append(case)
+            if case.get("status") not in {None, "pending", "queued", "running"}:
+                continue
+            if prior_units is not None and case.get("execution_unit_id") in prior_units:
+                continue
+            sn = str(case.get("sn") or doc.get("sn") or "")
+            if sn in blocked_sns:
+                continue
+            targets[sn].append(case)
+        if prior_units is not None and not targets:
+            return
         queue = doc.get("resource_queue")
         groups = ({group: entry["sns"] for group, entry in queue.items()}
                   if isinstance(queue, dict) else {sn: [sn] for sn in targets})
@@ -800,6 +821,9 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
         from mino_nexus.core.sqlite_failure import failure_coordinates, is_busy
         coordinates = failure_coordinates(exc)
         detail = coordinates + " " + type(exc).__name__ if coordinates else str(exc)
+        if recovery_probe and checkpoint and is_busy(exc):
+            SLog.w(TAG, f"run {run_id} recovery probe deferred: {detail}")
+            return
         SLog.e(TAG, f"run {run_id} crashed: {detail}")
         if checkpoint and (worker_busy or is_busy(exc) or checkpoint.get("phase") == "may_dispatch"):
             # The original durable checkpoint, not a failed error write, is the

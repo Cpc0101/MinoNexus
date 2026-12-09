@@ -160,12 +160,129 @@ def recover(root):
     print('PASS .194 cold start/repeated scans/concurrent durable claims: certified original once, missing proof fenced, unknown status-only, retired token inert')
 
 
+def multi_pulse(root):
+    db=setup(root)
+    from sqlalchemy import event
+    from mino_nexus.casework import run_store,worker_checkpoint as C
+    from mino_nexus.loop import case_exec,run_reconciler,scout_record_tasks as tasks
+    from mino_nexus.platform.identity import execution_user
+    from mino_nexus.resources import run_reconciliation as Q,scout_record_store as records
+    from mino_nexus.core import protocol as P
+    begins=[]
+    event.listen(db.engine,'before_cursor_execute',
+                 lambda c,cur,sql,p,ctx,many:begins.append(sql) if sql=='BEGIN IMMEDIATE' else None)
+    with execution_user(OWNER):
+        # 1. Idle claim must not acquire a SQLite writer lock.
+        before=len(begins)
+        assert Q.claim() is None
+        assert len(begins)==before, f'idle claim took writer lock: {begins[before:]}'
+
+        # 2. Multi-case formal task across multiple async pulses.
+        cases=[
+            run_store.seed_case('multi',dict(case_id='c1',script_path='synthetic.py'),0,sn='dev-m'),
+            run_store.seed_case('multi',dict(case_id='c2',script_path='synthetic.py'),1,sn='dev-m'),
+        ]
+        run_store.put(dict(run_id='multi',owner_user_id=OWNER,status='running',durable_reconciliation=True,
+            client_request_id='multi',request_digest='original-multi',sn='dev-m',sns=['dev-m'],platform='android',
+            cases=cases,device_targets={'dev-m':dict(sn='dev-m',node_id='synthetic',platform='android')}))
+        # Non-wake schedule on an already-registered reconciliation row takes 0 writer locks.
+        before=len(begins)
+        Q.schedule('multi',wake=False)
+        assert len(begins)==before, f'noop schedule took writer lock: {begins[before:]}'
+
+        dispatched=[]
+        sealed={}
+        finishes=[]
+        emits=[]
+        def execute_async(*,run_id,cases,worker_checkpoint=None,**kwargs):
+            for case in cases:
+                assert C.allow_dispatch(run_id,worker_checkpoint,units=[case['execution_unit_id']])
+                sid=case['report_run_id']
+                data=dict(run_id=run_id,task_id=run_id,session_id=sid,attempt_id=sid,owner_user_id=OWNER,
+                    node_id='synthetic',case_id=case['case_id'],sn=case['sn'],platform='android',
+                    script_path='synthetic.py',execution_unit_id=case['execution_unit_id'])
+                records.register(node_id='synthetic',payload=data,context={})
+                dispatched.append(case['case_id'])
+                if run_id=='ui-no-req':
+                    records.receive('synthetic',{**data,'status':'skipped','sealed':True,'summary_version':1,
+                        'execution_started':'no','execution_stopped':True})
+                    run_store.patch_case(run_id,case['case_id'],execution_unit_id=case['execution_unit_id'],status='skipped')
+                    return None
+                return {'execution_pending':True,'session_id':sid,'attempt_id':sid}
+        def fake_wait(row):
+            verdict=sealed.get(row['case_id'])
+            if not verdict:
+                return {'execution_pending':True,'session_id':row['session_id'],'attempt_id':row['attempt_id']}
+            records.receive('synthetic',{**row['payload'],'status':verdict,'sealed':True,'summary_version':1,
+                'execution_started':'yes' if verdict=='fail' else 'no','execution_stopped':True})
+            run_store.patch_case(row['task_id'],row['case_id'],
+                execution_unit_id=row['payload']['execution_unit_id'],status=verdict)
+            return {'status':verdict}
+        with patch.object(case_exec,'_run_case_list',side_effect=execute_async), \
+             patch.object(case_exec,'_release_completed_run'), \
+             patch.object(case_exec,'persist_run_finish',side_effect=finishes.append), \
+             patch.object(case_exec,'emit_testing_task',side_effect=emits.append), \
+             patch('mino_nexus.loop.observe.persist_run_finish.persist_run_finish',side_effect=finishes.append), \
+             patch('mino_nexus.loop.observe.agent_stream.emit_testing_task',side_effect=emits.append), \
+             patch('mino_nexus.casework.run_resource_release.release_run_resource_holdings'), \
+             patch.object(tasks,'wait_attempt',side_effect=fake_wait):
+            # Pulse 1: dispatches c1 only (execution_pending).
+            run_reconciler.reconcile_now('multi')
+            assert dispatched==['c1']
+            assert run_store.task_is_live(run_store.get('multi'))
+            # Pulse 2: c1 still running -> c2 must NOT dispatch early.
+            Q.schedule('multi',wake=True);run_reconciler.reconcile_now('multi')
+            assert dispatched==['c1']
+            # Pulse 3: c1 seals as fail -> c2 dispatches once.
+            sealed['c1']='fail'
+            Q.schedule('multi',wake=True);run_reconciler.reconcile_now('multi')
+            assert dispatched==['c1','c2']
+            assert run_store.task_is_live(run_store.get('multi'))
+            # Pulse 4: c2 seals as skipped -> run finishes with accurate fail status (not hardcoded done).
+            sealed['c2']='skipped'
+            Q.schedule('multi',wake=True);run_reconciler.reconcile_now('multi')
+            final=run_store.get('multi')
+            assert not run_store.task_is_live(final) and final['status']=='fail', final['status']
+            assert finishes and any(e.get('event')=='task_finished' and e.get('run_id')=='multi' for e in emits)
+
+            # 3. Fresh UI script run without client_request_id must execute, not fail as nexus_restarted.
+            ui_case=run_store.seed_case('ui-no-req',dict(case_id='ui1',script_path='synthetic.py'),0,sn='dev-ui')
+            ui_doc=run_store.put(dict(run_id='ui-no-req',owner_user_id=OWNER,status='running',
+                durable_reconciliation=True,sn='dev-ui',sns=['dev-ui'],platform='android',cases=[ui_case],
+                device_targets={'dev-ui':dict(sn='dev-ui',node_id='synthetic',platform='android')}))
+            assert C.current(ui_doc) is not None
+            run_reconciler.reconcile_now('ui-no-req')
+            ui_final=run_store.get('ui-no-req')
+            assert not run_store.task_is_live(ui_final) and ui_final['cases'][0]['status']=='skipped', ui_final
+            assert ui_final['cases'][0].get('reason_code')!='nexus_restarted'
+
+            # 4. Mixed evidence: c1 crossed allow_dispatch with missing ScoutRecord -> isolated; c2 stays pending.
+            mix_cases=[
+                run_store.seed_case('mix',dict(case_id='m1',script_path='synthetic.py'),0,sn='dev-mix'),
+                run_store.seed_case('mix',dict(case_id='m2',script_path='synthetic.py'),1,sn='dev-mix'),
+            ]
+            mix_doc=run_store.put(dict(run_id='mix',owner_user_id=OWNER,status='running',durable_reconciliation=True,
+                client_request_id='mix',request_digest='original-mix',sn='dev-mix',sns=['dev-mix'],platform='android',
+                cases=mix_cases,device_targets={'dev-mix':dict(sn='dev-mix',node_id='synthetic',platform='android')}))
+            mix_claim=C.transition('mix',C.current(mix_doc))
+            assert C.allow_dispatch('mix',mix_claim,units=[mix_cases[0]['execution_unit_id']])
+            Q.schedule('mix',wake=True);run_reconciler.reconcile_now('mix')
+            mix_after=run_store.get('mix')
+            assert run_store.task_is_live(mix_after)
+            assert mix_after['cases'][0]['reason_code']=='coordinator_dispatch_unconfirmed'
+            assert mix_after['cases'][0]['execution_started']=='unknown' and mix_after['cases'][0]['resource_isolated']
+            assert mix_after['cases'][1]['status']=='pending'
+    print('PASS multi-pulse, no-request-id UI run, idle zero-write claim/schedule, and mixed-evidence fencing')
+
+
 def main():
     if len(sys.argv)>1:
         globals()[sys.argv[1]](Path(sys.argv[2]));return
     with tempfile.TemporaryDirectory(prefix='nexus194-lock-') as root:
         for stage in ('prepare','recover'):
             subprocess.run([sys.executable,'-B',__file__,stage,root],check=True,timeout=25)
+    with tempfile.TemporaryDirectory(prefix='nexus194-multi-') as root:
+        subprocess.run([sys.executable,'-B',__file__,'multi_pulse',root],check=True,timeout=25)
     print(json.dumps(dict(status='passed',production_access=False,real_physical_sqlite_connections=True,
                          public_formal_debug_claim_requests=0,simulated_executions={'unknown_original':1,'certified':1})))
 
