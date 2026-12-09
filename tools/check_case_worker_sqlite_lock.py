@@ -54,9 +54,13 @@ def main():
             holder.execute("INSERT INTO device_reservations VALUES ('fixture-holder', 'fixture-holder')")
             failed = []
             release = threading.Event()
-            if label == 'short':
-                timer = threading.Timer(.06, release.set)
-                timer.start()
+            first_begin = threading.Event()
+            def begin_requested(c, cur, sql, p, ctx, many):
+                if sql == 'BEGIN IMMEDIATE' and not first_begin.is_set():
+                    first_begin.set()
+                    if label == 'short':
+                        threading.Timer(.06, release.set).start()
+            event.listen(database.engine, 'before_cursor_execute', begin_requested)
             def unlock():
                 assert release.wait(3)
                 holder.rollback()
@@ -76,7 +80,8 @@ def main():
                  patch.object(case_exec, 'persist_run_finish'), patch.object(case_exec, 'emit_testing_task'), \
                  patch.object(run_store, 'wait_for_resource_group', wraps=run_store.wait_for_resource_group) as admission:
                 case_exec._run_in_background(run_id=rid, package='', playbook={}, provider_id='')
-            assert admission.call_count == 1
+            event.remove(database.engine, 'before_cursor_execute', begin_requested)
+            assert first_begin.is_set() and admission.call_count == 1
             release.set()
             unlocker.join(3)
             elapsed = time.monotonic() - started
