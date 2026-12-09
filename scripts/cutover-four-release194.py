@@ -147,6 +147,14 @@ def update_env(original, tag, version):
     atomic(ROOT / '.env', text.encode())
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def backup(receipt, *, failed=False):
     empty_volume()
     folder = ROOT / 'backups'
@@ -163,7 +171,7 @@ def backup(receipt, *, failed=False):
     run(['gzip', '-t', str(target)], timeout=60)
     key = 'failed_candidate_backup' if failed else 'backup'
     receipt[key] = {'path': str(target), 'bytes': target.stat().st_size,
-                    'sha256': hashlib.sha256(target.read_bytes()).hexdigest(), 'database_restored': False}
+                    'sha256': file_sha256(target), 'database_restored': False}
     return target
 
 
@@ -214,7 +222,7 @@ def pin_rollback_image(receipt):
         if 'sha256:' + hashlib.sha256(config).hexdigest() != BASE:
             raise Failure('rollback_archive_identity_invalid')
     receipt['rollback_image_archive'] = {'path': str(target), 'bytes': target.stat().st_size,
-        'sha256': hashlib.sha256(target.read_bytes()).hexdigest(), 'image_id': BASE}
+        'sha256': file_sha256(target), 'image_id': BASE}
 
 
 def perform():
@@ -251,6 +259,8 @@ def perform():
     if os.statvfs(ROOT).f_bavail * os.statvfs(ROOT).f_frsize < 3 * 1024**3:
         raise Failure('insufficient_free_space')
     pin_rollback_image(receipt)
+    if os.statvfs(ROOT).f_bavail * os.statvfs(ROOT).f_frsize < 3 * 1024**3:
+        raise Failure('insufficient_free_space_after_recovery_export')
     private = ROOT / 'backups' / ('release194-config-' + os.environ['OPERATION_ID'])
     private.mkdir(mode=0o700)
     atomic(private / 'environment', original_env)
