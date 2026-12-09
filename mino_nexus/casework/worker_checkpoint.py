@@ -80,3 +80,9 @@ def allow_dispatch(run_id, checkpoint):
         checkpoint.clear()
         checkpoint.update(updated)
         return True
+
+
+def owns(run_id, checkpoint):
+    from mino_nexus.casework import run_store
+    rows = run_store._fetch_payloads(limit=1, run_id=run_id)
+    return bool(rows and current(rows[0]) == checkpoint)

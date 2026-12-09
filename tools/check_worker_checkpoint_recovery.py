@@ -119,6 +119,10 @@ def prepare(root):
         assert newer['generation'] > claimed['generation']
         assert not checkpoint.allow_dispatch('unknown', claimed)
         assert checkpoint.transition('unknown', claimed) is None
+        from mino_nexus.loop.worker_recovery import reconcile
+        reconcile('unknown', claimed)
+        assert run_store.get('unknown')['status'] == 'running'
+        assert not run_store.get('unknown').get('write_safety')
         # Duplicate original request resolves to its original durable identity.
         repeated = seed('recover')
         assert repeated['run_id'] == 'recover' and checkpoint.current(repeated) == checkpoint.current(doc)

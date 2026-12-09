@@ -3,11 +3,14 @@ from mino_nexus.casework import run_store
 from mino_nexus.resources import scout_record_store as records
 
 
-def reconcile(run_id):
+def reconcile(run_id, checkpoint):
+    from mino_nexus.casework.worker_checkpoint import owns
     from mino_nexus.loop.scout_record_tasks import wait_attempt
     doc = run_store.get(run_id)
     indexed = records.for_task(run_id)
     for case in doc.get('cases') or []:
+        if not owns(run_id, checkpoint):
+            return
         row = next((row for row in indexed
                     if row['session_id'] == case.get('report_run_id')
                     and row['payload'].get('execution_unit_id') == case.get('execution_unit_id')
@@ -18,6 +21,8 @@ def reconcile(run_id):
             wait_attempt(row)
             continue
         with run_store._LOCK:
+            if not owns(run_id, checkpoint):
+                return
             latest = run_store.get(run_id)
             if not run_store.task_is_live(latest):
                 return
@@ -32,5 +37,5 @@ def reconcile(run_id):
                                  summary='协调器派发边界已越过但原回执缺失，未重投，保留资源隔离')
     latest = run_store.get(run_id)
     # Other/old unmatched active receipts are not ours to cancel or settle.
-    if (run_store.task_is_live(latest) and all(row['status'] in records.TERMINAL for row in records.for_task(run_id))):
+    if (owns(run_id, checkpoint) and run_store.task_is_live(latest) and all(row['status'] in records.TERMINAL for row in records.for_task(run_id))):
         run_store.finish(run_id, status='done', release=False)

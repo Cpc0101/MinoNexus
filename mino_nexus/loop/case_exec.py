@@ -631,7 +631,7 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
     worker_busy = []
     checkpoint = None
     try:
-        from mino_nexus.casework.worker_checkpoint import current, transition, allow_dispatch
+        from mino_nexus.casework.worker_checkpoint import current, transition, allow_dispatch, owns
         checkpoint = current(doc)
         if recovery and checkpoint is None:
             # Legacy recovery also belongs inside the same live-job gate.
@@ -645,7 +645,7 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                 return
             if checkpoint['phase'] == 'may_dispatch':
                 from mino_nexus.loop.worker_recovery import reconcile
-                reconcile(run_id)
+                reconcile(run_id, checkpoint)
                 return
         from collections import defaultdict
         from queue import Empty, Queue
@@ -736,6 +736,8 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             t.start()
         for t in threads:
             t.join()
+        if checkpoint and not owns(run_id, checkpoint):
+            return
         if worker_errors:
             raise RuntimeError("case_worker_failed: " + worker_errors[0])
         if not _task_still_running(run_id):
