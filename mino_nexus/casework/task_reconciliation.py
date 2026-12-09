@@ -37,6 +37,14 @@ def snapshot(task_id, *, offset=0, limit=20):
         doc = deepcopy(run.payload or {})
         indexed = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=owner).all()
         aliases = {task_id, *(row.session_id for row in indexed)}
+        sessions = {row.session_id for row in indexed}
+        for case in doc.get('cases') or []:
+            if isinstance(case, dict):
+                sid = str(case.get('report_run_id') or case.get('session_id') or '')
+                items.append({'kind': 'case_projection', **_pick(case, (
+                    'case_id', 'execution_unit_id', 'attempt_id', 'status', 'record_node_id')),
+                    'session_id': sid, 'durable_receipt_registered': sid in sessions,
+                    'projection_is_execution_evidence': False})
         for row in indexed:
             value = records.view(row)
             summary, context = value['summary'], value['context']
