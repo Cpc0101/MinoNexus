@@ -15,7 +15,7 @@ def call(node_id, settings=None):
     request = P.Execute(run_id='testing:' + owner, step_idx=-1, sn='',
                         capability_id='testing.configure' if settings is not None else 'testing.settings',
                         params={'owner_user_id': owner, **({'settings': settings} if settings is not None else {})}, timeout_sec=30)
-    response = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=30))
+    response = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=30), timeout=31.0)
     if not isinstance(response, P.Result) or response.status != P.EventStatus.PASS or not isinstance(response.data, dict):
         raise ValueError('testing_configuration_failed')
     return response.data

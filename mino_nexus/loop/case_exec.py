@@ -9,6 +9,7 @@ from typing import Any
 
 from mino_nexus.casework import run_store
 from mino_nexus.core.log import SLog
+from mino_nexus.core.execution_pulse import ExecutionYield, active as pulse_active, require_current, yield_wait
 from mino_nexus.loop.observe.agent_stream import emit_testing_task
 from mino_nexus.loop.web.web_env import release_devices_for_run
 from mino_nexus.loop.observe.persist_run_finish import persist_run_finish
@@ -17,6 +18,7 @@ TAG = "CaseRunner"
 
 
 def _task_still_running(run_id: str) -> bool:
+    require_current()
     doc = run_store.get(run_id)
     return run_store.task_is_live(doc)
 
@@ -197,6 +199,7 @@ def _await_declared_account(doc, case, request, target):
             run_store.patch_case(rid, case["case_id"], target_sn=sn, execution_unit_id=unit,
                                  account_admission_wait=reason)
             waiting = reason
+        yield_wait()
         run_store.wait_resource_change()
     return False, "task_cancelled"
 
@@ -223,7 +226,7 @@ def _run_case_list(
     provider_id: str,
     cases: list[dict[str, Any]],
     doc: dict[str, Any],
-) -> None:
+) -> dict[str, Any] | None:
     from mino_nexus.loop.device_run_continuity import (
         continuity_blockers,
         get_sn_state,
@@ -242,7 +245,9 @@ def _run_case_list(
         record = get_record(str(case.get("report_run_id") or ""))
         if record:
             from mino_nexus.loop.scout_record_tasks import wait_attempt
-            wait_attempt(record)
+            outcome = wait_attempt(record)
+            if outcome.get("execution_pending"):
+                return outcome
             from mino_nexus.resources.device_admission import bundle_group_for
             group = bundle_group_for(doc, case.get("sn") or doc.get("sn"))
             if group:
@@ -521,6 +526,7 @@ def _run_case_list(
                 node, _ = get_registry().resolve(sn)
                 scoped_admission = (getattr(node, "record_api_version", 0) == 1
                                     and _supports_admission_feature(node, SCRIPT_STORE_FEATURE))
+            require_current()
             start_attempt(run_id, case, scoped_admission=scoped_admission)
             result = None
             with heartbeat(resource_attempt):
@@ -531,6 +537,9 @@ def _run_case_list(
                     provider_id=provider_id, cancel_check=lambda: run_store.task_cancelled(run_id),
                     case_seq=case_seq, platform=platform, project_id=project_id, repo=repo,
                 )
+            require_current()
+            if result.get("execution_pending"):
+                return result
             if result.get("resource_requeued"):
                 continue
             doc = run_store.get(run_id) or doc
@@ -607,7 +616,7 @@ def _run_case_list(
                 if release_bundle(run_id, sn, attempt_id=attempt_id):
                     run_store.notify_resource_change()
                 release_device_lease(sn, str(package or ""), run_id, attempt_id=attempt_id)
-            if bundle_group:
+            if bundle_group and not (result or {}).get("execution_pending"):
                 from mino_nexus.casework.bundle_resources import release_turn
                 release_turn(run_id, bundle_group, case["execution_unit_id"])
 
@@ -632,12 +641,26 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
         queue = doc.get("resource_queue")
         groups = ({group: entry["sns"] for group, entry in queue.items()}
                   if isinstance(queue, dict) else {sn: [sn] for sn in targets})
+        if pulse_active() and groups:
+            from mino_nexus.core.execution_pulse import GROUPS_PER_PULSE, cursor
+            items = list(groups.items())
+            offset = cursor() % len(items)
+            groups = dict((items[offset:] + items[:offset])[:GROUPS_PER_PULSE])
         threads: list[threading.Thread] = []
         worker_errors: list[str] = []
 
         def run_group(group, sns):
             try:
-                current = run_store.wait_for_resource_group(run_id, group)
+                if run_store.cancel_requested(run_id):
+                    from mino_nexus.resources.scout_record_store import get as get_record
+                    for sn in sns:
+                        for case in targets[sn]:
+                            require_current()
+                            if get_record(str(case.get("report_run_id") or "")):
+                                _run_case_list(cases=[case], run_id=run_id, package=package,
+                                    playbook=playbook, provider_id=provider_id, doc=run_store.get(run_id) or doc)
+                    return
+                current = run_store.wait_for_resource_group(run_id, group, wait=not pulse_active())
                 if current is None:
                     from mino_nexus.resources.queue_deadline import QUEUE_TIMEOUT, QUEUE_TIMEOUT_SUMMARY
                     latest = run_store.get(run_id) or {}
@@ -666,7 +689,9 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                     platform = str((current.get("platforms_by_sn") or {}).get(sn) or current.get("platform") or "")
                     if platform != "web" or bundled:
                         # Aliases of one physical resource group share a single worker.
-                        _run_case_list(cases=subset, **kwargs)
+                        outcome = _run_case_list(cases=subset, **kwargs)
+                        if outcome and outcome.get("execution_pending"):
+                            return
                         continue
                     pending = Queue()
                     for case in sorted(subset, key=compute_case_wall_budget_sec, reverse=True):
@@ -676,7 +701,11 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                         try:
                             while _task_still_running(run_id):
                                 case = pending.get_nowait()
-                                _run_case_list(cases=[case], **kwargs)
+                                outcome = _run_case_list(cases=[case], **kwargs)
+                                if outcome and outcome.get("execution_pending"):
+                                    return
+                        except ExecutionYield:
+                            return
                         except Empty:
                             return
                         except Exception as exc:
@@ -690,6 +719,8 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                         worker.join()
                 if isinstance(queue, dict):
                     run_store.release_finished_resource_group(run_id, group)
+            except ExecutionYield:
+                return
             except Exception as exc:
                 worker_errors.append(type(exc).__name__ + ": " + str(exc)[:200])
 
@@ -704,6 +735,8 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
         if not _task_still_running(run_id):
             return
         latest = run_store.get(run_id) or doc
+        if any(case.get("status") not in run_store._CASE_TERMINAL for case in latest.get("cases") or []):
+            return
         failed = (int(latest.get("failed") or 0) + int(latest.get("blocked") or 0)
                   + int(latest.get("declined") or 0) + int(latest.get("skipped") or 0))
         status = "cancelled" if run_store.cancel_requested(run_id) else ("failed" if failed else "done")
@@ -716,6 +749,8 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             "status": finished.get("status"),
             "app_id": str((latest or doc).get("app_id") or ""),
         })
+    except ExecutionYield:
+        return
     except Exception as exc:
         SLog.e(TAG, f"run {run_id} crashed: {exc}")
         try:

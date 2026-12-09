@@ -422,11 +422,15 @@ def set_account_lease(project_id: str, account_id: str, lease: dict[str, Any] | 
         old_lease = row.lease if isinstance(row.lease, dict) else {}
         if expected_lease is not None and old_lease != expected_lease:
             return False
+        from mino_nexus.resources.resource_settlement import durable_release_block
+        if not payload and durable_release_block(db, str(old_lease.get("run_id") or ""),
+                str(old_lease.get("sn") or ""), session_id=str(old_lease.get("session_id") or "")):
+            return False
         if protected(str(old_lease.get("run_id") or ""), db=db, sn=str(old_lease.get("sn") or "")):
             return False
         row.lease = payload
         row.updated_at = _now()
-        if payload.get("admission_unit_id") and existing.get("admission_attempt_id") != payload.get("admission_attempt_id"):
+        if payload.get("admission_unit_id") and old_lease.get("admission_attempt_id") != payload.get("admission_attempt_id"):
             from mino_nexus.resources.accounts.admission import log
             log(db, row, payload, "lease_claim")
         return True
@@ -572,7 +576,10 @@ def clear_leases_for_run(project_id: str, run_id: str) -> int:
             if str(lease.get("run_id") or "").strip() != rid:
                 continue
             # Unknown device identity retains the conservative whole-run guard.
-            if protected(rid, db=db, sn=str(lease.get("sn") or "")):
+            from mino_nexus.resources.resource_settlement import durable_release_block
+            if (protected(rid, db=db, sn=str(lease.get("sn") or "")) or
+                    durable_release_block(db, rid, str(lease.get("sn") or ""),
+                        session_id=str(lease.get("session_id") or ""))):
                 continue
             try:
                 from mino_nexus.resources.resource_allocation_log import append_allocation_log

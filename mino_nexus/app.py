@@ -100,6 +100,8 @@ async def lifespan(app: FastAPI):
     scout_update_task = asyncio.create_task(scout_update_worker())
     from mino_nexus.loop.run_recovery import start_recovered_runs
     start_recovered_runs()
+    from mino_nexus.loop.run_reconciler import RunReconciler
+    run_reconciler = RunReconciler().start()
 
     async def execution_policy_worker():
         from mino_nexus.casework.execution_policy import expire_runs
@@ -121,6 +123,7 @@ async def lifespan(app: FastAPI):
             await asyncio.sleep(2)
     policy_task = asyncio.create_task(execution_policy_worker())
     yield
+    await asyncio.to_thread(run_reconciler.close)
     policy_task.cancel()
     await asyncio.gather(policy_task, return_exceptions=True)
     scout_update_task.cancel()

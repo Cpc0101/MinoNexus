@@ -49,6 +49,12 @@ def holder_reason(db, run_id: str, sn: str = "") -> dict:
     from mino_nexus.records.write_state import unresolved
     row = db.get(AppRegressionRun, run_id) if run_id else None
     if row is None and run_id:
+        from mino_nexus.models.scout_record import ScoutRecord
+        receipt = db.get(ScoutRecord, run_id)
+        parent = db.get(AppRegressionRun, receipt.task_id) if receipt else None
+        if parent is not None and parent.owner_user_id == receipt.owner_user_id:
+            row = parent
+    if row is None and run_id:
         from mino_nexus.models.session_event import SessionMeta
         attempt = db.get(SessionMeta, run_id)
         if attempt is not None:
@@ -62,7 +68,14 @@ def holder_reason(db, run_id: str, sn: str = "") -> dict:
         code = "write_outcome_unknown"
     if not code and action.get("state") == "isolated":
         code = "write_safety_isolated"
-    return {"reason_code": code, "holder_run_id": str((row.run_id if row is not None else run_id) or ""),
+    recovery = {}
+    from mino_nexus.platform.identity import current_user_id
+    if row is not None and current_user_id() == row.owner_user_id:
+        from mino_nexus.resources.resource_recovery_status import inspect
+        recovery = inspect(db, row, sn=sn)
+        if not code and recovery.get("state") == "held" and recovery.get("blocking_reasons"):
+            code = recovery["blocking_reasons"][0]
+    return {"resource_recovery": recovery, "reason_code": code, "holder_run_id": str((row.run_id if row is not None else run_id) or ""),
             "ledger_state": str(action.get("state") or ""),
             "action_ref": action.get("action_ref") if isinstance(action.get("action_ref"), dict) else {},
             "open_actions": len(actions)}
@@ -109,7 +122,8 @@ def admission_block(run_id: str, sn: str = "") -> dict:
     with session_scope() as db:
         info = holder_reason(db, run_id, sn)
     code = str(info.get("reason_code") or "")
-    coarse = "resource_isolated" if info.get("ledger_state") in {"pending", "isolated"} else "resource_busy"
+    coarse = "resource_isolated" if (info.get("ledger_state") in {"pending", "isolated"}
+        or info.get("resource_recovery", {}).get("resource_isolated")) else "resource_busy"
     isolated = coarse == "resource_isolated"
     capacity = web_capacity(sn)
     detail = {k: v for k, v in info.items() if v not in (None, "", {}, [])}

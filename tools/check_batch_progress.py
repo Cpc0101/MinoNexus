@@ -64,11 +64,16 @@ def main():
         native=[{'case_id':'native'+str(i),'sn':'phone','status':'pending'} for i in range(3)]
         task=dict(run_id='run',owner_user_id='owner',status='running',sn='web',platforms_by_sn={'web':'web','phone':'android'},cases=cases+native)
         seen, native_batches, lock=[],[],threading.Lock()
+        fast_drained = threading.Event()
         def execute(*,cases,**kwargs):
             if cases[0]['sn']=='phone': native_batches.append([c['case_id'] for c in cases])
             for case in cases:
-                time.sleep(.03 if case['case_id']=='0' else .001)
-                with lock: seen.append(case['case_id']); case['status']='pass'
+                if case['case_id']=='0':
+                    assert fast_drained.wait(5), 'the other lane did not drain the shared queue'
+                with lock:
+                    seen.append(case['case_id']); case['status']='pass'
+                    if len(set(seen) & set(map(str,range(1,8)))) == 7:
+                        fast_drained.set()
         def finish(run_id,**kwargs): task.update(status=kwargs['status']); return task
         with patch.object(case_exec.run_store,'get',return_value=task), patch.object(scout_record_store,'for_task',return_value=[]), \
              patch.object(resource_transition,'mark_web_run_devices'), patch.object(case_exec,'_web_workers_for',return_value=2), \

@@ -254,7 +254,11 @@ def _upsert_run(doc: dict[str, Any]) -> None:
             register_task(doc['owner_user_id'], doc, db=db)
         from mino_nexus.casework.task_sheet_outbox import register as register_sheet_outbox
         register_sheet_outbox(db, doc)
+        was_cancelled = bool((previous.payload if previous else {}).get("cancel_requested"))
         db.merge(_run_row(doc))
+        if doc.get("durable_reconciliation"):
+            from mino_nexus.resources.run_reconciliation import ensure_in_transaction
+            ensure_in_transaction(db, doc, wake=bool(doc.get("cancel_requested") and not was_cancelled))
 
 
 def _trim_runs(keep: int = _KEEP_RUNS) -> None:
@@ -641,7 +645,7 @@ def put(doc: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def wait_for_resource_group(run_id: str, group: str) -> dict[str, Any] | None:
+def wait_for_resource_group(run_id: str, group: str, *, wait=True) -> dict[str, Any] | None:
     """Claim a queued group without changing its task or execution unit identity."""
     from sqlalchemy import text
     from mino_nexus.core.database import session_scope
@@ -695,6 +699,8 @@ def wait_for_resource_group(run_id: str, group: str) -> dict[str, Any] | None:
                 return None
             if acquired:
                 return current
+            if not wait:
+                return None
             _RESOURCE_CHANGED.wait(timeout=wait_seconds(current, current_entry))
 
 

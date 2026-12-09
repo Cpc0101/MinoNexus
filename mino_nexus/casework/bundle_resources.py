@@ -36,7 +36,7 @@ def _release_in_transaction(db, doc, entry, *, unit=""):
     case = next((item for item in doc.get("cases") or [] if item.get("execution_unit_id") == claim["execution_unit_id"]), {})
     if not case or case.get("status") in {None, "pending", "running", "queued"}:
         return False
-    if db.query(ExecutionResource).filter_by(run_id=doc["run_id"], attempt_id=claim["attempt_id"]).filter(
+    if db.query(ExecutionResource).filter_by(run_id=doc["run_id"], sn=claim["sn"]).filter(
             ExecutionResource.state != "released").first():
         return False
     from mino_nexus.models.scout_record import ScoutRecord
@@ -50,11 +50,27 @@ def _release_in_transaction(db, doc, entry, *, unit=""):
         return False
     if unresolved(doc, claim["sn"]) and not (receipt is not None and claim["platform"] == "web"):
         return False
-    # A released device fence means there is no former worker to own this target lease.
-    db.query(DeviceResourceLease).filter_by(run_id=doc["run_id"], sn=claim["sn"], package_id=claim["package"]).delete()
-    reservation = db.get(DeviceReservation, claim["bundle_reservation_key"])
-    if reservation is not None and reservation.run_id == doc["run_id"]:
-        db.delete(reservation)
+    indexed = db.query(ScoutRecord).filter_by(task_id=doc["run_id"], sn=claim["sn"]).all()
+    if any(not release_evidence_confirmed(view(record)) for record in indexed):
+        return False
+    for key, epoch in (claim.get("resource_epochs") or {}).items():
+        if not key.startswith("device:"):
+            continue
+        fence = db.get(ExecutionResource, key)
+        if (fence is None or fence.state != "released" or fence.epoch not in {epoch, epoch + 1} or
+                (fence.run_id, fence.owner_user_id, fence.attempt_id, fence.execution_unit_id, fence.sn) !=
+                (doc["run_id"], doc["owner_user_id"], claim["attempt_id"], claim["execution_unit_id"], claim["sn"])):
+            return False
+    from mino_nexus.resources import resource_settlement as settlement
+    run = db.get(AppRegressionRun, doc["run_id"])
+    holdings = db.query(ExecutionResource).filter_by(run_id=doc["run_id"], attempt_id=claim["attempt_id"]).all()
+    scope = settlement.capture(db, run=run, resources=holdings, indexed=indexed,
+        aliases={doc["run_id"], *(record.session_id for record in indexed)}, sns={claim["sn"]},
+        whole_task=False, reservation_keys={claim["bundle_reservation_key"]})
+    settlement.commit(db, scope, actor=run.owner_user_id, verification_kind="bundle_auxiliary_stop",
+        request_id="bundle-aux:" + claim["attempt_id"],
+        evidence={"execution_unit_id": claim["execution_unit_id"], "resource_attempt_id": claim["attempt_id"],
+                  "resource_epochs": claim.get("resource_epochs") or {}})
     entry.pop("bundle_claim", None)
     entry.update(state="waiting" if bundle_head(doc, entry) else "done", reason_code="resource_bundle_queued", blockers=[])
     if entry["state"] == "waiting":
@@ -202,5 +218,7 @@ def wait_turn(doc, group, case, request, target):
             if reason not in _RETRY:
                 return False, reason
             entry = current["resource_queue"][group]
+            from mino_nexus.core.execution_pulse import yield_wait
+            yield_wait()
             run_store._RESOURCE_CHANGED.wait(timeout=wait_seconds(current, entry) if entry["state"] == "waiting" else 2)
     return False, "task_cancelled"

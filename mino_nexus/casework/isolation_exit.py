@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timezone
-import time
 
 
 def baseline_mark(sn: str, package: str) -> dict:
@@ -127,49 +126,20 @@ def held_account_ids(db, aliases: set[str]) -> list[str]:
     return [str(account.id) for account in _matching_accounts(db, aliases)]
 
 
-def clear_alias_leases(db, aliases: set[str]) -> list[str]:
-    """Clear pool leases directly. ``set_account_lease`` refuses while isolation is still protected."""
-    cleared = []
-    stamp = int(time.time())
-    from mino_nexus.models.resource_ops import ResourceAllocationLog
-    from mino_nexus.platform.identity import require_user_id
-    actor = require_user_id()
-    for account in _matching_accounts(db, aliases):
-        lease = dict(account.lease or {})
-        db.add(ResourceAllocationLog(project_id=account.project_id, account_id=account.id,
-            run_id=str(lease.get("run_id") or ""), case_id=str(lease.get("case_id") or ""),
-            sn=str(lease.get("sn") or ""), env=str(lease.get("env") or account.env or ""),
-            action="lease_release", created_at=_now(), message="隔离恢复后释放账号",
-            detail_json={"reason": "verified_isolation_exit", "actor": actor}))
-        account.lease = {}
-        account.updated_at = stamp
-        cleared.append(str(account.id))
-    return cleared
-
-
-def release_execution_resources(db, run) -> list[str]:
+def _settle_reviewed(db, run, doc, *, actor, verification_kind, evidence, sns=None):
     from mino_nexus.models.execution_resource import ExecutionResource
-    rows = (db.query(ExecutionResource)
-            .filter_by(run_id=run.run_id, owner_user_id=run.owner_user_id)
-            .filter(ExecutionResource.state != "released").all())
-    keys = []
-    for row in rows:
-        row.epoch = int(row.epoch or 0) + 1
-        row.state = "released"
-        row.expires_at = 0
-        keys.append(str(row.resource_key))
-    return keys
-
-
-def delete_device_leases(db, aliases: set[str]) -> None:
-    from mino_nexus.models.resource_ops import DeviceResourceLease
-    if aliases:
-        db.query(DeviceResourceLease).filter(DeviceResourceLease.run_id.in_(aliases)).delete(synchronize_session=False)
-
-
-def delete_reservations(db, run_id: str) -> None:
-    from mino_nexus.models.device_reservation import DeviceReservation
-    db.query(DeviceReservation).filter_by(run_id=run_id).delete(synchronize_session=False)
+    from mino_nexus.models.scout_record import ScoutRecord
+    from mino_nexus.resources import resource_settlement as settlement
+    rows = db.query(ExecutionResource).filter_by(run_id=run.run_id, owner_user_id=run.owner_user_id).all()
+    if sns is not None:
+        rows = [row for row in rows if row.sn in sns]
+    indexed = db.query(ScoutRecord).filter_by(task_id=run.run_id, owner_user_id=run.owner_user_id).all()
+    if sns is not None:
+        indexed = [record for record in indexed if record.sn in sns]
+    settlement.validate_reviewed_attempts(rows, indexed, [action for _, action in _open_actions(doc)])
+    scope = settlement.capture(db, run=run, resources=rows, aliases=lease_aliases(run.run_id, doc),
+                               indexed=indexed, sns=sns)
+    return settlement.commit(db, scope, actor=actor, verification_kind=verification_kind, evidence=evidence)
 
 
 def apply_baselines(db, doc: dict | None) -> list[dict]:
@@ -217,19 +187,13 @@ def _mark_recovered(doc: dict) -> None:
     doc["write_safety"] = safety
 
 
-def _reservation_for_sn(key: str, sn: str) -> bool:
-    return key == f"device:{sn}" or key.startswith(f"web:{sn}") or key.startswith(f"device:{sn}:")
-
-
 def commit_baseline_release(task_id: str, *, actor: str, sns: set[str], observations: list, expected_actions: dict) -> dict:
     """Screenshot already succeeded. Free these devices and their account leases together."""
     from sqlalchemy import text
     from sqlalchemy.orm.attributes import flag_modified
     from mino_nexus.core.database import session_scope
     from mino_nexus.core.log import SLog
-    from mino_nexus.models.device_reservation import DeviceReservation
     from mino_nexus.models.execution_resource import ExecutionResource
-    from mino_nexus.models.resource_ops import DeviceResourceLease
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.casework import run_store
 
@@ -274,35 +238,10 @@ def commit_baseline_release(task_id: str, *, actor: str, sns: set[str], observat
                         or evidence.get("source") != "baseline_recheck" or evidence.get("task_id") != task_id
                         or not evidence.get("thumb")):
                     return {**empty, "blocked_reason": "baseline_screenshot_unavailable"}
-            aliases = lease_aliases(task_id, doc, [action for _, action in open_actions])
-            accounts = []
-            stamp = int(time.time())
-            for account in _matching_accounts(db, aliases):
-                lease = account.lease if isinstance(account.lease, dict) else {}
-                lease_sn = str(lease.get("sn") or "").strip()
-                if lease_sn and lease_sn not in devices:
-                    continue
-                account.lease = {}
-                account.updated_at = stamp
-                accounts.append(str(account.id))
-            rows = (db.query(ExecutionResource)
-                    .filter_by(run_id=run.run_id, owner_user_id=run.owner_user_id)
-                    .filter(ExecutionResource.sn.in_(devices), ExecutionResource.state != "released").all())
-            keys = []
-            for row in rows:
-                row.epoch = int(row.epoch or 0) + 1
-                row.state = "released"
-                row.expires_at = 0
-                keys.append(str(row.resource_key))
-            if aliases:
-                db.query(DeviceResourceLease).filter(
-                    DeviceResourceLease.run_id.in_(aliases),
-                    DeviceResourceLease.sn.in_(devices),
-                ).delete(synchronize_session=False)
-            for reservation in db.query(DeviceReservation).filter_by(run_id=task_id).all():
-                key = str(reservation.resource_key or "")
-                if any(_reservation_for_sn(key, sn) for sn in devices):
-                    db.delete(reservation)
+            released = _settle_reviewed(db, run, doc, actor=actor, verification_kind="baseline_recheck",
+                sns=devices, evidence={"actions": expected_actions, "observations": observations})
+            accounts = released["account_leases_released"]
+            keys = released["device_resources_released"]
             package = str(doc.get("package") or "").strip()
             baselines = []
             if package:
@@ -347,7 +286,8 @@ def commit_baseline_release(task_id: str, *, actor: str, sns: set[str], observat
             flag_modified(run, "payload")
             db.flush()
             result = {**empty, "committed": True, "account_leases_released": accounts,
-                      "device_resources_released": keys, "baseline_applied": baselines}
+                      "device_resources_released": keys, "baseline_applied": baselines,
+                      "settlement_id": released["settlement_id"]}
             committed = True
         if committed:
             run_store._LIVE.pop(task_id, None)
@@ -374,7 +314,9 @@ def try_commit_stop_baseline_exit(task_id: str) -> dict:
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             run = db.get(AppRegressionRun, task_id)
-            if run is None:
+            from mino_nexus.platform.identity import require_user_id
+            actor = require_user_id()
+            if run is None or run.owner_user_id != actor:
                 return {**empty, "blocked_reason": "task_not_found"}
             if run.status in {"running", "queued"} or not run.finished_at:
                 return {**empty, "blocked_reason": "task_still_running"}
@@ -383,10 +325,10 @@ def try_commit_stop_baseline_exit(task_id: str) -> dict:
             aliases = lease_aliases(task_id, doc)
             if not ready:
                 return {**empty, "blocked_reason": blocked, "account_leases_held": held_account_ids(db, aliases)}
-            accounts = clear_alias_leases(db, aliases)
-            keys = release_execution_resources(db, run)
-            delete_device_leases(db, aliases)
-            delete_reservations(db, task_id)
+            released = _settle_reviewed(db, run, doc, actor=actor, verification_kind="stop_and_baseline",
+                evidence={"actions": dict(_open_actions(doc))})
+            accounts = released["account_leases_released"]
+            keys = released["device_resources_released"]
             baselines = apply_baselines(db, doc)
             _mark_recovered(doc)
             run.payload = doc
@@ -395,7 +337,7 @@ def try_commit_stop_baseline_exit(task_id: str) -> dict:
             db.flush()
             result = {**empty, "committed": True, "verification_kind": "stop_and_baseline",
                       "account_leases_released": accounts, "device_resources_released": keys,
-                      "baseline_applied": baselines}
+                      "baseline_applied": baselines, "settlement_id": released["settlement_id"]}
             committed = True
         if committed:
             run_store._LIVE.pop(task_id, None)

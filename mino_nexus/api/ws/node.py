@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 import threading
 import traceback
@@ -85,6 +86,8 @@ class NodeConnection:
         """
         if self._closed:
             return None
+        if not math.isfinite(timeout) or timeout <= 0:
+            return None
         if mtype == P.MsgType.EXECUTE and isinstance(payload, P.Execute):
             assign_execute_identity(payload)
         env = P.Envelope(type=mtype, msg_id=_msg_id(), ts=_now_iso(), payload=payload)
@@ -105,24 +108,25 @@ class NodeConnection:
                 identity["action_ref"] = deepcopy(payload.params.get("action_ref"))
             self._request_identities[env.msg_id] = identity
         try:
-            await self.ws.send_text(json.dumps(P.dumps(env), ensure_ascii=False))
-        except Exception as exc:
-            self._waiters.pop(env.msg_id, None)
-            self._request_identities.pop(env.msg_id, None)
-            SLog.e(TAG, f"[{self.node_id}] 发送 {mtype.value} 失败: {exc}")
-            return None
-        try:
-            return await asyncio.wait_for(fut, timeout=timeout)
+            # One budget covers socket backpressure and the response wait.
+            async with asyncio.timeout(timeout):
+                await self.ws.send_text(json.dumps(P.dumps(env), ensure_ascii=False))
+                return await fut
         except asyncio.TimeoutError:
-            self._waiters.pop(env.msg_id, None)
-            SLog.w(TAG, f"[{self.node_id}] {mtype.value} 等 RESULT 超时 {timeout}s")
+            SLog.w(TAG, f"[{self.node_id}] {mtype.value} 发送或等待 RESULT 超时 {timeout}s")
             return None
         except asyncio.CancelledError:
-            self._waiters.pop(env.msg_id, None)
             SLog.w(TAG, f"[{self.node_id}] {mtype.value} 等待被取消（节点断开）")
             return None
+        except Exception as exc:
+            SLog.e(TAG, f"[{self.node_id}] 发送 {mtype.value} 失败: {exc}")
+            return None
         finally:
+            self._waiters.pop(env.msg_id, None)
             self._request_identities.pop(env.msg_id, None)
+            if not fut.done():
+                fut.cancel()
+            # A failed/cancelled send can already have reached the Scout.
             if identity is not None and fut.cancelled():
                 self._expired_requests[env.msg_id] = identity
                 while self._expired_requests and (len(self._expired_requests) > 512

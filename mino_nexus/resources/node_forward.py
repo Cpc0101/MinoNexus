@@ -319,7 +319,7 @@ def forward_sync(*, user_id: str = "", **kwargs: Any) -> dict[str, Any]:
         asyncio.get_running_loop()
     except RuntimeError:
         with execution_user(user_id):
-            return _run_sync(forward_async(user_id=user_id, **kwargs))
+            return _run_sync(forward_async(user_id=user_id, **kwargs), timeout=float(kwargs.get("timeout_sec", 60.0)) + 31.0)
     raise ForwardError("target_unresolved", "当前线程已有事件循环：请直接用 forward_async", status=500)
 
 

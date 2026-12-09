@@ -279,6 +279,8 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
 
 
 def _request(row, node, cap, params):
+    from mino_nexus.core.execution_pulse import require_current
+    require_current()
     payload = row["payload"]
     owner = wire_owner(row, node)
     if owner != str(params.get("owner_user_id") or ""):
@@ -297,162 +299,160 @@ def _request(row, node, cap, params):
     request = P.Execute(run_id=payload["run_id"], step_idx=-1, sn=row["sn"],
                         capability_id=cap, platform=payload.get("platform", ""), params=params,
                         timeout_sec=timeout, executor_order=[], device_hint=hint)
-    return run_sync(node.send(P.MsgType.EXECUTE, request, timeout=timeout))
+    return run_sync(node.send(P.MsgType.EXECUTE, request, timeout=timeout), timeout=timeout + 1.0)
+
+
+def _pending_attempt(row):
+    from mino_nexus.resources.run_reconciliation import schedule
+    schedule(row["task_id"])
+    return {"execution_pending": True, "resources_owned_by_exit": True,
+            "session_id": row["session_id"], "attempt_id": row["attempt_id"]}
+
+
+def _attempt_result(row):
+    if records.manually_closed(row):
+        return {"status": "blocked", "reason_code": "record_manually_closed",
+                "summary": "原接单回执缺失，已人工收口；未重发", "failure_stage": "receipt_verification",
+                "steps": [], "resources_owned_by_exit": True}
+    if row["status"] not in records.TERMINAL:
+        return _pending_attempt(row)
+    try:
+        project(row)
+    except Exception as exc:
+        SLog.w("ScoutRecords", f"terminal projection retry session={row['session_id']} "
+               f"version={row['summary_version']}: {type(exc).__name__}")
+        return _pending_attempt(row)
+    current = records.get(row["session_id"]) or row
+    decision = (current["context"].get("dynamic_account_resolution") or {}).get("state")
+    if decision == "requeued":
+        return {"resource_requeued": True, "resources_owned_by_exit": True}
+    if decision == "isolated":
+        return {**row["summary"], "status": "blocked", "steps": [], "resource_isolated": True,
+                "reason_code": "dynamic_account_write_unconfirmed", "execution_started": "unknown",
+                "summary": "动态账号不可用，外部写入或原停止证据未核验，保留隔离",
+                "resources_owned_by_exit": True}
+    return {**row["summary"], "status": row["status"], "steps": []}
 
 
 def wait_attempt(row: dict[str, Any]) -> dict[str, Any]:
-    """Wait in a background worker; disconnects never finalize or replay a new attempt."""
+    """One reconciliation pulse; a pending receipt retains ownership, not a thread."""
+    row = records.get(row["session_id"]) or row
+    if row["status"] not in records.TERMINAL and not records.manually_closed(row):
+        _reconcile_once(row)
+    return _attempt_result(records.get(row["session_id"]) or row)
+
+
+def _reconcile_once(row):
     from mino_nexus.casework import run_store
     from mino_nexus.resources.node_registry import get_registry
-    delay = 1.0
-    while True:
+    if receipt_check.active(row["context"]):
+        if receipt_check.note(row):
+            row = records.get(row["session_id"]) or row
+        _project_capacity_wait(row, "record_history_unconfirmed")
+    if run_store.cancel_requested(row["task_id"]) and not row["cancel_requested"]:
+        records.request_cancel(row["task_id"])
         row = records.get(row["session_id"]) or row
-        if records.manually_closed(row):
-            return {"status": "blocked", "reason_code": "record_manually_closed",
-                    "summary": "原接单回执缺失，已人工收口；未重发", "failure_stage": "receipt_verification",
-                    "steps": [], "resources_owned_by_exit": True}
-        if row["status"] in records.TERMINAL:
+    if not refresh_resources(row) and not row["cancel_requested"]:
+        records.request_cancel(row["task_id"])
+        row = records.get(row["session_id"]) or row
+    deferred_capable = (row["context"].get("device_hint") or {}).get(P.SCRIPT_ADMISSION_KEY) is True
+    admission_fenced = deferred_capable or row["context"].get("dynamic_account_requeue")
+    deadline = row["context"].get("scout_admission_deadline_at") or row["context"].get("attempt_deadline_at") or 0
+    expired_before_ack = bool(admission_fenced and deadline and time.time() >= deadline and not row["summary_version"])
+    cancelling = row["cancel_requested"] or expired_before_ack
+    node = get_registry().get_node(row["node_id"])
+    try:
+        if node and node.alive and node.send and _owner_or_physical(node, row):
+            scope = {key: row[key] for key in ("task_id", "session_id", "attempt_id", "owner_user_id")}
+            wire_scope = {**scope, "owner_user_id": wire_owner(row, node)}
+            if row["context"].get("scoped_store") and not _supports_admission_feature(node, P.SCRIPT_STORE_FEATURE):
+                _project_capacity_wait(row, "scout_store_contract_unavailable")
+                return
+            if row["context"].get("scoped_store") and not row["context"].get(P.SCRIPT_STORE_KEY):
+                binding = _request(row, node, "record.admission_scope", scope)
+                identity = getattr(binding, "data", None)
+                if (getattr(binding, "status", None) != P.EventStatus.PASS or not isinstance(identity, dict)
+                        or not all(identity.get(k) == v for k, v in wire_scope.items())
+                        or not P.valid_record_store_id(identity.get(P.SCRIPT_STORE_KEY))):
+                    raise ValueError("record_store_binding_unconfirmed")
+                row = records.bind_admission_store(row["session_id"], identity[P.SCRIPT_STORE_KEY])
+            store_id = row["context"].get(P.SCRIPT_STORE_KEY)
+            sent_unconfirmed = bool(store_id and (
+                (row["context"].get("submission_fence") or {}).get("outstanding") is not False))
+            verifying = bool(receipt_check.active(row["context"]))
+            cancel_rpc = not verifying and cancelling and (not sent_unconfirmed or row["summary_version"])
+            can_fence_absence = not store_id or not sent_unconfirmed and not row["summary_version"]
+            cancel_scope = ({**scope, P.SCRIPT_ADMISSION_KEY: True}
+                            if admission_fenced and cancel_rpc and can_fence_absence else scope)
+            verified_lookup = not cancel_rpc
             try:
-                project(row)
-            except Exception as exc:
-                SLog.w("ScoutRecords", f"terminal projection retry session={row['session_id']} "
-                       f"version={row['summary_version']}: {type(exc).__name__}")
-                time.sleep(delay)
-                delay = min(10.0, delay * 1.5)
-                continue
-            current = records.get(row["session_id"]) or row
-            decision = (current["context"].get("dynamic_account_resolution") or {}).get("state")
-            if decision == "requeued":
-                return {"resource_requeued": True, "resources_owned_by_exit": True}
-            if decision == "isolated":
-                return {**row["summary"], "status": "blocked", "steps": [], "resource_isolated": True,
-                        "reason_code": "dynamic_account_write_unconfirmed", "execution_started": "unknown",
-                        "summary": "动态账号不可用，外部写入或原停止证据未核验，保留隔离",
-                        "resources_owned_by_exit": True}
-            return {**row["summary"], "status": row["status"], "steps": []}
-        if receipt_check.active(row["context"]):
-            if receipt_check.note(row):
-                row = records.get(row["session_id"]) or row
-            _project_capacity_wait(row, "record_history_unconfirmed")
-        if run_store.cancel_requested(row["task_id"]) and not row["cancel_requested"]:
-            records.request_cancel(row["task_id"])
-            row = records.get(row["session_id"]) or row
-        if not refresh_resources(row) and not row["cancel_requested"]:
-            records.request_cancel(row["task_id"])
-            row = records.get(row["session_id"]) or row
-        deferred_capable = (row["context"].get("device_hint") or {}).get(P.SCRIPT_ADMISSION_KEY) is True
-        admission_fenced = deferred_capable or row["context"].get("dynamic_account_requeue")
-        deadline = row["context"].get("scout_admission_deadline_at") or row["context"].get("attempt_deadline_at") or 0
-        expired_before_ack = bool(admission_fenced and deadline and time.time() >= deadline and not row["summary_version"])
-        cancelling = row["cancel_requested"] or expired_before_ack
-        node = get_registry().get_node(row["node_id"])
-        try:
-            if node and node.alive and node.send and _owner_or_physical(node, row):
-                scope = {key: row[key] for key in ("task_id", "session_id", "attempt_id", "owner_user_id")}
-                wire_scope = {**scope, "owner_user_id": wire_owner(row, node)}
-                if row["context"].get("scoped_store") and not _supports_admission_feature(node, P.SCRIPT_STORE_FEATURE):
-                    _project_capacity_wait(row, "scout_store_contract_unavailable")
-                    _sleep_for_receipt(row, delay)
-                    delay = min(10.0, delay * 1.5)
-                    continue
-                if row["context"].get("scoped_store") and not row["context"].get(P.SCRIPT_STORE_KEY):
-                    binding = _request(row, node, "record.admission_scope", scope)
-                    identity = getattr(binding, "data", None)
-                    if (getattr(binding, "status", None) != P.EventStatus.PASS or not isinstance(identity, dict)
-                            or not all(identity.get(k) == v for k, v in wire_scope.items())
-                            or not P.valid_record_store_id(identity.get(P.SCRIPT_STORE_KEY))):
-                        raise ValueError("record_store_binding_unconfirmed")
-                    row = records.bind_admission_store(row["session_id"], identity[P.SCRIPT_STORE_KEY])
-                store_id = row["context"].get(P.SCRIPT_STORE_KEY)
-                sent_unconfirmed = bool(store_id and (
-                    (row["context"].get("submission_fence") or {}).get("outstanding") is not False))
-                verifying = bool(receipt_check.active(row["context"]))
-                cancel_rpc = not verifying and cancelling and (not sent_unconfirmed or row["summary_version"])
-                can_fence_absence = not store_id or not sent_unconfirmed and not row["summary_version"]
-                cancel_scope = ({**scope, P.SCRIPT_ADMISSION_KEY: True}
-                                if admission_fenced and cancel_rpc and can_fence_absence else scope)
-                verified_lookup = not cancel_rpc
-                try:
-                    result = _request(row, node, "record.cancel" if cancel_rpc else "record.status", cancel_scope)
-                except (TimeoutError, ConnectionError, OSError):
-                    if verified_lookup and store_id and (sent_unconfirmed or row["summary_version"]):
-                        _observe_receipt_gap(row, "record_verification_unreachable")
-                    raise
-                error = str(getattr(result, "error", "") or "")
-                data = getattr(result, "data", None)
-                scoped_absence = (store_id and getattr(result, "status", None) == P.EventStatus.PASS
-                                  and P.script_admission_matches(data, "not_accepted", wire_scope)
-                                  and data.get(P.SCRIPT_STORE_KEY) == store_id)
-                if error == "record_store_changed":
-                    _observe_receipt_gap(row, error)
-                elif store_id and (sent_unconfirmed or row["summary_version"]) and (result is None or error == "record_unavailable"):
+                result = _request(row, node, "record.cancel" if cancel_rpc else "record.status", cancel_scope)
+            except (TimeoutError, ConnectionError, OSError):
+                if verified_lookup and store_id and (sent_unconfirmed or row["summary_version"]):
                     _observe_receipt_gap(row, "record_verification_unreachable")
-                if store_id and (scoped_absence or error == "record_not_found"):
-                    if row["summary_version"]:
-                        _observe_receipt_gap(row, "record_store_rollback")
-                    elif sent_unconfirmed:
-                        _observe_receipt_gap(row, "record_history_unconfirmed")
-                send_generation = None
-                if (not verifying and not row["summary_version"] and not sent_unconfirmed
-                        and (scoped_absence or not store_id and error == "record_not_found")):
-                    if cancelling and not admission_fenced:
-                        row = records.reject_unstarted(row["session_id"], "task_cancelled", status="cancelled")
-                        continue
-                    if (not cancelling and not run_store.cancel_requested(row["task_id"])
-                            and not (admission_fenced and deadline and time.time() >= deadline)
-                            and (not deferred_capable or _supports_capacity_deferral(node))):
-                        if row["context"].get("dynamic_predecessor") and not _predecessor_confirmed(row, node, store_id):
-                            _project_capacity_wait(row, "record_history_unconfirmed")
-                            time.sleep(delay)
-                            delay = min(10.0, delay * 1.5)
-                            continue
-                        if store_id:
-                            send_generation = records.begin_scoped_submission(row["session_id"], store_id)
-                        if not store_id or send_generation is not None:
-                            verified_lookup = False
-                            result = _request(row, node, P.SCRIPT_SUBMIT_CAPABILITY, row["payload"])
-                    if result is not None and getattr(result, "status", None) == P.EventStatus.FAIL:
-                        code = str(getattr(result, "error", "") or "script_admission_rejected")
-                        if not admission_fenced and code not in {"record_submission_conflict", "record_unavailable"}:
-                            row = records.reject_unstarted(row["session_id"], code)
-                            continue
-                data = getattr(result, "data", None)
-                if admission_fenced and getattr(result, "status", None) == P.EventStatus.PASS:
-                    bound_reply = not store_id or isinstance(data, dict) and data.get(P.SCRIPT_STORE_KEY) == store_id
-                    if (bound_reply and can_fence_absence and send_generation is None
-                            and P.script_admission_matches(data, "cancelled_before_accept", wire_scope)):
-                        row = records.reject_unstarted(row["session_id"],
-                            ("scout_admission_deadline_exceeded" if row["context"].get("scoped_store") else "attempt_deadline_exceeded")
-                            if expired_before_ack and not row["cancel_requested"] else "task_cancelled",
-                            status="blocked" if expired_before_ack and not row["cancel_requested"] else "cancelled")
-                        continue
-                    if (bound_reply and not cancelling and not row["summary_version"]
-                            and P.script_admission_matches(data, "deferred", wire_scope)):
-                        if send_generation is not None:
-                            records.acknowledge_scoped_deferral(row["session_id"], send_generation)
-                        if not store_id or send_generation is not None:
-                            _project_capacity_wait(row, data["reason_code"])
-                if isinstance(data, dict) and data.get("summary_version"):
-                    version = data["summary_version"]
-                    if (store_id and data.get(P.SCRIPT_STORE_KEY) == store_id
-                            and type(version) is int and version < row["summary_version"]
-                            and all(data.get(key) == value for key, value in wire_scope.items())):
-                        _observe_receipt_gap(row, "record_store_rollback")
-                    else:
-                        row = receive(row["node_id"], data, verified_lookup=verified_lookup)
-                        delay = 1.0
-        except Exception as exc:
-            SLog.w("ScoutRecords", f"record reconciliation pending session={row['session_id']}: {type(exc).__name__}")
-        # No terminal inference from timeout or offline. Scout owns its execution deadline.
-        _sleep_for_receipt(records.get(row["session_id"]) or row, delay)
-        delay = min(10.0, delay * 1.5)
-
-
-def _sleep_for_receipt(row, delay):
-    incident = receipt_check.active(row["context"])
-    if incident.get("state") == "verifying":
-        delay = max(0.0, min(delay, incident["deadline_at"] - time.time()))
-    time.sleep(delay)
+                raise
+            error = str(getattr(result, "error", "") or "")
+            data = getattr(result, "data", None)
+            scoped_absence = (store_id and getattr(result, "status", None) == P.EventStatus.PASS
+                              and P.script_admission_matches(data, "not_accepted", wire_scope)
+                              and data.get(P.SCRIPT_STORE_KEY) == store_id)
+            if error == "record_store_changed":
+                _observe_receipt_gap(row, error)
+            elif store_id and (sent_unconfirmed or row["summary_version"]) and (result is None or error == "record_unavailable"):
+                _observe_receipt_gap(row, "record_verification_unreachable")
+            if store_id and (scoped_absence or error == "record_not_found"):
+                if row["summary_version"]:
+                    _observe_receipt_gap(row, "record_store_rollback")
+                elif sent_unconfirmed:
+                    _observe_receipt_gap(row, "record_history_unconfirmed")
+            send_generation = None
+            if (not verifying and not row["summary_version"] and not sent_unconfirmed
+                    and (scoped_absence or not store_id and error == "record_not_found")):
+                if cancelling and not admission_fenced:
+                    row = records.reject_unstarted(row["session_id"], "task_cancelled", status="cancelled")
+                    return
+                if (not cancelling and not run_store.cancel_requested(row["task_id"])
+                        and not (admission_fenced and deadline and time.time() >= deadline)
+                        and (not deferred_capable or _supports_capacity_deferral(node))):
+                    if row["context"].get("dynamic_predecessor") and not _predecessor_confirmed(row, node, store_id):
+                        _project_capacity_wait(row, "record_history_unconfirmed")
+                        return
+                    if store_id:
+                        send_generation = records.begin_scoped_submission(row["session_id"], store_id)
+                    if not store_id or send_generation is not None:
+                        verified_lookup = False
+                        result = _request(row, node, P.SCRIPT_SUBMIT_CAPABILITY, row["payload"])
+                if result is not None and getattr(result, "status", None) == P.EventStatus.FAIL:
+                    code = str(getattr(result, "error", "") or "script_admission_rejected")
+                    if not admission_fenced and code not in {"record_submission_conflict", "record_unavailable"}:
+                        row = records.reject_unstarted(row["session_id"], code)
+                        return
+            data = getattr(result, "data", None)
+            if admission_fenced and getattr(result, "status", None) == P.EventStatus.PASS:
+                bound_reply = not store_id or isinstance(data, dict) and data.get(P.SCRIPT_STORE_KEY) == store_id
+                if (bound_reply and can_fence_absence and send_generation is None
+                        and P.script_admission_matches(data, "cancelled_before_accept", wire_scope)):
+                    row = records.reject_unstarted(row["session_id"],
+                        ("scout_admission_deadline_exceeded" if row["context"].get("scoped_store") else "attempt_deadline_exceeded")
+                        if expired_before_ack and not row["cancel_requested"] else "task_cancelled",
+                        status="blocked" if expired_before_ack and not row["cancel_requested"] else "cancelled")
+                    return
+                if (bound_reply and not cancelling and not row["summary_version"]
+                        and P.script_admission_matches(data, "deferred", wire_scope)):
+                    if send_generation is not None:
+                        records.acknowledge_scoped_deferral(row["session_id"], send_generation)
+                    if not store_id or send_generation is not None:
+                        _project_capacity_wait(row, data["reason_code"])
+            if isinstance(data, dict) and data.get("summary_version"):
+                version = data["summary_version"]
+                if (store_id and data.get(P.SCRIPT_STORE_KEY) == store_id
+                        and type(version) is int and version < row["summary_version"]
+                        and all(data.get(key) == value for key, value in wire_scope.items())):
+                    _observe_receipt_gap(row, "record_store_rollback")
+                else:
+                    row = receive(row["node_id"], data, verified_lookup=verified_lookup)
+    except Exception as exc:
+        SLog.w("ScoutRecords", f"record reconciliation pending session={row['session_id']}: {type(exc).__name__}")
 
 
 def _predecessor_confirmed(row, node, store_id):

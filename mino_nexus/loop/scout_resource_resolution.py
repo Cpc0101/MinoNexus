@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from mino_nexus.core.log import SLog
 from mino_nexus.platform.identity import require_user_id
 from mino_nexus.resources import scout_record_store as records
+from mino_nexus.resources import resource_settlement as settlement
 from mino_nexus.casework import run_store
 
 
@@ -119,14 +120,14 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
                           "resolved_at": datetime.now(timezone.utc).isoformat(),
                           "business_result_unchanged": True, "proofs": deepcopy(proofs),
                           "never_dispatched_resources": never_dispatched}
+            scope = settlement.capture(db, run=run, resources=holdings, indexed=indexed,
+                aliases={task_id, *(record.session_id for record in indexed), *(record.attempt_id for record in indexed)})
+            released = settlement.commit(db, scope, actor=actor, verification_kind=resolution["verification_kind"],
+                request_id="web-stop", evidence={"proofs": proofs, "never_dispatched": never_dispatched})
+            resolution.update(released)
+            accounts = released["account_leases_released"]
             for record in indexed:
                 record.context = {**record.context, "resource_resolution": resolution}
-            for resource in holdings:
-                if resource.state != "released":
-                    resource.epoch += 1
-                    resource.state, resource.expires_at = "released", 0
-            accounts = _release_auxiliary(db, task_id, doc, indexed)
-            resolution.update(device_resources_released=[r.resource_key for r in holdings], account_leases_released=accounts)
             doc["isolation_exit"] = {"committed": True, "verification_kind": resolution["verification_kind"],
                                      "business_result_unchanged": True, "resource_reset_verified": False,
                                      "device_resources_released": resolution["device_resources_released"],
@@ -155,11 +156,7 @@ def _action_matches(action: dict, by_attempt: dict[str, dict], sns: set[str]) ->
 
 
 def _owns_epoch(resource, indexed) -> bool:
-    return any(resource.attempt_id == (record.context.get("resource_request") or {}).get("attempt_id")
-               and resource.epoch == ((record.context.get("resource_request") or {}).get("resource_epochs") or {}).get(resource.resource_key)
-               and resource.sn == record.sn and resource.owner_user_id == record.owner_user_id
-               and resource.project_id == record.context.get("project_id")
-               for record in indexed)
+    return any(settlement.owns_epoch(resource, record) for record in indexed)
 
 
 def _never_dispatched(resource, indexed, doc) -> bool:
@@ -205,40 +202,6 @@ def _never_dispatched_proof(resource) -> dict:
             "verification_kind": "never_dispatched", "reason": "no_scout_record_and_case_untouched"}
 
 
-def _release_auxiliary(db, task_id, doc, indexed, *, actor: str | None = None,
-                       reason: str = "verified_terminal_stop", message: str = "停止证明核验后释放账号") -> list[str]:
-    from mino_nexus.models.pool_account import PoolAccount
-    from mino_nexus.models.resource_ops import DeviceResourceLease, ResourceAllocationLog
-    from mino_nexus.models.device_reservation import DeviceReservation
-    aliases = {task_id, *(record.session_id for record in indexed)}
-    projects = {str(record.context.get("project_id") or "") for record in indexed} - {""}
-    if doc.get("project_id"):
-        projects.add(str(doc["project_id"]))
-    accounts = []
-    for account in db.query(PoolAccount).filter(PoolAccount.project_id.in_(projects)).all():
-        if str((account.lease or {}).get("run_id") or "") in aliases:
-            lease = dict(account.lease or {})
-            lease_run_id = str(lease.get("run_id") or "")
-            existing = (db.query(ResourceAllocationLog)
-                        .filter_by(action="lease_release", account_id=account.id, run_id=task_id)
-                        .order_by(ResourceAllocationLog.id.desc()).all())
-            if not any(str((row.detail_json or {}).get("lease_run_id") or "") == lease_run_id
-                       for row in existing):
-                db.add(ResourceAllocationLog(project_id=account.project_id, account_id=account.id,
-                    run_id=task_id, case_id=str(lease.get("case_id") or "")[:80], sn=str(lease.get("sn") or "")[:64],
-                    env=str(lease.get("env") or account.env or "")[:32], action="lease_release",
-                    created_at=datetime.now(timezone.utc).isoformat(),
-                    message=message[:500], detail_json={"reason": reason,
-                        "actor": actor or require_user_id(), "lease_run_id": lease_run_id,
-                        "historical_outcome_preserved": True, "automatic_replay_allowed": False}))
-            account.lease, account.updated_at = {}, int(time.time())
-            accounts.append(account.id)
-    db.query(DeviceResourceLease).filter(DeviceResourceLease.run_id.in_(aliases),
-        DeviceResourceLease.sn.in_({record.sn for record in indexed})).delete(synchronize_session=False)
-    db.query(DeviceReservation).filter_by(run_id=task_id).delete(synchronize_session=False)
-    return accounts
-
-
 def settle_terminal_task(task_id: str, owner: str) -> None:
     """Atomic compensation including legacy leases left after a terminal projection."""
     from sqlalchemy import text
@@ -250,9 +213,11 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         run = db.get(AppRegressionRun, task_id)
-        if run is None or run.owner_user_id != owner or not run.finished_at:
+        if run is None or run.owner_user_id != owner or not run.finished_at or run.status in {"running", "queued"}:
             return
-        doc = run.payload or {}
+        doc = deepcopy(run.payload or {})
+        if doc.get("resource_resolution"):
+            return  # Keep the original durable decision and its audit IDs.
         indexed = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=owner).all()
         if not indexed:
             return
@@ -263,20 +228,14 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
         if any(resource.state != "released" and not _owns_epoch(resource, indexed)
                and not _never_dispatched(resource, indexed, doc) for resource in holdings):
             return
-        resolved = []
-        for resource in holdings:
-            if resource.state != "released":
-                resource.epoch += 1
-                resource.state, resource.expires_at = "released", 0
-            resolved.append(resource.resource_key)
-        accounts = _release_auxiliary(db, task_id, doc, indexed, actor=owner)
+        scope = settlement.capture(db, run=run, resources=holdings, indexed=indexed,
+            aliases={task_id, *(record.session_id for record in indexed), *(record.attempt_id for record in indexed)})
+        resolution = settlement.commit(db, scope, actor=owner, verification_kind="verified_terminal_stop",
+            request_id="terminal", evidence={"records": [
+                {"session_id": record.session_id, "attempt_id": record.attempt_id,
+                 "node_id": record.node_id, "summary_version": record.summary_version} for record in indexed]})
         write_isolation = bool(unresolved(doc))
-        resolution = {"state": "released", "verification_kind": "verified_terminal_stop",
-                      "actor": owner, "historical_outcome_preserved": True,
-                      "automatic_replay_allowed": False, "business_result_unchanged": True,
-                      "write_isolation_preserved": write_isolation,
-                      "resolved_at": datetime.now(timezone.utc).isoformat(),
-                      "device_resources_released": resolved, "account_leases_released": accounts}
+        resolution["write_isolation_preserved"] = write_isolation
         for record in indexed:
             if not records.manually_closed(records.view(record)):
                 record.context = {**record.context, "resource_resolution": resolution}
@@ -288,7 +247,9 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
             doc["resource_isolated"] = False
         run.payload = doc
         db.flush()
-    run_store.notify_resource_change()
+    with run_store._LOCK:
+        run_store._LIVE.pop(task_id, None)
+        run_store.notify_resource_change()
 
 
 def repair_terminal_resources() -> None:

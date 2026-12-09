@@ -335,6 +335,15 @@ def save_resource_stop(session_id: str, proof: dict[str, Any]) -> dict[str, Any]
         return _view(row)
 
 
+def _schedule_reconciliation(db, task_id, *, wake=False):
+    from mino_nexus.models.run import AppRegressionRun
+    from mino_nexus.resources.run_reconciliation import ensure_in_transaction
+    task = db.get(AppRegressionRun, task_id)
+    if task is not None:
+        ensure_in_transaction(db, {**task.payload, "run_id": task_id,
+            "owner_user_id": task.owner_user_id, "status": task.status}, wake=wake)
+
+
 def register(*, node_id: str, payload: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     owner = require_user_id()
     sid = str(payload.get("session_id") or "")
@@ -360,6 +369,7 @@ def register(*, node_id: str, payload: dict[str, Any], context: dict[str, Any]) 
                           payload=frozen, context=saved, summary={}, updated_at=_now())
         db.add(row)
         db.flush()
+        _schedule_reconciliation(db, task)
         return _view(row)
 
 
@@ -569,10 +579,12 @@ def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) ->
         if verification:
             confirm(db, row, summary, terminal=status in TERMINAL)
             db.flush()
+        advanced = version > row.summary_version
         db.execute(update(ScoutRecord).where(ScoutRecord.session_id == sid, ScoutRecord.summary_version <= version)
                    .values(status=status, summary_version=version, summary=summary, updated_at=_now()))
         db.flush()
         db.expire(row)
+        _schedule_reconciliation(db, row.task_id, wake=advanced)
         return _view(row)
 
 
@@ -586,6 +598,7 @@ def request_cancel(task_id: str) -> list[dict[str, Any]]:
                 row.cancel_requested = True
                 row.updated_at = _now()
         db.flush()
+        _schedule_reconciliation(db, task_id, wake=True)
         return [_view(row) for row in rows]
 
 
@@ -626,36 +639,43 @@ def settle_resources(record: dict[str, Any]) -> bool:
     """A sealed worker result can release its exact resource epoch after server downtime."""
     if record["status"] not in TERMINAL or not record["summary"].get("sealed"):
         return False
-    from mino_nexus.models.execution_resource import ExecutionResource
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.records.write_state import unresolved
-    from mino_nexus.resources.accounts.admission import release_predeclared
-    account_released = False
+    from mino_nexus.resources import resource_settlement as settlement
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         latest = db.get(ScoutRecord, record["session_id"])
-        if latest is None or latest.owner_user_id != record["owner_user_id"] or latest.status not in TERMINAL:
+        if latest is None or any(getattr(latest, key) != record.get(key) for key in (
+                "task_id", "owner_user_id", "attempt_id", "node_id", "sn", "summary_version")):
             return False
         current = _view(latest)
         if not release_evidence_confirmed(current):
             return False
-        request = current["context"].get("resource_request") or {}
-        if not request:
+        if (latest.context or {}).get("resource_resolution", {}).get("state") == "released":
             return False
-        run = db.get(AppRegressionRun, current["task_id"])
-        # Expiry alone is not an unknown write when this exact attempt has a
-        # sealed, safe result. Actual pending/isolated write intents still win.
-        isolated = bool(unresolved(run.payload if run else {}, current["sn"]))
-        for key, epoch in (request.get("resource_epochs") or {}).items():
-            row = db.get(ExecutionResource, key)
-            if (row is None or row.epoch != epoch or row.attempt_id != request.get("attempt_id")
-                    or row.run_id != current["task_id"] or row.owner_user_id != current["owner_user_id"]):
-                continue
-            row.state = "isolated" if isolated else "released"
-            if not isolated:
-                row.expires_at = 0
-                account_released = release_predeclared(db, row) or account_released
-    return account_released
+        run = db.get(AppRegressionRun, latest.task_id)
+        if run is None or run.owner_user_id != latest.owner_user_id:
+            return False
+        if not current["context"].get("resource_request"):
+            return False  # Legacy task-level settlement owns unfenced auxiliary leases.
+        try:
+            rows = settlement.record_scope(db, latest)
+        except ValueError:
+            return False
+        if unresolved(run.payload or {}, current["sn"]):
+            for resource in rows:
+                if resource.state != "released":
+                    resource.state = "isolated"
+            return False
+        scope = settlement.capture(db, run=run, resources=rows,
+            aliases={latest.task_id, latest.session_id, latest.attempt_id}, indexed=[latest],
+            sns={latest.sn}, auxiliary=False, whole_task=False)
+        resolution = settlement.commit(db, scope, actor=latest.owner_user_id,
+            verification_kind="verified_attempt_stop", request_id="attempt:" + latest.session_id,
+            evidence={"session_id": latest.session_id, "attempt_id": latest.attempt_id,
+                      "node_id": latest.node_id, "summary_version": latest.summary_version})
+        latest.context = {**latest.context, "resource_resolution": resolution}
+        return bool(resolution["account_leases_released"])
 
 
 def _terminal_scan_page(

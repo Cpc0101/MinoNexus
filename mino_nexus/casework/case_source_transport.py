@@ -36,7 +36,7 @@ def read_source(snapshot, *, operation="read"):
     async def once():
         result = node.send(P.MsgType.EXECUTE, request, timeout=125)
         return await result if inspect.isawaitable(result) else result
-    result = _run_sync(once())
+    result = _run_sync(once(), timeout=126.0)
     if result is None:
         raise ValueError("source_node_read_failed")
     data = dict(getattr(result, "data", None) or getattr(result, "extra", None) or {})

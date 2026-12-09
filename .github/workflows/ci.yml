@@ -40,6 +40,7 @@ jobs:
           python -B tools/check_atomic_dynamic_accounts.py
           python -B tools/check_dynamic_account_requeue.py
           python -B tools/check_dynamic_queue_restart.py
+          python -B tools/check_durable_run_reconciliation.py
           python -B tools/check_scout_receipt_verification.py
           python -B tools/check_admission_concurrency.py
           python -B tools/check_device_queue.py
@@ -68,6 +69,7 @@ jobs:
           python -B tools/check_scout_update_diagnostic_lock.py
           python -B tools/check_progressive_mcp.py
           python -B tools/check_mcp_worker_isolation.py
+          python -B tools/check_p0_recovery.py
           python -B tools/check_nexus_callback_lifecycle.py
       - name: Check Agent task board contracts
         run: |
@@ -86,6 +88,8 @@ jobs:
       - name: Check debug resource recovery
         run: |
           python -B tools/check_debug_resource_recovery.py
+          python -B tools/check_account_lease_recovery.py
+          python -B tools/check_resource_settlement.py
           python -B tools/check_debug_resource_recovery.py --terminated-attempt
       - name: Check undefined globals
         # 拆文件时漏掉 import：模块照常导入，第一条用例一跑就 NameError

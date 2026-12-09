@@ -153,8 +153,8 @@ def preview(project_id, run_id):
 
 def recover(project_id, run_id, body):
     from mino_nexus.knowledge.control_registry import _assert_runtime_writable
-    from mino_nexus.models.resource_ops import DeviceResourceLease
-    from mino_nexus.models.device_reservation import DeviceReservation
+    from mino_nexus.models.scout_record import ScoutRecord
+    from mino_nexus.resources import resource_settlement as settlement
     from mino_nexus.models.account_fact_candidate import AccountFactCandidate
     _assert_runtime_writable()
     # The task lock and SQLite transaction cover all old claims and their replacement epochs.
@@ -183,24 +183,17 @@ def recover(project_id, run_id, body):
             verified.append({'resource_key': resource['resource_key'], 'evidence': ref,
                 'statement': proof.statement, 'old_epoch': resource['epoch'], 'new_epoch': resource['epoch'] + 1})
         at = now()
+        indexed = db.query(ScoutRecord).filter_by(task_id=run_id, owner_user_id=actor).all()
+        settlement.validate_reviewed_attempts(rows, indexed, snapshot["actions"])
+        scope = settlement.capture(db, run=run, resources=rows, aliases=aliases, indexed=indexed)
+        released = settlement.commit(db, scope, actor=actor, verification_kind="human_confirmed",
+            request_id=recovery_id, evidence={"snapshot_digest": body.expected_digest, "observations": verified})
         for row in rows:
-            row.epoch += 1
-            row.state, row.expires_at = 'released', 0
             row.detail = {**(row.detail or {}), 'last_recovery_id': recovery_id}
-        for account_id, expected in snapshot['account_leases'].items():
-            account = db.get(PoolAccount, account_id)
-            if account.lease != expected:
-                raise ValueError('recovery_account_lease_changed')
-            account.lease = {}
         account_ids = {str((r.detail or {}).get('account_id') or '') for r in rows} - {''}
         for fact in db.query(AccountFactCandidate).filter(AccountFactCandidate.project_id == project_id,
                 AccountFactCandidate.account_id.in_(account_ids), AccountFactCandidate.status == 'confirmed').all():
             fact.decision = {**(fact.decision or {}), 'expires_at': 0, 'invalidated_by_recovery': recovery_id}
-        sns = {r.sn for r in rows}
-        for lease in db.query(DeviceResourceLease).filter(DeviceResourceLease.run_id.in_(aliases), DeviceResourceLease.sn.in_(sns)).all():
-            db.delete(lease)
-        for reservation in db.query(DeviceReservation).filter_by(run_id=run_id).all():
-            db.delete(reservation)
         doc = deepcopy(run.payload)
         from mino_nexus.casework.isolation_exit import apply_baselines
         apply_baselines(db, doc)
@@ -210,7 +203,9 @@ def recover(project_id, run_id, body):
                     'recovery': {**action['recovery'], 'resource_reset_verified': True,
                         'verification_kind': 'human_confirmed', 'recovery_id': recovery_id}}
         result = {'recovery_id': recovery_id, 'run_id': run_id, 'state': 'recovered',
-            'verification_kind': 'human_confirmed', 'resources': verified, 'at': at}
+            'verification_kind': 'human_confirmed', 'resources': verified, 'at': at,
+            'settlement_id': released['settlement_id']}
+        doc['resource_resolution'] = released
         doc['resource_recoveries'] = [*(doc.get('resource_recoveries') or []), recovery_id]
         run.payload = doc
         db.add(ResourceRecovery(recovery_id=recovery_id, project_id=project_id, owner_user_id=actor,
@@ -220,4 +215,5 @@ def recover(project_id, run_id, body):
         # Never mutate verdicts or replay the original write. Future runs acquire new epochs.
         db.commit()
         run_store._LIVE.pop(run_id, None)
+        run_store.notify_resource_change()
         return result
