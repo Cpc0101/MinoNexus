@@ -6,7 +6,15 @@ on:
         description: Read-only immutable release baseline
         required: true
         type: choice
-        options: [report]
+        options: [report, cutover]
+      target_source_commit:
+        description: Fixed 0.1.194 source SHA, required for cutover
+        required: false
+        type: string
+      target_image_id:
+        description: Verified fixed image ID, required for cutover
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -14,6 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   inspect:
+    if: inputs.task == 'report'
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -79,4 +88,54 @@ jobs:
         with:
           name: production-release-baseline
           path: baseline.json
+          if-no-files-found: error
+  cutover:
+    if: inputs.task == 'cutover'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run the specifically authorized fixed-image maintenance window
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
+          TENCENT_HOST: ${{ vars.TENCENT_HOST }}
+          TENCENT_USER: ${{ vars.TENCENT_USER }}
+          HOST_FINGERPRINT: ${{ vars.TENCENT_HOST_KEY_FINGERPRINT }}
+          TARGET_SOURCE_COMMIT: ${{ inputs.target_source_commit }}
+          TARGET_IMAGE_ID: ${{ inputs.target_image_id }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$TARGET_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/release-cutover
+          chmod 600 ~/.ssh/release-cutover
+          ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > ~/.ssh/known_hosts
+          test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk 'NR == 1 {print $2}')" = "$HOST_FINGERPRINT"
+          opts=(-i ~/.ssh/release-cutover -o BatchMode=yes -o ConnectTimeout=20 -o ConnectionAttempts=3)
+          target="$TENCENT_USER@$TENCENT_HOST"
+          remote=$(ssh "${opts[@]}" "$target" 'umask 077; mktemp -d /tmp/mino-release194-cutover.XXXXXX')
+          [[ "$remote" =~ ^/tmp/mino-release194-cutover\.[A-Za-z0-9]{6}$ ]]
+          printf '%s\n' "$remote" > remote-operation-path.txt
+          scp "${opts[@]}" scripts/cutover-four-release194.py "$target:$remote/cutover.py"
+          ssh "${opts[@]}" "$target" "cd '$remote'; nohup env TARGET_SOURCE_COMMIT='$TARGET_SOURCE_COMMIT' TARGET_IMAGE_ID='$TARGET_IMAGE_ID' OPERATION_ID='$GITHUB_RUN_ID' python3 -B cutover.py > receipt.json 2> private.err < /dev/null &"
+          for attempt in $(seq 1 420); do
+            if ssh "${opts[@]}" "$target" "test -s '$remote/receipt.json'"; then
+              scp "${opts[@]}" "$target:$remote/receipt.json" receipt.json
+              cat receipt.json
+              python3 -c 'import json; r=json.load(open("receipt.json")); assert r.get("ok") is True, "Cutover did not reach verified target; inspect fixed-image rollback receipt"'
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Original remote operation remains authoritative; do not replay cutover.' >&2
+          exit 1
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: authorized-nexus194-cutover
+          path: |
+            receipt.json
+            remote-operation-path.txt
           if-no-files-found: error
