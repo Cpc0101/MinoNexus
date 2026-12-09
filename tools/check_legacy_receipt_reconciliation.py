@@ -41,7 +41,7 @@ def main():
             payload = dict(task_id='legacy', run_id='legacy', session_id=sid, attempt_id=sid,
                 owner_user_id='owner', node_id='node', sn='A', case_id='C', platform='android',
                 execution_unit_id=case['execution_unit_id'], execution_timeout_sec=60)
-            records.register(node_id='node', payload=payload, context={'resource_request': {
+            records.register(node_id='node', payload=payload, context={'project_id': 'project', 'resource_request': {
                 'attempt_id': 'resource-attempt', 'execution_unit_id': case['execution_unit_id'],
                 'resource_epochs': {'device:A': 7}, 'secret': 'must-not-export'}})
             assert records.begin_legacy_submission(sid) == 1
@@ -156,6 +156,8 @@ def main():
                   patch.object(tasks, 'refresh_resources', return_value=True),
                   patch.object(tasks, '_request', side_effect=send),
                   patch.object(tasks.time, 'sleep'), patch.object(check, 'VERIFY_SECONDS', 0)):
+                pending = tasks.wait_attempt(records.get(sid))
+                assert pending.get('execution_pending') is True and calls == ['record.cancel']
                 result = tasks.wait_attempt(records.get(sid))
             assert calls == ['record.cancel', 'record.status'] and result['status'] == 'cancelled'
             assert records.get(sid)['summary_version'] == 3
