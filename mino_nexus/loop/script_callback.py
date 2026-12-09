@@ -18,6 +18,7 @@ LEASE_CAP = "script.lease"
 _EVIDENCE_CAPS = frozenset({STEP_CAP, SESSION_CAP})
 _ALIASES = {
     "account": "case.account",
+    "account_claim_get": "case.account_claim_get",
     "note": "case.note",
     "step": "case.step",
     "fail": "case.fail",
@@ -25,7 +26,7 @@ _ALIASES = {
 HANDLED = frozenset({
     "asset.list", "asset.begin", "asset.upload", "asset.complete", "asset.download",
     "web_auth_get", "web_auth_save", "web_auth_invalidate", "defect.coordinate",
-    "case.account", "case.note", "case.step", "case.fail",
+    "case.account_claim_get", "account_claim_get", "case.account", "case.note", "case.step", "case.fail",
     "account", "note", "step", "fail", STEP_CAP, SESSION_CAP, LEASE_CAP, "record.sync",
 })
 
@@ -91,6 +92,18 @@ def handle(node_id: str, req: P.Execute) -> P.Result:
                             summary="manual closure retained" if "ignored_summary_version" in row else "summary persisted",
                             executor_used="nexus", data={"attempt_id": row["attempt_id"],
                             "ack_version": row.get("ignored_summary_version", row["summary_version"])})
+        if cap == "case.account_claim_get":
+            from mino_nexus.resources import account_claim_receipts
+            from mino_nexus.resources.node_registry import get_registry
+            from mino_nexus.platform.identity import execution_user
+            node = get_registry().get_node(node_id)
+            if node is None or not node.owner_user_id:
+                raise PermissionError("account_claim_scope_mismatch")
+            with execution_user(node.owner_user_id):
+                data = account_claim_receipts.read(str(params.get("session_id") or ""), node_id,
+                    str(params.get("run_id") or ""), str(params.get("claim_request_id") or ""))
+            return P.Result(run_id=req.run_id, step_idx=req.step_idx, status=P.EventStatus.PASS,
+                            summary="claim receipt only; not current lease ownership", executor_used="nexus", data=data)
         admission = _require(node_id, params)
         with admission.lock:
             require_callback_current()
@@ -228,6 +241,34 @@ def _web_auth(admission, cap, params):
 
 
 def _account(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
+    from mino_nexus.resources import account_claim_receipts as receipts
+    request_id = params.get("claim_request_id")
+    if request_id is None:
+        return _account_once(admission, params)
+    if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 200:
+        raise ValueError("account_claim_request_id_invalid")
+    from mino_nexus.resources import scout_record_store
+    record = scout_record_store.for_node(admission.session_id, admission.node_id)
+    if not (record or {}).get("context", {}).get("resource_request"):
+        raise ValueError("account_claim_durable_admission_required")
+    fresh, receipt = receipts.begin(admission.session_id, admission.node_id, admission.run_id,
+                                   request_id, params)
+    if not fresh:
+        from mino_nexus.loop.script_runtime import ScriptAbort
+        exc = ScriptAbort("原账号认领不可重放；只读核对原标识", reason_code="account_claim_reconcile_required")
+        exc.reason_detail = {"claim_request_id": request_id, "outcome": receipt["outcome"]}
+        raise exc
+    token = receipts.current.set((admission.session_id, request_id))
+    try:
+        data = _account_once(admission, params)
+        receipts.confirm_existing(admission.session_id, request_id, str(data.get("id") or ""))
+        data["claim_receipt"] = receipts.read(admission.session_id, admission.node_id, admission.run_id, request_id)
+        return data
+    finally:
+        receipts.current.reset(token)
+
+
+def _account_once(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
     from mino_nexus.resources import scout_record_store
     from mino_nexus.resources.resource_claim_tx import _scout_account_claim
     record = scout_record_store.for_node(admission.session_id, admission.node_id)

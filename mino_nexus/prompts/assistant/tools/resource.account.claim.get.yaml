@@ -1,0 +1,24 @@
+id: resource.account.claim.get
+title: "Read original account-claim outcome"
+description: "Read the current user's original claim receipt by session_id and claim_request_id, including after close. This is read-only, never allocates or returns credentials. Unknown or not recorded does not prove non-execution. Historical allocation is not current lease ownership or a business test verdict."
+route: GET /case-runner/account-claims/{session_id}/{claim_request_id}
+risk: read
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    session_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    claim_request_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+  required: [session_id, claim_request_id]
+param_resolvers: {}
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true

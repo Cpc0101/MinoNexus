@@ -1001,3 +1001,7 @@ scope条件不全不共享；候选/批准/失效不计业务PASS，affected_uni
 ### Scout 等待门禁观察（未部署）
 
 工作分支在原 update-status 的 operation 附加 current_idle_observation，并在 worker 的 result 保留 last_idle_observation / last_submit_observation；当前观察不是历史或调度健康证明，明确 busy 拒绝不能误记为从未尝试派发。占用标识按操作 owner 隔离。详见 [空闲等待未派发调查](../排查/Scout空闲等待未派发-20261208.md)。
+
+### 原账号认领回执
+
+`GET /case-runner/account-claims/{session_id}/{claim_request_id}`：按当前执行账号读取原回执（MCP `resource_account_claim_get`）。可在 close 后读取；不申请账号、不返回凭据、不修改原结果。`outcome=allocated` 只证明原租约事务提交，`current_lease_matches` 只比较当前归属，不证明租约有效。无回执返回 `unknown/recorded=false`，不能因此重放。参数、时序与发布兼容见协议“账号认领请求回执”。

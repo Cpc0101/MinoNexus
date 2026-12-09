@@ -38,6 +38,7 @@ jobs:
           python -B tools/check_execution_contracts.py
           python -B tools/check_account_lease_diagnostics.py
           python -B tools/check_atomic_dynamic_accounts.py
+          python -B tools/check_account_claim_receipts.py
           python -B tools/check_dynamic_account_requeue.py
           python -B tools/check_dynamic_queue_restart.py
           python -B tools/check_scout_receipt_verification.py
