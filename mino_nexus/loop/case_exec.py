@@ -756,8 +756,10 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             "app_id": str((latest or doc).get("app_id") or ""),
         })
     except Exception as exc:
-        SLog.e(TAG, f"run {run_id} crashed: {_worker_failure(exc)}")
-        from mino_nexus.core.sqlite_failure import is_busy
+        from mino_nexus.core.sqlite_failure import failure_coordinates, is_busy
+        coordinates = failure_coordinates(exc)
+        detail = coordinates + " " + type(exc).__name__ if coordinates else str(exc)
+        SLog.e(TAG, f"run {run_id} crashed: {detail}")
         if checkpoint and (worker_busy or is_busy(exc) or checkpoint.get("phase") == "may_dispatch"):
             # The original durable checkpoint, not a failed error write, is the
             # recovery receipt. A later owned_job tick re-reads its generation.
