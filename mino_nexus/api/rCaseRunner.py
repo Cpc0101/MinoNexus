@@ -451,7 +451,7 @@ def reconcile_task_sheet_results(task_id: str, _sess: dict = Depends(current_ses
 
 @router.get("/tasks/{task_id}/snapshot")
 def task_snapshot(task_id: str, status: str = "", phase: str = "", phase_status: str = "", offset: int = Query(0, ge=0),
-                  limit: int = Query(20, ge=1, le=200), view: str = Query("page", pattern="^(summary|page)$"), _sess: dict = Depends(current_session)):
+                  limit: int = Query(20, ge=1, le=200), view: str = Query("page", pattern="^(summary|page|reconciliation)$"), _sess: dict = Depends(current_session)):
     from mino_nexus.casework.task_snapshot import snapshot
     doc = run_store.get(task_id)
     if doc is None:
