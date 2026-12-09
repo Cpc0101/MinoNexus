@@ -1,0 +1,90 @@
+name: Stage immutable Nexus image without cutover
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: VERSION-FULL_GIT_SHA; stages only and never restarts Nexus
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: deploy-tencent-nexus
+  cancel-in-progress: false
+jobs:
+  stage:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      TENCENT_HOST: ${{ vars.TENCENT_HOST }}
+      TENCENT_USER: ${{ vars.TENCENT_USER }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
+    steps:
+      - name: Configure authenticated staging transport
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
+          HOST_FINGERPRINT: ${{ vars.TENCENT_HOST_KEY_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{40}$ ]]
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/release-stage
+          chmod 0600 ~/.ssh/release-stage
+          ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > ~/.ssh/known_hosts
+          test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk 'NR == 1 {print $2}')" = "$HOST_FINGERPRINT"
+      - name: Pull fixed image using disposable registry credentials
+        env:
+          TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
+          TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$TCR_USERNAME" && test -n "$TCR_PASSWORD"
+          opts=(-i ~/.ssh/release-stage -o BatchMode=yes -o ConnectTimeout=20 -o ConnectionAttempts=3)
+          target="$TENCENT_USER@$TENCENT_HOST"
+          config=$(ssh "${opts[@]}" "$target" 'umask 077; mktemp -d /tmp/mino-stage-registry.XXXXXX')
+          [[ "$config" =~ ^/tmp/mino-stage-registry\.[A-Za-z0-9]{6}$ ]]
+          cat > "$RUNNER_TEMP/stage-image.sh" <<'REMOTE'
+          set -euo pipefail
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          available=$(df -Pk / | awk 'NR == 2 {print $4}')
+          test "$available" -ge 3145728
+          docker login hkccr.ccs.tencentyun.com --username "$TCR_USERNAME" --password-stdin > /dev/null
+          timeout 15m docker pull --platform linux/amd64 "hkccr.ccs.tencentyun.com/mino/mino-nexus:$IMAGE_TAG"
+          REMOTE
+          scp "${opts[@]}" "$RUNNER_TEMP/stage-image.sh" "$target:$config/stage.sh"
+          printf '%s' "$TCR_PASSWORD" | ssh "${opts[@]}" "$target" \
+            "DOCKER_CONFIG='$config' TCR_USERNAME='$TCR_USERNAME' IMAGE_TAG='$IMAGE_TAG' bash '$config/stage.sh'"
+      - name: Verify staged source and unchanged running container
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/release-stage -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "IMAGE_TAG='$IMAGE_TAG' python3 -" > staged-image.json <<'PY'
+          import datetime, json, os, subprocess
+          def run(args):
+              return subprocess.check_output(args, text=True, timeout=60).strip()
+          def runtime():
+              row = json.loads(run(['docker', 'inspect', 'mino-production-nexus-1']))[0]
+              return {key: value for key, value in [('container_id', row['Id']), ('image_id', row['Image']),
+                  ('started_at', row['State']['StartedAt']), ('state', row['State']['Status'])]}
+          before = runtime()
+          tag = os.environ['IMAGE_TAG']
+          version, commit = tag.split('-', 1)
+          image = 'hkccr.ccs.tencentyun.com/mino/mino-nexus:' + tag
+          metadata = json.loads(run(['docker', 'image', 'inspect', image]))[0]
+          build = json.loads(run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python', image,
+              '-c', 'import importlib.util,pathlib; p=pathlib.Path(importlib.util.find_spec("mino_nexus").origin).parent; print((p/"BUILD.json").read_text())']))
+          assert build['build_id'] == 'nexus-' + version and build['source_commit'] == commit and build['dirty'] is False
+          assert metadata['Architecture'] == 'amd64' and metadata['Os'] == 'linux'
+          after = runtime()
+          assert before == after and after['state'] == 'running'
+          print(json.dumps({'observed_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              'image_reference': image, 'image_id': metadata['Id'], 'repo_digests': metadata.get('RepoDigests', []),
+              'build': build, 'runtime_before': before, 'runtime_after': after,
+              'service_restarted': False, 'production_data_mounted': False, 'production_schema_migrated': False}, indent=2))
+          PY
+          cat staged-image.json
+      - uses: actions/upload-artifact@v5
+        with:
+          name: staged-nexus-image
+          path: staged-image.json
+          if-no-files-found: error
