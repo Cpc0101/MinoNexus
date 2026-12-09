@@ -16,6 +16,15 @@ from mino_nexus.loop.observe.persist_run_finish import persist_run_finish
 TAG = "CaseRunner"
 
 
+def _worker_failure(exc: Exception) -> str:
+    from mino_nexus.core.sqlite_failure import failure_coordinates
+
+    coordinates = failure_coordinates(exc)
+    if coordinates:
+        return coordinates + " " + type(exc).__name__
+    return type(exc).__name__ + ": " + str(exc)[:200]
+
+
 def _task_still_running(run_id: str) -> bool:
     doc = run_store.get(run_id)
     return run_store.task_is_live(doc)
@@ -680,7 +689,7 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                         except Empty:
                             return
                         except Exception as exc:
-                            worker_errors.append(type(exc).__name__ + ": " + str(exc)[:200])
+                            worker_errors.append(_worker_failure(exc))
 
                     workers = [user_thread(target=consume, daemon=True, name=f"case-run-{run_id}-{sn}-{index}")
                                for index in range(_web_workers_for(run_id, sn, subset, current))]
@@ -691,7 +700,7 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                 if isinstance(queue, dict):
                     run_store.release_finished_resource_group(run_id, group)
             except Exception as exc:
-                worker_errors.append(type(exc).__name__ + ": " + str(exc)[:200])
+                worker_errors.append(_worker_failure(exc))
 
         for group, sns in groups.items():
             threads.append(user_thread(target=run_group, args=(group, sns), daemon=True, name=f"case-run-{run_id}-{group}"))
