@@ -35,6 +35,10 @@ def fixtures(root, entered=None, proceed=None):
     stack = ExitStack()
     def execute(*, run_id, cases, **kwargs):
         for case in cases:
+            checkpoint = kwargs.get('worker_checkpoint')
+            if checkpoint:
+                from mino_nexus.casework.worker_checkpoint import allow_dispatch
+                assert allow_dispatch(run_id, checkpoint, units=[case['execution_unit_id']])
             if run_id == 'recover' and entered is not None:
                 entered.set()
                 assert proceed.wait(5)

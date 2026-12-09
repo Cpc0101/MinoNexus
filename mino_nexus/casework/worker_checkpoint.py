@@ -20,7 +20,7 @@ def initial(doc):
                                         for case in doc['cases'])
             and not any(entry.get('mode') == 'bundle' for entry in (doc.get('resource_queue') or {}).values())):
         # Created in the original request/admission transaction, before any job.
-        doc[KEY] = dict(contract=1, generation=0, phase='unstarted', token='')
+        doc[KEY] = dict(contract=1, generation=0, phase='unstarted', token='', units=[])
 
 
 def current(doc):
@@ -28,10 +28,16 @@ def current(doc):
     return value if value.get('contract') == 1 else None
 
 
-def transition(run_id, expected, *, dispatch=False):
+def transition(run_id, expected, *, dispatch=False, units=None, nonblocking=False):
     from mino_nexus.casework import run_store
-    with run_store._LOCK:
+    if not run_store._LOCK.acquire(blocking=not nonblocking):
+        return None
+    try:
         with session_scope() as db:
+            if nonblocking:
+                # NullPool connection only: recovery never waits holding the
+                # shared run lock. Normal request timeouts remain untouched.
+                db.connection().exec_driver_sql('PRAGMA busy_timeout=0')
             db.execute(text('BEGIN IMMEDIATE'))
             row = db.get(AppRegressionRun, run_id)
             if row is None or row.owner_user_id != require_user_id() or row.status not in {'running', 'queued'}:
@@ -44,6 +50,9 @@ def transition(run_id, expected, *, dispatch=False):
                 if checkpoint['phase'] not in {'preparing', 'may_dispatch'}:
                     return None
                 updated = {**checkpoint, 'phase': 'may_dispatch'}
+                if 'units' in checkpoint:
+                    requested = units if units is not None else [case['execution_unit_id'] for case in doc['cases']]
+                    updated['units'] = sorted(set(checkpoint['units']) | set(requested))
             else:
                 if checkpoint['phase'] not in {'unstarted', 'preparing', 'may_dispatch'}:
                     return None
@@ -65,16 +74,19 @@ def transition(run_id, expected, *, dispatch=False):
             row.payload = doc
         run_store._LIVE[run_id] = doc
         return updated
+    finally:
+        run_store._LOCK.release()
 
 
-def allow_dispatch(run_id, checkpoint):
+def allow_dispatch(run_id, checkpoint, *, units=None):
     from mino_nexus.casework import run_store
     with run_store._LOCK:
         # Same generation already crossed this sticky boundary; no extra write.
-        if checkpoint.get('phase') == 'may_dispatch':
+        if (checkpoint.get('phase') == 'may_dispatch' and
+                (units is None or set(units).issubset(checkpoint.get('units', [])))):
             rows = run_store._fetch_payloads(limit=1, run_id=run_id)
             return bool(rows and current(rows[0]) == checkpoint and run_store.task_is_live(rows[0]))
-        updated = transition(run_id, checkpoint, dispatch=True)
+        updated = transition(run_id, checkpoint, dispatch=True, units=units)
         if updated is None:
             return False
         checkpoint.clear()

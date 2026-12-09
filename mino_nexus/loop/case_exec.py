@@ -232,6 +232,7 @@ def _run_case_list(
     provider_id: str,
     cases: list[dict[str, Any]],
     doc: dict[str, Any],
+    worker_checkpoint: dict | None = None,
 ) -> None:
     from mino_nexus.loop.device_run_continuity import (
         continuity_blockers,
@@ -247,6 +248,10 @@ def _run_case_list(
             continue
         if not _task_still_running(run_id):
             break
+        if worker_checkpoint:
+            from mino_nexus.casework.worker_checkpoint import allow_dispatch
+            if not allow_dispatch(run_id, worker_checkpoint, units=[case['execution_unit_id']]):
+                return
         from mino_nexus.resources.scout_record_store import get as get_record
         record = get_record(str(case.get("report_run_id") or ""))
         if record:
@@ -622,7 +627,7 @@ def _run_case_list(
 
 
 @owned_job(single_instance=True)
-def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id: str, recovery: bool = False) -> None:
+def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id: str, recovery: bool = False, recovery_probe: bool = False) -> None:
     with run_store._LOCK:
         rows = run_store._fetch_payloads(limit=1, run_id=run_id)
         doc = rows[0] if rows else None
@@ -631,7 +636,7 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
     worker_busy = []
     checkpoint = None
     try:
-        from mino_nexus.casework.worker_checkpoint import current, transition, allow_dispatch, owns
+        from mino_nexus.casework.worker_checkpoint import current, transition, owns
         checkpoint = current(doc)
         if recovery and checkpoint is None:
             # Legacy recovery also belongs inside the same live-job gate.
@@ -640,7 +645,7 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             if not run_store.task_is_live(doc):
                 return
         if checkpoint:
-            checkpoint = transition(run_id, checkpoint)
+            checkpoint = transition(run_id, checkpoint, nonblocking=recovery_probe)
             if checkpoint is None:
                 return
             if checkpoint['phase'] == 'may_dispatch':
@@ -682,6 +687,8 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                     return
                 kwargs = dict(run_id=run_id, package=package, playbook=playbook,
                               provider_id=provider_id, doc=current)
+                if checkpoint:
+                    kwargs["worker_checkpoint"] = checkpoint
                 from mino_nexus.resources.scout_record_store import for_task
                 recorded_sns = {record["sn"] for record in for_task(run_id)}
                 for sn in sns:
@@ -693,8 +700,6 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                         mark_web_run_devices(run_id, "guest", source="task_start", package=package,
                                              doc={**current, "sn": sn, "sns": [sn]})
                     platform = str((current.get("platforms_by_sn") or {}).get(sn) or current.get("platform") or "")
-                    if checkpoint and not allow_dispatch(run_id, checkpoint):
-                        return
                     if platform != "web" or bundled:
                         # Aliases of one physical resource group share a single worker.
                         _run_case_list(cases=subset, **kwargs)
