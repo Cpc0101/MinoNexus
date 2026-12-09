@@ -188,6 +188,41 @@ def restore_snapshot(path):
     empty_volume()
 
 
+def verify_saved_image(path):
+    with tarfile.open(path, 'r:gz') as archive:
+        manifest = json.load(archive.extractfile('manifest.json'))
+        if (len(manifest) != 1 or REPO + ':' + BASE_TAG not in manifest[0].get('RepoTags', [])):
+            raise Failure('rollback_archive_manifest_invalid')
+        config = archive.extractfile(manifest[0]['Config']).read()
+        config_digest = 'sha256:' + hashlib.sha256(config).hexdigest()
+        if config_digest == BASE:
+            return 'config_digest'
+        # Containerd image IDs address an OCI index/manifest, not the config blob.
+        index = json.load(archive.extractfile('index.json'))
+        visited = set()
+        def linked(digest, active=False, depth=0):
+            if not re.fullmatch('sha256:[a-f0-9]{64}', digest) or depth > 4 or len(visited) > 32:
+                raise Failure('rollback_archive_descriptor_invalid')
+            state = (digest, active)
+            if state in visited:
+                return False
+            visited.add(state)
+            member = archive.getmember('blobs/sha256/' + digest[7:])
+            if member.size > 4 * 1024 * 1024:
+                raise Failure('rollback_archive_descriptor_too_large')
+            blob = archive.extractfile(member).read()
+            if 'sha256:' + hashlib.sha256(blob).hexdigest() != digest:
+                raise Failure('rollback_archive_descriptor_hash_invalid')
+            descriptor = json.loads(blob)
+            active = active or digest == BASE
+            if active and descriptor.get('config', {}).get('digest') == config_digest:
+                return True
+            return any(linked(child['digest'], active, depth + 1) for child in descriptor.get('manifests', []))
+        if not any(linked(descriptor['digest']) for descriptor in index.get('manifests', [])):
+            raise Failure('rollback_archive_identity_invalid')
+        return 'oci_descriptor_chain'
+
+
 def pin_rollback_image(receipt):
     rollback_tag = 'mino-rollback:' + BASE_TAG
     run(['docker', 'tag', BASE, rollback_tag])
@@ -214,15 +249,9 @@ def pin_rollback_image(receipt):
         run(['gzip', '-t', str(partial)], timeout=90)
         os.replace(partial, target)
     run(['gzip', '-t', str(target)], timeout=90)
-    with tarfile.open(target, 'r:gz') as archive:
-        manifest = json.load(archive.extractfile('manifest.json'))
-        if len(manifest) != 1:
-            raise Failure('rollback_archive_manifest_invalid')
-        config = archive.extractfile(manifest[0]['Config']).read()
-        if 'sha256:' + hashlib.sha256(config).hexdigest() != BASE:
-            raise Failure('rollback_archive_identity_invalid')
+    archive_identity = verify_saved_image(target)
     receipt['rollback_image_archive'] = {'path': str(target), 'bytes': target.stat().st_size,
-        'sha256': file_sha256(target), 'image_id': BASE}
+        'sha256': file_sha256(target), 'image_id': BASE, 'identity_verification': archive_identity}
 
 
 def perform():
