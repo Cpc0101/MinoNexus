@@ -49,12 +49,14 @@ jobs:
             if ssh "${opts[@]}" "$target" "test -s '$remote/receipt.json'"; then
               scp "${opts[@]}" "$target:$remote/receipt.json" receipt.json
               cat receipt.json
-              exit 1
+              python3 -c 'import json; assert json.load(open("receipt.json"))["ok"] is True'
+              exit 0
             fi
             sleep 1
           done
           exit 1
       - uses: actions/upload-artifact@v4
+        if: hashFiles('preflight.json') != ''
         with:
           name: nexus192-lock-preflight
           path: preflight.json
@@ -67,6 +69,10 @@ jobs:
           set -euo pipefail
           opts=(-i "$TRANSPORT/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$TRANSPORT/known_hosts" -o ConnectTimeout=15 -o ConnectionAttempts=1)
           target="$TENCENT_USER@$TENCENT_HOST"
+          if [ -s receipt.json ]; then
+            python3 -c 'import json; assert json.load(open("receipt.json"))["ok"] is True'
+            exit 0
+          fi
           prefix="NEXUS192_GATE:$GITHUB_RUN_ID"
           for attempt in $(seq 1 70); do
             gh api "repos/$GITHUB_REPOSITORY/issues/10/comments?per_page=100" > comments.json
