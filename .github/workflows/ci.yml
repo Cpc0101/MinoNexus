@@ -42,6 +42,7 @@ jobs:
           python -B tools/check_dynamic_account_requeue.py
           python -B tools/check_dynamic_queue_restart.py
           python -B tools/check_durable_run_reconciliation.py
+          python -B tools/check_194_worker_lock_integration.py
           python -B tools/check_scout_receipt_verification.py
           python -B tools/check_legacy_receipt_reconciliation.py
           python -B tools/check_admission_concurrency.py

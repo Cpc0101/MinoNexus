@@ -33,8 +33,13 @@ def _execute(work):
                     run_store._LIVE.pop(work["task_id"], None)
                 doc = run_store.get(work["task_id"]) or {}
                 if run_store.task_is_live(doc):
+                    from mino_nexus.casework.worker_checkpoint import current
+                    legacy_script = (current(doc) is None and doc.get('execution_kind', 'case') == 'case'
+                        and any(case.get('script_path') for case in doc.get('cases') or [])
+                        and not any(entry.get('mode') == 'bundle' for entry in (doc.get('resource_queue') or {}).values()))
                     _run_in_background(run_id=work["task_id"], package=doc.get("package") or "",
-                        playbook=doc.get("playbook") or {}, provider_id=doc.get("provider_id") or "")
+                        playbook=doc.get("playbook") or {}, provider_id=doc.get("provider_id") or "",
+                        recovery=legacy_script, recovery_probe=True)
         except ExecutionYield:
             pass
         except Exception as exc:

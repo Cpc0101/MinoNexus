@@ -75,7 +75,8 @@ def main():
                     if len(set(seen) & set(map(str,range(1,8)))) == 7:
                         fast_drained.set()
         def finish(run_id,**kwargs): task.update(status=kwargs['status']); return task
-        with patch.object(case_exec.run_store,'get',return_value=task), patch.object(scout_record_store,'for_task',return_value=[]), \
+        with patch.object(case_exec.run_store,'get',return_value=task), \
+             patch.object(case_exec.run_store,'_fetch_payloads',return_value=[task]), patch.object(scout_record_store,'for_task',return_value=[]), \
              patch.object(resource_transition,'mark_web_run_devices'), patch.object(case_exec,'_web_workers_for',return_value=2), \
              patch.object(case_exec,'user_thread',side_effect=lambda **kw:threading.Thread(**kw)), \
              patch.object(case_exec,'_run_case_list',side_effect=execute), patch.object(case_exec.run_store,'finish',side_effect=finish), \
@@ -87,7 +88,8 @@ def main():
         task['status']='running'
         for c in task['cases']: c['status']='pending'
         def crash(**kwargs): raise RuntimeError('fixture worker crash')
-        with patch.object(case_exec.run_store,'get',return_value=task), patch.object(scout_record_store,'for_task',return_value=[]), \
+        with patch.object(case_exec.run_store,'get',return_value=task), \
+             patch.object(case_exec.run_store,'_fetch_payloads',return_value=[task]), patch.object(scout_record_store,'for_task',return_value=[]), \
              patch.object(resource_transition,'mark_web_run_devices'), patch.object(case_exec,'_web_workers_for',return_value=2), \
              patch.object(case_exec,'user_thread',side_effect=lambda **kw:threading.Thread(**kw)), \
              patch.object(case_exec,'_run_case_list',side_effect=crash), patch.object(case_exec.run_store,'finish',side_effect=finish), \

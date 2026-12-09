@@ -17,6 +17,15 @@ from mino_nexus.loop.observe.persist_run_finish import persist_run_finish
 TAG = "CaseRunner"
 
 
+def _worker_failure(exc: Exception) -> str:
+    from mino_nexus.core.sqlite_failure import failure_coordinates
+
+    coordinates = failure_coordinates(exc)
+    if coordinates:
+        return coordinates + " " + type(exc).__name__
+    return type(exc).__name__ + ": " + str(exc)[:200]
+
+
 def _task_still_running(run_id: str) -> bool:
     require_current()
     doc = run_store.get(run_id)
@@ -226,6 +235,7 @@ def _run_case_list(
     provider_id: str,
     cases: list[dict[str, Any]],
     doc: dict[str, Any],
+    worker_checkpoint: dict | None = None,
 ) -> dict[str, Any] | None:
     from mino_nexus.loop.device_run_continuity import (
         continuity_blockers,
@@ -241,6 +251,10 @@ def _run_case_list(
             continue
         if not _task_still_running(run_id):
             break
+        if worker_checkpoint:
+            from mino_nexus.casework.worker_checkpoint import allow_dispatch
+            if not allow_dispatch(run_id, worker_checkpoint, units=[case['execution_unit_id']]):
+                return
         from mino_nexus.resources.scout_record_store import get as get_record
         record = get_record(str(case.get("report_run_id") or ""))
         if record:
@@ -622,11 +636,32 @@ def _run_case_list(
 
 
 @owned_job(single_instance=True)
-def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id: str) -> None:
-    doc = run_store.get(run_id)
+def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id: str, recovery: bool = False, recovery_probe: bool = False) -> None:
+    with run_store._LOCK:
+        rows = run_store._fetch_payloads(limit=1, run_id=run_id)
+        doc = rows[0] if rows else None
     if not doc or not run_store.task_is_live(doc):
         return
+    worker_busy = []
+    checkpoint = None
     try:
+        require_current()
+        from mino_nexus.casework.worker_checkpoint import current, transition, owns
+        checkpoint = current(doc)
+        if recovery and checkpoint is None:
+            # Legacy recovery also belongs inside the same live-job gate.
+            run_store.reconcile_stale_running_runs(run_id=run_id)
+            doc = run_store.get(run_id)
+            if not run_store.task_is_live(doc):
+                return
+        if checkpoint:
+            checkpoint = transition(run_id, checkpoint, nonblocking=recovery_probe)
+            if checkpoint is None:
+                return
+            if checkpoint['phase'] == 'may_dispatch':
+                from mino_nexus.loop.worker_recovery import reconcile
+                reconcile(run_id, checkpoint)
+                return
         from collections import defaultdict
         from queue import Empty, Queue
 
@@ -676,6 +711,8 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                     return
                 kwargs = dict(run_id=run_id, package=package, playbook=playbook,
                               provider_id=provider_id, doc=current)
+                if checkpoint:
+                    kwargs["worker_checkpoint"] = checkpoint
                 from mino_nexus.resources.scout_record_store import for_task
                 recorded_sns = {record["sn"] for record in for_task(run_id)}
                 for sn in sns:
@@ -709,7 +746,10 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                         except Empty:
                             return
                         except Exception as exc:
-                            worker_errors.append(type(exc).__name__ + ": " + str(exc)[:200])
+                            worker_errors.append(_worker_failure(exc))
+                            from mino_nexus.core.sqlite_failure import is_busy
+                            if is_busy(exc):
+                                worker_busy.append(True)
 
                     workers = [user_thread(target=consume, daemon=True, name=f"case-run-{run_id}-{sn}-{index}")
                                for index in range(_web_workers_for(run_id, sn, subset, current))]
@@ -722,7 +762,10 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             except ExecutionYield:
                 return
             except Exception as exc:
-                worker_errors.append(type(exc).__name__ + ": " + str(exc)[:200])
+                worker_errors.append(_worker_failure(exc))
+                from mino_nexus.core.sqlite_failure import is_busy
+                if is_busy(exc):
+                    worker_busy.append(True)
 
         for group, sns in groups.items():
             threads.append(user_thread(target=run_group, args=(group, sns), daemon=True, name=f"case-run-{run_id}-{group}"))
@@ -730,6 +773,8 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             t.start()
         for t in threads:
             t.join()
+        if checkpoint and not owns(run_id, checkpoint):
+            return
         if worker_errors:
             raise RuntimeError("case_worker_failed: " + worker_errors[0])
         if not _task_still_running(run_id):
@@ -752,7 +797,14 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
     except ExecutionYield:
         return
     except Exception as exc:
-        SLog.e(TAG, f"run {run_id} crashed: {exc}")
+        from mino_nexus.core.sqlite_failure import failure_coordinates, is_busy
+        coordinates = failure_coordinates(exc)
+        detail = coordinates + " " + type(exc).__name__ if coordinates else str(exc)
+        SLog.e(TAG, f"run {run_id} crashed: {detail}")
+        if checkpoint and (worker_busy or is_busy(exc) or checkpoint.get("phase") == "may_dispatch"):
+            # The original durable checkpoint, not a failed error write, is the
+            # recovery receipt. A later owned_job tick re-reads its generation.
+            return
         try:
             if _task_still_running(run_id):
                 finished = run_store.finish(run_id, status="failed", error=str(exc)[:240])

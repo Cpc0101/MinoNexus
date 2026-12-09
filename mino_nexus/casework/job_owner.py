@@ -9,6 +9,11 @@ _active = set()
 _guard = Lock()
 
 
+def owned_job_active(fn, owner: str, run_id: str) -> bool:
+    with _guard:
+        return (getattr(fn, '__wrapped__', fn), owner, run_id) in _active
+
+
 def owned_job(owner_field: str = "owner_user_id", *, single_instance=False):
     """从参数里的持久任务归属恢复上下文，未归属的旧任务拒绝执行。"""
     from functools import wraps
