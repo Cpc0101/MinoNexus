@@ -1,44 +1,25 @@
-name: Prepare Nexus 0.1.193 candidate without cutover
+name: Observe SR035 account 193 handover without cutover
 on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+  issues: read
 concurrency:
   group: deploy-tencent-nexus
   cancel-in-progress: false
 jobs:
-  prepare:
+  observe:
     runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
-          path: ops
-      - uses: actions/checkout@v5
-        with:
-          ref: be1a373f4e59f2c0c193ffb3ed8437aae77a22bc
-          path: source
           fetch-depth: 0
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Verify unchanged persistence and fixed PR implementation
+      - name: Verify fixed source and unchanged schema
         run: |
-          cd source
-          git diff --exit-code 6bf642417b291e0017a567e9b639e8f9546c7a46 HEAD -- mino_nexus/models 'mino_nexus/core/schema*' pyproject.toml
-          git diff --exit-code 440e522bf30e9d8af54c2ac857f256e4ba726c76 HEAD -- . ':!mino_nexus/VERSION'
-      - name: Build exact candidate wheel without changing source dependencies
-        run: |
-          set -euo pipefail
-          cd source
-          test "$(git rev-parse HEAD)" = be1a373f4e59f2c0c193ffb3ed8437aae77a22bc
-          test -z "$(git status --porcelain)"
-          test "$(cat mino_nexus/VERSION)" = 0.1.193
-          test "$(git show 6bf642417b291e0017a567e9b639e8f9546c7a46:pyproject.toml | sha256sum | cut -d' ' -f1)" = "$(sha256sum pyproject.toml | cut -d' ' -f1)"
-          python -m pip install build
-          GITHUB_SHA=be1a373f4e59f2c0c193ffb3ed8437aae77a22bc python -B scripts/prepare_build.py
-          python -B -m build --wheel --outdir ../dist
-      - name: Pin rollback and preload candidate only
+          git diff --exit-code 6bf642417b291e0017a567e9b639e8f9546c7a46 be1a373f4e59f2c0c193ffb3ed8437aae77a22bc -- mino_nexus/models 'mino_nexus/core/schema*' pyproject.toml
+      - name: Acquire host lock and expose read-only preflight
         env:
           DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
           TENCENT_HOST: ${{ vars.TENCENT_HOST }}
@@ -47,24 +28,79 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          transport=$(mktemp -d "$RUNNER_TEMP/sr035-account193-transport.XXXXXX")
-          trap 'rm -rf -- "$transport"' EXIT
+          transport=$(mktemp -d "$RUNNER_TEMP/sr035-account193-observe.XXXXXX")
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$transport/key"
           unset DEPLOY_SSH_KEY
           ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > "$transport/known_hosts" 2>/dev/null
           test "$(ssh-keygen -lf "$transport/known_hosts" | awk '{print $2}')" = "$HOST_FINGERPRINT"
           opts=(-i "$transport/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$transport/known_hosts" -o ConnectTimeout=15 -o ConnectionAttempts=1)
           target="$TENCENT_USER@$TENCENT_HOST"
-          remote=$(ssh "${opts[@]}" "$target" 'umask 077; mktemp -d /tmp/sr035-account193-prepare.XXXXXX')
-          [[ $remote =~ ^/tmp/sr035-account193-prepare\.[A-Za-z0-9]{6}$ ]]
-          wheel=dist/mino_nexus-0.1.193-py3-none-any.whl
-          digest=$(sha256sum "$wheel" | cut -d' ' -f1)
-          [[ $digest =~ ^[a-f0-9]{64}$ ]]
-          scp "${opts[@]}" "$wheel" ops/scripts/prepare-sr035-account193-image.py "$target:$remote/"
-          ssh "${opts[@]}" "$target" "python3 -B '$remote/prepare-sr035-account193-image.py' '$digest'" | tee prepare-receipt.json
-
+          remote=$(ssh "${opts[@]}" "$target" 'umask 077; mktemp -d /tmp/sr035-account193-observe.XXXXXX')
+          [[ $remote =~ ^/tmp/sr035-account193-observe\.[A-Za-z0-9]{6}$ ]]
+          scp "${opts[@]}" scripts/observe-sr035-account193-handover.py scripts/prepare-sr035-account193-image.py "$target:$remote/"
+          ssh "${opts[@]}" "$target" "cd '$remote'; nohup python3 -B observe-sr035-account193-handover.py > receipt.json 2>private.err < /dev/null &"
+          echo "TRANSPORT=$transport" >> "$GITHUB_ENV"
+          echo "REMOTE=$remote" >> "$GITHUB_ENV"
+          for attempt in $(seq 1 45); do
+            if ssh "${opts[@]}" "$target" "test -s '$remote/preflight.json'"; then
+              scp "${opts[@]}" "$target:$remote/preflight.json" preflight.json
+              exit 0
+            fi
+            if ssh "${opts[@]}" "$target" "test -s '$remote/receipt.json'"; then
+              scp "${opts[@]}" "$target:$remote/receipt.json" receipt.json
+              cat receipt.json
+              exit 1
+            fi
+            sleep 1
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sr035-account193-lock-preflight
+          path: preflight.json
+      - name: Deliver fresh supported control-plane snapshot and await bounded read-only observation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TENCENT_HOST: ${{ vars.TENCENT_HOST }}
+          TENCENT_USER: ${{ vars.TENCENT_USER }}
+        run: |
+          set -euo pipefail
+          opts=(-i "$TRANSPORT/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$TRANSPORT/known_hosts" -o ConnectTimeout=15 -o ConnectionAttempts=1)
+          target="$TENCENT_USER@$TENCENT_HOST"
+          prefix="SR035_ACCOUNT193_OBSERVE:$GITHUB_RUN_ID"
+          for attempt in $(seq 1 70); do
+            gh api "repos/$GITHUB_REPOSITORY/issues/12/comments?per_page=100" > comments.json
+            PREFIX="$prefix" python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          for item in json.load(open('comments.json')):
+              body=item.get('body','')
+              if item.get('user',{}).get('login')=='Cpc0101' and body.startswith(os.environ['PREFIX']+'\n'):
+                  value=json.loads(body.split('\n',1)[1])
+                  Path('gate.json').write_text(json.dumps(value))
+          PY
+            if [ -s gate.json ]; then
+              scp "${opts[@]}" gate.json "$target:$REMOTE/gate.next"
+              ssh "${opts[@]}" "$target" "mv '$REMOTE/gate.next' '$REMOTE/gate.json'"
+              break
+            fi
+            sleep 2
+          done
+          for attempt in $(seq 1 200); do
+            if ssh "${opts[@]}" "$target" "test -s '$REMOTE/receipt.json'"; then
+              scp "${opts[@]}" "$target:$REMOTE/receipt.json" receipt.json
+              cat receipt.json
+              python3 -c 'import json; assert json.load(open("receipt.json"))["ok"] is True'
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: sr035-account193-preparation
-          path: prepare-receipt.json
+          name: sr035-account193-observe-receipts
+          path: |
+            preflight.json
+            gate.json
+            receipt.json
