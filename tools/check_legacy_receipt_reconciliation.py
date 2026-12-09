@@ -84,6 +84,9 @@ def main():
                     sn='A', epoch=7, state='held', expires_at=0, detail={}))
                 db.add(PoolAccount(id='account', project_id='project', env='test',
                     lease={'run_id': 'legacy', 'expires_at': '2000-01-01T00:00:00Z'}, password='secret'))
+            assert not records.orphaned_receipts()
+            run_store.patch_case('legacy', 'C', target_sn='A', execution_unit_id=case['execution_unit_id'], status='fail')
+            assert records.orphaned_receipts()[0]['session_id'] == sid
             assert run_store.cancel_run('legacy')['pending']
             calls = []
 
@@ -100,6 +103,15 @@ def main():
                 assert trace['stop']['state'] == 'unconfirmed'
                 incident = original['context']['receipt_verification']
                 assert incident['state'] == 'timed_out'
+                # The independent repair path reads original records even when
+                # a terminal case projection/cancellation skips the coordinator.
+                from mino_nexus.loop import scout_resource_resolution as repair
+                from mino_nexus.loop.scout_record_proxy import RecordReadError
+                repair._PENDING_RECEIPT_CURSOR = ''
+                with patch('mino_nexus.loop.scout_record_proxy._request', side_effect=RecordReadError('record_not_found')) as lookup:
+                    repair.repair_orphaned_receipts()
+                    assert lookup.call_args.args[1] == 'record.status'
+                assert records.get(sid)['context']['receipt_verification'] == incident
                 # Restart/cache loss, an empty node and changed process generation
                 # cannot release or convert the attempt into never-executed.
                 run_store._LIVE.pop('legacy', None)
@@ -127,10 +139,15 @@ def main():
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     list(pool.map(duplicate, range(8)))
                 assert records.get(sid)['context']['receipt_verification'] == incident
-                return P.Result(run_id='legacy', status=P.EventStatus.PASS, data={**payload,
+                terminal = {**payload,
                     'status': 'cancelled', 'state': 'completed', 'sealed': True, 'summary_version': 3,
                     'execution_started': 'no', 'execution_stopped': True, 'failure_stage': 'admission',
-                    'started_at': None, 'resource_isolated': False, 'last_event_seq': 0})
+                    'started_at': None, 'resource_isolated': False, 'last_event_seq': 0}
+                repair._PENDING_RECEIPT_CURSOR = ''
+                with patch('mino_nexus.loop.scout_record_proxy._request', return_value=terminal):
+                    repair.repair_orphaned_receipts()
+                assert not run_store.task_is_live(run_store.get('legacy'))
+                return P.Result(run_id='legacy', status=P.EventStatus.PASS, data=terminal)
 
             with (patch('mino_nexus.resources.node_registry.get_registry', return_value=registry),
                   patch('mino_nexus.resources.access_scope.node_owner_id', return_value='owner'),

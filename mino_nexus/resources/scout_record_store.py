@@ -817,3 +817,21 @@ def execution_trace(record: dict[str, Any]) -> dict[str, Any]:
         "verification": deepcopy(context.get("receipt_verification") or {}),
         "resource_reusability": "requires_separate_epoch_and_lease_settlement",
     }
+
+
+def orphaned_receipts(*, after: str = '', limit: int = 4) -> list[dict[str, Any]]:
+    """Find open receipts hidden by cancellation or a terminal case projection."""
+    from mino_nexus.models.run import AppRegressionRun
+    with session_scope() as db:
+        rows = (db.query(ScoutRecord).join(AppRegressionRun, AppRegressionRun.run_id == ScoutRecord.task_id)
+                .filter(ScoutRecord.status.in_(['queued', 'running']),
+                        AppRegressionRun.status.in_(['queued', 'running']),
+                        ScoutRecord.owner_user_id == AppRegressionRun.owner_user_id,
+                        ScoutRecord.session_id > after,
+                        text("""(json_extract(app_regression_runs.payload, '$.cancel_requested') = 1
+                          OR EXISTS (SELECT 1 FROM json_each(app_regression_runs.payload, '$.cases') c
+                             WHERE (json_extract(c.value, '$.report_run_id') = scout_record_index.session_id
+                                OR json_extract(c.value, '$.session_id') = scout_record_index.session_id)
+                               AND json_extract(c.value, '$.status') NOT IN ('pending','queued','running')))"""))
+                .order_by(ScoutRecord.session_id).limit(limit).all())
+        return [_view(row) for row in rows]

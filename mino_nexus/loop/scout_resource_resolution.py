@@ -291,10 +291,43 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
     run_store.notify_resource_change()
 
 
+_PENDING_RECEIPT_CURSOR = ""
+
+
+def repair_orphaned_receipts() -> None:
+    """Reconcile originals even when the coordinator skipped a failed case row."""
+    from mino_nexus.platform.identity import execution_user
+    from mino_nexus.loop.scout_record_tasks import receive, _project_capacity_wait
+    from mino_nexus.loop.scout_record_proxy import _request, RecordReadError
+    from mino_nexus.resources import scout_receipt_verification as verification
+
+    global _PENDING_RECEIPT_CURSOR
+    rows = records.orphaned_receipts(after=_PENDING_RECEIPT_CURSOR)
+    if not rows:
+        _PENDING_RECEIPT_CURSOR = ""
+        return
+    for row in rows:
+        _PENDING_RECEIPT_CURSOR = row["session_id"]
+        with execution_user(row["owner_user_id"]):
+            try:
+                # This path cannot submit or cancel. Concurrent original replies
+                # are serialized by the same durable watermark validation.
+                result = _request(row, "record.status", timeout=2)
+                receive(row["node_id"], result, verified_lookup=True)
+            except Exception as exc:
+                reason = (exc.reason_code if isinstance(exc, RecordReadError) else "record_verification_unreachable")
+                if reason == "record_not_found":
+                    reason = "record_history_unconfirmed"
+                if row["context"].get("legacy_never_submitted") is not True:
+                    verification.note(row, reason=reason)
+                    _project_capacity_wait(records.get(row["session_id"]) or row, reason)
+
+
 def repair_terminal_resources() -> None:
     """Settle persisted proofs and recover missing Web stops from the original Scout."""
     from mino_nexus.platform.identity import execution_user
     from mino_nexus.loop.scout_record_tasks import project
+    repair_orphaned_receipts()
     for row in records.terminal_records_for_projection():
         try:
             project(row)
