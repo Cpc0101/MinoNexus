@@ -112,8 +112,8 @@ def main():
         assert 'fixture-owner' not in json.dumps(rows)
         # Diagnostics are exception-local, not a last-writer or ContextVar cache.
         assert case_exec._worker_failure(ValueError('other')) == 'ValueError: other'
-        assert 'sqlite_code' not in case_exec._worker_failure(sqlite3.OperationalError('unrelated')) or \
-               'locations=unknown' in case_exec._worker_failure(sqlite3.OperationalError('unrelated'))
+        unrelated = case_exec._worker_failure(sqlite3.OperationalError('PRIVATE_SQL_PARAMETER'))
+        assert 'locations=unknown' in unrelated and 'PRIVATE' not in unrelated
         print(json.dumps(dict(status='passed', scenarios=results, production_access=False)))
 
 

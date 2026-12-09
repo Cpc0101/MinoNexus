@@ -43,6 +43,7 @@ jobs:
           python -B tools/check_scout_receipt_verification.py
           python -B tools/check_legacy_receipt_reconciliation.py
           python -B tools/check_admission_concurrency.py
+          python -B tools/check_case_worker_sqlite_lock.py
           python -B tools/check_admission_writer_scan.py
           python -B tools/check_device_queue.py
           python -B tools/check_declared_account_queue.py
