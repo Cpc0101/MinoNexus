@@ -10,7 +10,7 @@ import re
 import subprocess
 import time
 import sys
-import uuid
+import tarfile
 import urllib.request
 
 ROOT = Path('/home/ubuntu/mino-production')
@@ -206,6 +206,13 @@ def pin_rollback_image(receipt):
         run(['gzip', '-t', str(partial)], timeout=90)
         os.replace(partial, target)
     run(['gzip', '-t', str(target)], timeout=90)
+    with tarfile.open(target, 'r:gz') as archive:
+        manifest = json.load(archive.extractfile('manifest.json'))
+        if len(manifest) != 1:
+            raise Failure('rollback_archive_manifest_invalid')
+        config = archive.extractfile(manifest[0]['Config']).read()
+        if 'sha256:' + hashlib.sha256(config).hexdigest() != BASE:
+            raise Failure('rollback_archive_identity_invalid')
     receipt['rollback_image_archive'] = {'path': str(target), 'bytes': target.stat().st_size,
         'sha256': hashlib.sha256(target.read_bytes()).hexdigest(), 'image_id': BASE}
 
