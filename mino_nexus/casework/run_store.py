@@ -201,6 +201,11 @@ def _upsert_run(doc: dict[str, Any]) -> None:
             from mino_nexus.core.ids import prefixed
             db.add(RunAdmission(id=prefixed("admission"), owner_user_id=doc["owner_user_id"],
                 request_id=doc["client_request_id"], request_digest=doc["request_digest"], run_id=doc["run_id"]))
+        from mino_nexus.casework.worker_checkpoint import initial, KEY
+        if previous is not None and KEY in previous.payload:
+            doc[KEY] = copy.deepcopy(previous.payload[KEY])
+        elif previous is not None:
+            doc.pop(KEY, None)
         guards = merge(previous.payload if previous else None, doc)
         from mino_nexus.casework.write_reconciliation import merge_receipts
         reconciliations = merge_receipts(previous.payload if previous else None, doc)
@@ -242,6 +247,8 @@ def _upsert_run(doc: dict[str, Any]) -> None:
         if reconciliations:
             doc["write_reconciliation"] = reconciliations
         admit_in_transaction(db, doc)
+        if previous is None:
+            initial(doc)
         if previous is None and doc.get('execution_policy'):
             from collections import Counter
             from mino_nexus.models.device_reservation import DeviceReservation
@@ -1145,7 +1152,7 @@ def cancel_run(run_id: str, *, reason: str = "已取消", release: bool = True) 
     return {"ok": True, "code": 200, "doc": finished}
 
 
-def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断") -> list[str]:
+def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断", run_id: str = "") -> list[str]:
     """Keep completed units; recover only units that never started."""
     done: list[str] = []
     seen: set[str] = set()
@@ -1156,14 +1163,21 @@ def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断")
         offset = 0
         snapshots = []
         while True:
-            rows = _fetch_payloads(limit=80, offset=offset, status=state)
+            rows = _fetch_payloads(limit=80, offset=offset, status=state, run_id=run_id)
             if not rows:
                 break
             snapshots.extend(rows)
+            if run_id:
+                break
             offset += len(rows)
         for row in snapshots:
             with execution_user(row["owner_user_id"]) if row.get("owner_user_id") else nullcontext():
                 rid = str(row["run_id"])
+                from mino_nexus.casework.worker_checkpoint import current
+                if current(row):
+                    # New coordinators recover inside the owned_job gate, not here.
+                    done.append(rid)
+                    continue
                 if rid in seen:
                     continue
                 seen.add(rid)
@@ -1204,9 +1218,15 @@ def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断")
                     waiting = isinstance(queue, dict) and any(
                         case.get("sn") in entry["sns"] and entry["state"] == "waiting" for entry in queue.values())
                     implicit_wait = waiting and not (row.get("execution_policy") or {}).get("run_wall_budget_sec")
-                    if prior == "pending" and row.get("owner_user_id") and (implicit_wait or remaining(row) not in {None, 0}):
+                    if (prior == "pending" and row.get("owner_user_id")
+                            and (not case.get("script_path") or waiting)
+                            and (implicit_wait or remaining(row) not in {None, 0})):
                         resumable = True
                         continue
+                    if prior == "pending" and case.get("script_path"):
+                        # Pending status/budget without a queue or original
+                        # admission checkpoint is not a durable no-send proof.
+                        prior = "running"
                     if prior in {"pending", "queued", "running"}:
                         case.update(status="blocked", reason_code="nexus_restarted",
                                     execution_started="no" if prior == "pending" else "unknown",
@@ -1231,7 +1251,8 @@ def patch_case(run_id: str, case_id: str, *, target_sn: str | None = None,
                execution_unit_id: str = "", **fields: Any) -> dict[str, Any]:
     """Select the exact execution unit; never update the first duplicate case."""
     with _LOCK:
-        doc = get(run_id)
+        rows = _fetch_payloads(limit=1, run_id=run_id)
+        doc = copy.deepcopy(rows[0]) if rows else None
         if not doc:
             raise KeyError(run_id)
         if not task_is_live(doc):
@@ -1245,7 +1266,11 @@ def patch_case(run_id: str, case_id: str, *, target_sn: str | None = None,
         if (fields.get("record_source") == "scout" and matches[0].get("session_id") == fields.get("session_id")
                 and int(matches[0].get("summary_version") or 0) > int(fields.get("summary_version") or 0)):
             return doc  # A delayed projection cannot regress a newer durable summary.
-        matches[0].update({k: v for k, v in fields.items() if v is not None or k in {"command", "active_command"}})
+        changes = {k: v for k, v in fields.items() if v is not None or k in {"command", "active_command"}}
+        if all(k in matches[0] and matches[0][k] == v for k, v in changes.items()):
+            _LIVE[run_id] = copy.deepcopy(doc)
+            return doc
+        matches[0].update(changes)
         return put(doc)
 
 

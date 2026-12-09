@@ -108,6 +108,8 @@ async def lifespan(app: FastAPI):
         from mino_nexus.casework.run_store import trim_history
         while True:
             try:
+                from mino_nexus.loop.run_recovery import tick as coordinator_tick
+                await asyncio.to_thread(coordinator_tick)
                 await asyncio.to_thread(expire_runs)
                 # Reclaim expired terminal holdings with persisted stop proofs
                 # before fetching slower missing evidence from Scout.

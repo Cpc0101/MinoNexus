@@ -622,11 +622,31 @@ def _run_case_list(
 
 
 @owned_job(single_instance=True)
-def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id: str) -> None:
-    doc = run_store.get(run_id)
+def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id: str, recovery: bool = False) -> None:
+    with run_store._LOCK:
+        rows = run_store._fetch_payloads(limit=1, run_id=run_id)
+        doc = rows[0] if rows else None
     if not doc or not run_store.task_is_live(doc):
         return
+    worker_busy = []
+    checkpoint = None
     try:
+        from mino_nexus.casework.worker_checkpoint import current, transition, allow_dispatch
+        checkpoint = current(doc)
+        if recovery and checkpoint is None:
+            # Legacy recovery also belongs inside the same live-job gate.
+            run_store.reconcile_stale_running_runs(run_id=run_id)
+            doc = run_store.get(run_id)
+            if not run_store.task_is_live(doc):
+                return
+        if checkpoint:
+            checkpoint = transition(run_id, checkpoint)
+            if checkpoint is None:
+                return
+            if checkpoint['phase'] == 'may_dispatch':
+                from mino_nexus.loop.worker_recovery import reconcile
+                reconcile(run_id)
+                return
         from collections import defaultdict
         from queue import Empty, Queue
 
@@ -673,6 +693,8 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                         mark_web_run_devices(run_id, "guest", source="task_start", package=package,
                                              doc={**current, "sn": sn, "sns": [sn]})
                     platform = str((current.get("platforms_by_sn") or {}).get(sn) or current.get("platform") or "")
+                    if checkpoint and not allow_dispatch(run_id, checkpoint):
+                        return
                     if platform != "web" or bundled:
                         # Aliases of one physical resource group share a single worker.
                         _run_case_list(cases=subset, **kwargs)
@@ -690,6 +712,9 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                             return
                         except Exception as exc:
                             worker_errors.append(_worker_failure(exc))
+                            from mino_nexus.core.sqlite_failure import is_busy
+                            if is_busy(exc):
+                                worker_busy.append(True)
 
                     workers = [user_thread(target=consume, daemon=True, name=f"case-run-{run_id}-{sn}-{index}")
                                for index in range(_web_workers_for(run_id, sn, subset, current))]
@@ -701,6 +726,9 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                     run_store.release_finished_resource_group(run_id, group)
             except Exception as exc:
                 worker_errors.append(_worker_failure(exc))
+                from mino_nexus.core.sqlite_failure import is_busy
+                if is_busy(exc):
+                    worker_busy.append(True)
 
         for group, sns in groups.items():
             threads.append(user_thread(target=run_group, args=(group, sns), daemon=True, name=f"case-run-{run_id}-{group}"))
@@ -726,7 +754,12 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             "app_id": str((latest or doc).get("app_id") or ""),
         })
     except Exception as exc:
-        SLog.e(TAG, f"run {run_id} crashed: {exc}")
+        SLog.e(TAG, f"run {run_id} crashed: {_worker_failure(exc)}")
+        from mino_nexus.core.sqlite_failure import is_busy
+        if checkpoint and (worker_busy or is_busy(exc) or checkpoint.get("phase") == "may_dispatch"):
+            # The original durable checkpoint, not a failed error write, is the
+            # recovery receipt. A later owned_job tick re-reads its generation.
+            return
         try:
             if _task_still_running(run_id):
                 finished = run_store.finish(run_id, status="failed", error=str(exc)[:240])

@@ -22,3 +22,9 @@ def failure_coordinates(exc: BaseException) -> str:
                 locations.append(f'{suffix}:{frame.tb_lineno}')
         frame = frame.tb_next
     return f'sqlite_code={code} locations={",".join(reversed(locations[-2:])) or "unknown"} holder=unknown'
+
+
+def is_busy(exc: BaseException) -> bool:
+    original = getattr(exc, 'orig', exc)
+    code = getattr(original, 'sqlite_errorcode', None)
+    return isinstance(original, sqlite3.Error) and type(code) is int and code & 255 in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}

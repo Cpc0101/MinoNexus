@@ -82,6 +82,7 @@ def check_records(root):
             doc.update(status="unverified", finished_at="fixture")
             return deepcopy(doc)
         with patch.object(run_store, "get", side_effect=get), patch.object(run_store, "put", side_effect=put), \
+             patch.object(run_store, "_fetch_payloads", side_effect=lambda **kwargs: [get(kwargs["run_id"])]), \
              patch.object(run_store, "finish", side_effect=finish), patch.object(records, "settle_resources", wraps=records.settle_resources) as release, \
              patch("mino_nexus.loop.scout_resource_resolution.settle_terminal_task") as settle, \
              patch("mino_nexus.loop.observe.persist_run_finish.persist_run_finish"), \
