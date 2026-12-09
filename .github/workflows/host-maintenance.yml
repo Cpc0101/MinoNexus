@@ -1,4 +1,4 @@
-name: Prepare fixed Nexus image without cutover
+name: Accepted-risk fixed Nexus maintenance cutover
 on:
   workflow_dispatch:
 permissions:
@@ -7,33 +7,18 @@ concurrency:
   group: deploy-tencent-nexus
   cancel-in-progress: false
 jobs:
-  prepare:
+  cutover:
     runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
-          path: ops
-      - uses: actions/checkout@v5
-        with:
-          ref: 25ff577522188f238c92bea8180320208973ad5b
-          path: source
           fetch-depth: 0
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Build exact candidate wheel without changing source dependencies
+      - name: Verify fixed candidate has identical schema and model code
         run: |
           set -euo pipefail
-          cd source
-          test "$(git rev-parse HEAD)" = 25ff577522188f238c92bea8180320208973ad5b
-          test -z "$(git status --porcelain)"
-          test "$(cat mino_nexus/VERSION)" = 0.1.191
-          test "$(git show 2d4c167be7c04200878548653493813923ebfa69:pyproject.toml | sha256sum | cut -d' ' -f1)" = "$(sha256sum pyproject.toml | cut -d' ' -f1)"
-          python -m pip install build
-          GITHUB_SHA=25ff577522188f238c92bea8180320208973ad5b python -B scripts/prepare_build.py
-          python -B -m build --wheel --outdir ../dist
-      - name: Pin rollback and preload candidate only
+          git diff --exit-code 2d4c167be7c04200878548653493813923ebfa69 25ff577522188f238c92bea8180320208973ad5b -- mino_nexus/models 'mino_nexus/core/schema*'
+      - name: Replace one Nexus with fixed local image and bounded rollback
         env:
           DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
           TENCENT_HOST: ${{ vars.TENCENT_HOST }}
@@ -42,18 +27,11 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          transport=$(mktemp -d "$RUNNER_TEMP/nexus191-transport.XXXXXX")
+          transport=$(mktemp -d "$RUNNER_TEMP/nexus191-cutover.XXXXXX")
           trap 'rm -rf -- "$transport"' EXIT
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$transport/key"
           unset DEPLOY_SSH_KEY
           ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > "$transport/known_hosts" 2>/dev/null
           test "$(ssh-keygen -lf "$transport/known_hosts" | awk '{print $2}')" = "$HOST_FINGERPRINT"
           opts=(-i "$transport/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$transport/known_hosts" -o ConnectTimeout=15 -o ConnectionAttempts=1)
-          target="$TENCENT_USER@$TENCENT_HOST"
-          remote=$(ssh "${opts[@]}" "$target" 'umask 077; mktemp -d /tmp/nexus191-prepare.XXXXXX')
-          [[ $remote =~ ^/tmp/nexus191-prepare\.[A-Za-z0-9]{6}$ ]]
-          wheel=dist/mino_nexus-0.1.191-py3-none-any.whl
-          digest=$(sha256sum "$wheel" | cut -d' ' -f1)
-          [[ $digest =~ ^[a-f0-9]{64}$ ]]
-          scp "${opts[@]}" "$wheel" ops/scripts/prepare-nexus191-image.py "$target:$remote/"
-          ssh "${opts[@]}" "$target" "python3 -B '$remote/prepare-nexus191-image.py' '$digest'"
+          ssh "${opts[@]}" "$TENCENT_USER@$TENCENT_HOST" 'python3 -B -' < scripts/cutover-nexus191-maintenance.py
