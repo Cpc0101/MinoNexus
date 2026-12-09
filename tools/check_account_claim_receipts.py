@@ -115,6 +115,7 @@ def close_checks(receipt):
     read = receipts.read_owned("dynamic-session", receipt["claim_request_id"])
     assert read["outcome"] == "allocated" and read["current_lease_matches"] is False
     assert read["lease_owner"] == receipt["lease_owner"]
+    expect(lambda: receipts.confirm_existing("dynamic-session", receipt["claim_request_id"], "first"), "account_claim_execution_ended")
     from mino_nexus.api.rCaseRunner import account_claim_receipt
     assert account_claim_receipt("dynamic-session", receipt["claim_request_id"], _sess={})["data"] == read
     from contextvars import Context
@@ -317,6 +318,9 @@ def main():
     args = parser.parse_args()
     if args.scout_root:
         sys.path.insert(0, str(Path(args.scout_root).resolve()))
+    if args.crash or args.scenario:
+        root = Path(os.environ.get("MINO_NEXUS_DATA_DIR", "")).resolve()
+        assert root.name.startswith("mino-claim-") and root.parent == Path(tempfile.gettempdir()).resolve(), "disposable fixture root required"
     if args.crash:
         import mino_nexus.startup
         actual_callback(args.crash)

@@ -110,12 +110,13 @@ def confirm_existing(session_id, request_id, account_id):
             raise PermissionError("account_claim_scope_mismatch")
         _scope(row, row.node_id, row.task_id)
         receipt = (row.context or {})["account_claim_receipts"][request_id]
-        if receipt["outcome"] == "allocated":
-            if receipt["account_id"] != account_id:
-                raise PermissionError("account_claim_identity_conflict")
-            return
+        if row.cancel_requested or row.status not in {"queued", "running"}:
+            raise PermissionError("account_claim_execution_ended")
+        if receipt["outcome"] == "allocated" and receipt["account_id"] != account_id:
+            raise PermissionError("account_claim_identity_conflict")
         lease = db.query(PoolAccount.lease).filter(PoolAccount.id == account_id).scalar() or {}
         if (lease.get("run_id"), lease.get("session_id"), lease.get("case_id"), lease.get("sn"), lease.get("slot") or "default") != (
                 row.task_id, row.session_id, row.case_id, row.sn, receipt["slot"]):
             raise PermissionError("account_claim_lease_mismatch")
-        allocated(row, account_id, lease)
+        if receipt["outcome"] != "allocated":
+            allocated(row, account_id, lease)
