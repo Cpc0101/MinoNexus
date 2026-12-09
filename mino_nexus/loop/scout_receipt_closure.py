@@ -4,7 +4,6 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
-import time
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -15,7 +14,7 @@ from mino_nexus.core.database import session_scope
 from mino_nexus.core.log import SLog
 from mino_nexus.models.execution_resource import ExecutionResource
 from mino_nexus.models.pool_account import PoolAccount
-from mino_nexus.models.resource_ops import DeviceResourceLease, ResourceAllocationLog
+from mino_nexus.models.resource_ops import DeviceResourceLease
 from mino_nexus.models.run import AppRegressionRun
 from mino_nexus.models.scout_record import ScoutRecord
 from mino_nexus.platform.identity import require_user_id
@@ -181,16 +180,17 @@ def approve(task_id, session_id, *, admin, review_id, stopped, writes_resolved):
             for key, action in actions.items():
                 doc["write_safety"][key] = {**action, "state": "recovered", "stop_confirmed": True,
                                            "recovery": {**resolution, "write_outcome": review["evidence"]["write_outcome"]}}
+            from mino_nexus.resources import resource_settlement as settlement
+            resource_scope = settlement.capture(db, run=run, resources=rows, indexed=[receipt],
+                aliases={task_id, receipt.session_id, receipt.attempt_id}, sns={receipt.sn}, whole_task=False,
+                auxiliary=False)
+            released = settlement.commit(db, resource_scope, actor=actor, verification_kind="manual_receipt_review",
+                request_id="receipt-review:" + review_id, reason=CLOSED,
+                evidence={"review_id": review_id, "scope_digest": digest, "evidence": review["evidence"],
+                          "submitted_by": review["submitted_by"], "approved_by": actor})
+            resolution.update(released, review_id=review_id)
             for row in rows:
-                row.state, row.epoch, row.expires_at = "released", row.epoch + 1, 0
                 row.detail = {k: v for k, v in (row.detail or {}).items() if k != "scout_receipt_hold"}
-            for account, lease, _ in accounts:
-                account.lease, account.updated_at = {}, int(time.time())
-                db.add(ResourceAllocationLog(project_id=account.project_id, account_id=account.id, run_id=task_id,
-                    sn=receipt.sn, case_id=receipt.case_id, env=lease.get("env") or account.env,
-                    action="lease_release", created_at=now, message="原回执缺失，人工复核后释放",
-                    detail_json={"reason": CLOSED, "actor": actor, "review_id": review_id,
-                                 "lease_run_id": lease.get("run_id")}))
             receipt.context = {**receipt.context, "manual_receipt_closure": {
                 **review, "state": "closed", "approved_by": actor, "approved_at": now},
                 "resource_resolution": resolution,

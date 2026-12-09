@@ -30,10 +30,19 @@ router = APIRouter(tags=["MCP"])
 
 PROTOCOL = "2025-03-26"
 
-_AUTH_WORKERS = BoundedWorkers("mcp-auth", 4)
-_CONTROL_WORKERS = BoundedWorkers("mcp-control", 4)
+_AUTH_WORKERS = BoundedWorkers("mcp-auth", max(4, int(os.environ.get("MINO_MCP_AUTH_WORKERS", "12") or 12)))
+_CONTROL_WORKERS = BoundedWorkers("mcp-control", max(4, int(os.environ.get("MINO_MCP_CONTROL_WORKERS", "8") or 8)))
+_EVIDENCE_WORKERS = BoundedWorkers("mcp-evidence", 4)
+_CANCEL_WORKERS = BoundedWorkers("mcp-cancel", 2)
 _TOOL_WORKERS = BoundedWorkers("mcp-tools", 8)
-_CONTROL_TOOLS = frozenset({"agent_guide", "tool_search", "agent_task_get", "agent_task_list"})
+_CONTROL_TOOLS = frozenset({
+    "agent_guide", "tool_search", "agent_task_get", "agent_task_list",
+    "task_get", "task_list", "task_snapshot", "task_admission", "task_cancel", "session_list",
+})
+_EVIDENCE_TOOLS = frozenset({
+    "debug_case_status", "session_record", "session_events", "session_artifact", "session_screenshot",
+})
+_CANCEL_TOOLS = frozenset({"debug_case_cancel", "debug_case_close"})
 
 
 def _dispatch_budget(msg):
@@ -47,9 +56,16 @@ def _dispatch_budget(msg):
         name = args.get("name")
         args = args.get("arguments")
         args = args if isinstance(args, dict) else {}
+    if isinstance(name, str):
+        name = function_name(name)
     control = method != "tools/call" or (isinstance(name, str) and name in _CONTROL_TOOLS)
     if control:
         return _CONTROL_WORKERS, 15.0
+    # Remote evidence/stop waits cannot consume local index or durable cancel admission.
+    if isinstance(name, str) and name in _EVIDENCE_TOOLS:
+        return _EVIDENCE_WORKERS, 30.0
+    if isinstance(name, str) and name in _CANCEL_TOOLS:
+        return _CANCEL_WORKERS, 45.0
     requested = args.get("timeout_sec")
     try:
         requested = float(requested)
@@ -77,7 +93,8 @@ def _worker_error(rid, exc):
 async def _dispatch_message(uid, msg, token_scope, *, probe=False):
     pool, timeout = _dispatch_budget(msg)
     # Labels are fixed categories, never caller-supplied arguments or tokens.
-    label = "control" if pool is _CONTROL_WORKERS else "tool"
+    label = ("control" if pool is _CONTROL_WORKERS else "evidence" if pool is _EVIDENCE_WORKERS
+             else "cancel" if pool is _CANCEL_WORKERS else "tool")
     try:
         if probe:
             return await pool.run(_handle, uid, msg, timeout=timeout, label=label)
@@ -197,10 +214,11 @@ def _tools_payload() -> list[dict[str, Any]]:
 def _discovery_call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     from mino_nexus.assistant.tool_discovery import entry_tools, invocation, search
     try:
+        catalog = _catalog_payload()
         if name == "tool_search":
             import time
             started = time.monotonic()
-            data = search(_catalog_payload(), args)
+            data = search(catalog, args)
             data["context_usage"] = _context_usage(args, data)
             try:
                 assistant_store.save_turn({
@@ -212,12 +230,27 @@ def _discovery_call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]
             except Exception:
                 logging.getLogger(__name__).exception("MCP catalog history recording failed")
             return {"isError": "code" in data, "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
-        target, arguments = invocation(_catalog_payload(), args)
+        target, arguments = invocation(catalog, args)
     except ValueError as exc:
-        return {"isError": True, "content": [{"type": "text", "text": json.dumps({"code": str(exc), "retryable": False,
-                "operation_executed": False, "legal_arguments": entry_tools()[0]["inputSchema"] if name == "tool_search" else entry_tools()[1]["inputSchema"],
-                "example": {"name": "debug_case_wait"} if name == "tool_search" else {"name": "task_snapshot", "arguments": {"task_id": "<original-task-id>"}},
-                "hint": "按返回的合法范围修正参数；本次未执行，不是产品 FAIL 或永久 BLOCKED。"}, ensure_ascii=False)}]}
+        code = str(exc)
+        err_body: dict[str, Any] = {
+            "code": code, "retryable": False,
+            "operation_executed": False,
+            "legal_arguments": entry_tools()[0]["inputSchema"] if name == "tool_search" else entry_tools()[1]["inputSchema"],
+            "example": {"name": "debug_case_wait"} if name == "tool_search" else {"name": "task_snapshot", "arguments": {"task_id": "<original-task-id>"}},
+            "hint": "按返回的合法范围修正参数；本次未执行，不是产品 FAIL 或永久 BLOCKED。",
+        }
+        if code == "tool_schema_changed" and isinstance(args.get("name"), str):
+            from mino_nexus.assistant.tool_discovery import SEARCH_BYTES, schema_hash
+            wanted = args["name"].replace(".", "_")
+            row = next((r for r in _catalog_payload() if r["name"] == wanted), None)
+            if row is not None:
+                refreshed = {"name": row["name"], "schema_hash": schema_hash(row), "inputSchema": row["inputSchema"]}
+                if len(json.dumps(refreshed, ensure_ascii=False).encode()) <= SEARCH_BYTES:
+                    err_body["refreshed_schema_hash"] = refreshed["schema_hash"]
+                    err_body["refreshed_input_schema"] = refreshed["inputSchema"]
+                    err_body["hint"] = "工具 schema 已更新，已附最新 schema_hash 与 inputSchema；核对参数后直接用新 schema_hash 重试，无需重搜。"
+        return {"isError": True, "content": [{"type": "text", "text": json.dumps(err_body, ensure_ascii=False)}]}
     # Resolve before tracked_mcp so the target's original binding and write gates apply.
     return _call(uid, target, arguments)
 
@@ -484,7 +517,7 @@ async def _authenticate_token(request: Request, authorization: str) -> tuple[str
     raw = bearer(authorization)
     if not raw:
         return _unauthorized(request, False)
-    if await _AUTH_WORKERS.run(assistant_store.resolve_probe_token, raw, timeout=10, label="probe-auth"):
+    if raw.startswith("mino_probe_") and await _AUTH_WORKERS.run(assistant_store.resolve_probe_token, raw, timeout=10, label="probe-auth"):
         return "system:probe", True
     if raw.startswith("mino_oat_"):
         try:

@@ -474,6 +474,7 @@ def run_cases(
         "model_name": (provider or {}).get("model") or "",
         "playwright_headless": bool(playwright_headless),
         "status": "running",
+        "durable_reconciliation": True,
         **({"resource_queue": {}} if not debug else {}),
         "started_at": _now(),
         "finished_at": None,
@@ -534,7 +535,10 @@ def run_cases(
     )
     worker.start()
     if not async_exec and not any(entry["state"] == "waiting" for entry in (doc.get("resource_queue") or {}).values()):
+        end = time.monotonic() + 600
         worker.join(timeout=600)
+        while run_store.task_is_live(run_store.get(run_id)) and time.monotonic() < end:
+            run_store.wait_resource_change(timeout=min(.5, max(0, end - time.monotonic())))
         latest = run_store.get(run_id) or doc
         return run_store.to_task_json(latest)
     return run_store.to_task_json(doc)
@@ -542,9 +546,9 @@ def run_cases(
 
 
 def _run_in_background(**kwargs):
-    """后台执行在 case_exec。这里只转一手，避免和任务创建互相导入。"""
-    from mino_nexus.loop.case_exec import _run_in_background as _impl
-    return _impl(**kwargs)
+    """The initial thread claims one pulse; later pulses belong to the durable worker."""
+    from mino_nexus.loop.run_reconciler import reconcile_now
+    return reconcile_now(kwargs["run_id"])
 
 
 

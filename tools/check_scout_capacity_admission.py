@@ -71,7 +71,10 @@ def main():
                 patch("mino_nexus.loop.observe.persist_run_finish.persist_run_finish"),
                 patch("mino_nexus.loop.observe.agent_stream.emit_testing_task"),
             ):
-                result = tasks.wait_attempt(rpc)
+                for _ in range(len(steps) + 2):
+                    result = tasks.wait_attempt(rpc)
+                    if not result.get("execution_pending"):
+                        break
             assert next(sequence, None) is None, calls
             return result
 

@@ -38,11 +38,15 @@ def hold(db, node_id):
     if (row and row.state == "waiting_idle" and row.dispatched_at is None
             and row.deadline <= time.time()):
         row.state, row.slot = "expired", None
-        outcome = ((row.result or {}).get("last_submit_observation") or {}).get("outcome")
+        submit_obs = (row.result or {}).get("last_submit_observation") or {}
+        outcome = submit_obs.get("outcome")
         code, reason = {
             "not_attempted": ("idle_expired_before_submit", "等待空闲超过截止时间，确认尚未尝试派发"),
             "rejected_busy": ("idle_expired_after_busy", "等待空闲超过截止时间；曾提交但 Scout 明确以 busy 拒绝"),
         }.get(outcome, ("idle_expired_history_unknown", "等待空闲超过截止时间；历史派发尝试证据不足"))
+        busy_detail = (submit_obs.get("busy_reason") or {}).get("reason")
+        if outcome == "rejected_busy" and isinstance(busy_detail, str) and busy_detail.strip():
+            reason = f"{reason}（{busy_detail.strip()[:200]}）"
         row.result = {**diagnostic_fields(row), "reason_code": code, "reason": reason}
         db.flush()
         return None
@@ -135,16 +139,31 @@ def _request_new(node_id, owner, opid, params):
         return public(row)
 
 
-def get(node_id, opid="", *, owner=None):
+def get(node_id, opid="", *, owner_user_id=None, owner=None):
+    if owner_user_id is not None and owner is not None and owner_user_id != owner:
+        raise HTTPException(404, "没有这个账号的更新操作")
+    owner_user_id = owner_user_id if owner_user_id is not None else owner
     from mino_nexus.resources.node_registry import get_registry
     live = get_registry().get_node(node_id)
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         hold(db, node_id)
+        if owner_user_id is not None:
+            owned_query = db.query(ScoutUpdate).filter_by(node_id=node_id)
+            if opid:
+                selected = owned_query.filter_by(operation_id=opid).first()
+            else:
+                selected = next((r for r in owned_query.order_by(ScoutUpdate.created_at.desc(), ScoutUpdate.operation_id).yield_per(100)
+                    if r.owner_user_id == owner_user_id), None)
+            if selected is None:
+                if opid:
+                    raise HTTPException(404, "没有这个账号和节点的更新操作")
+                return None
+            if selected.owner_user_id != owner_user_id:
+                raise HTTPException(404, "没有这个账号和节点的更新操作")
+            opid = selected.operation_id
         query = db.query(ScoutUpdate).filter_by(node_id=node_id)
         row = query.filter_by(operation_id=opid).first() if opid else query.order_by(ScoutUpdate.created_at.desc()).first()
-        if row and owner is not None and row.owner_user_id != owner:
-            raise HTTPException(404, "没有这个账号的更新操作")
         if opid and not row:
             raise HTTPException(404, "没有这个节点的更新操作")
         if not row:
@@ -301,11 +320,22 @@ async def tick(opid):
             row.result = {**diagnostic_fields(row), "reason": "执行端没有此操作回执；派发结果未知，不自动重发"}
         elif state == "busy" and action == "submit":
             row.state, row.dispatched_at = "waiting_idle", None
+            busy_reason = {key: receipt[key] for key in ("reason_code", "reason")
+                           if isinstance(receipt.get(key), str) and receipt[key]}
+            raw_blockers = receipt.get("blockers")
+            if isinstance(raw_blockers, list) and raw_blockers:
+                safe_blockers = []
+                for item in raw_blockers[:5]:
+                    if isinstance(item, dict):
+                        entry = {k: item[k] for k in ("reason_code", "reason", "count")
+                                 if item.get(k) not in (None, "")}
+                        if entry:
+                            safe_blockers.append(entry)
+                if safe_blockers:
+                    busy_reason["blockers"] = safe_blockers
             row.result = {**receipt, **diagnostic_fields(row), "last_submit_observation": {
                 **((row.result or {}).get("last_submit_observation") or {}), "outcome": "rejected_busy",
-                "busy_reason": {key: receipt[key] for key in ("reason_code", "reason")
-                                if isinstance(receipt.get(key), str) and receipt[key]}
-                               or {"reason_code": "scout_busy_reason_unavailable"}}}
+                "busy_reason": busy_reason or {"reason_code": "scout_busy_reason_unavailable"}}}
         elif state in {"installing", "restarting", "verifying", "needs_operator", "failed", "rolled_back", "succeeded"}:
             # Executor validates loaded build; a file version on disk is insufficient.
             if state == "succeeded" and not (receipt.get("running_build_id") == row.params["build_id"]

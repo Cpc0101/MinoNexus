@@ -12,7 +12,6 @@ from mino_nexus.core.protocol import SCRIPT_DYNAMIC_ACCOUNT_FEATURE, SCRIPT_STOR
 from mino_nexus.models.device_reservation import DeviceReservation
 from mino_nexus.models.execution_resource import ExecutionResource
 from mino_nexus.models.pool_account import PoolAccount
-from mino_nexus.models.resource_ops import DeviceResourceLease
 from mino_nexus.models.run import AppRegressionRun
 from mino_nexus.models.scout_record import ScoutRecord
 from mino_nexus.platform.identity import require_user_id
@@ -104,12 +103,14 @@ def settle(record):
             }
             decision = "isolated"
         else:
-            for row in rows:
-                row.state, row.expires_at = "released", 0
-            for account in accounts:
-                account.lease, account.updated_at = {}, int(time.time())
-            db.query(DeviceResourceLease).filter_by(run_id=rid, sn=current["sn"], package_id=request["package"]).delete()
-            db.delete(reservation)
+            from mino_nexus.resources import resource_settlement as settlement
+            scope = settlement.capture(db, run=run, resources=rows, aliases={rid, sid, receipt.attempt_id},
+                indexed=[receipt], sns={current["sn"]}, whole_task=False, reservation_keys={reservation_key})
+            released = settlement.commit(db, scope, actor=run.owner_user_id,
+                verification_kind="dynamic_account_safe_stop", request_id="dynamic-stop:" + sid,
+                evidence={"session_id": sid, "attempt_id": receipt.attempt_id,
+                          "summary_version": receipt.summary_version, "dynamic_account_proof": proof})
+            receipt.context = {**receipt.context, "resource_resolution": released}
             entry.pop("bundle_claim")
             old = case.get("dynamic_account_retry") or {}
             now = time.time()
@@ -205,12 +206,13 @@ def _unsubmitted_claim(db, doc, case, entry):
         accounts.append(account)
     if {account.id for account in accounts} != set((claim.get("account_slots") or {}).values()):
         return False
-    for fence in fences:
-        fence.state, fence.expires_at = "released", 0
-    for account in accounts:
-        account.lease, account.updated_at = {}, int(time.time())
-    db.query(DeviceResourceLease).filter_by(run_id=rid, sn=sn, package_id=claim["package"]).delete()
-    db.delete(reservation)
+    from mino_nexus.resources import resource_settlement as settlement
+    run = db.get(AppRegressionRun, rid)
+    scope = settlement.capture(db, run=run, resources=fences, aliases={rid, sid}, indexed=[], sns={sn},
+        whole_task=False, reservation_keys={key})
+    settlement.commit(db, scope, actor=owner, verification_kind="never_submitted_dynamic_claim",
+        request_id="unsubmitted:" + claim["attempt_id"],
+        evidence={"scout_session_id": sid, "predecessor_session_id": predecessor_sid, "resource_epochs": epochs})
     entry.pop("bundle_claim")
     entry.update(state="waiting", reason_code="dynamic_account_wait", blockers=[])
     case.pop("attempt_deadline_at", None)

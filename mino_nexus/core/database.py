@@ -24,9 +24,17 @@ def _set_sqlite_pragma(dbapi_connection, _connection_record):
 
 def _build_engine():
     url = f"sqlite:///{data_dir() / 'mino.db'}"
+    from mino_nexus.core.sqlite_writer_observation import configured_factory
+    arguments = {"check_same_thread": False, "timeout": 30}
+    try:
+        factory = configured_factory()
+    except Exception:
+        factory = None
+    if factory is not None:
+        arguments["factory"] = factory
     eng = create_engine(
         url,
-        connect_args={"check_same_thread": False, "timeout": 30},
+        connect_args=arguments,
         poolclass=NullPool,
     )
     event.listen(eng, "connect", _set_sqlite_pragma)

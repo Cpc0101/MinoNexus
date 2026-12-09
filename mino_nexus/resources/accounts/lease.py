@@ -312,7 +312,14 @@ def _lease_failure_base(env_doc: dict[str, Any], ctx: Any | None, *, prompt: str
     return "没有满足 Requirement 的可用账号（可能都被占用或状态不符）"
 
 
-def _lease_unavailable_hint(
+_SUPPORTED_REQUIREMENT_OPS = frozenset({"eq", "ne", "in", "lt", "lte", "gt", "gte"})
+_BUILTIN_FACET_KEYS = frozenset({
+    "lifecycle", "session", "profile_data", "address", "health", "register_flow",
+    "id", "account_id", "phone", "email", "username", "env",
+})
+
+
+def _diagnose_lease_unavailable(
     env_doc: dict[str, Any],
     *,
     project_id: str,
@@ -320,24 +327,154 @@ def _lease_unavailable_hint(
     run_id: str,
     ctx: Any | None = None,
     prompt: str = "",
-) -> str:
-    """租号失败时附一句可操作的池内统计（不改变选号逻辑）。"""
+) -> tuple[str, dict[str, Any]]:
+    """租号失败时输出分层可操作诊断（保留脱敏边界，不改变选号逻辑）。"""
+    import hashlib
+    from mino_nexus.resources.accounts.app_scope import account_matches_app
     from mino_nexus.resources.accounts.pool_templates import merged_pool_field_defs
-    from mino_nexus.resources.resource_pool import account_facet_values_for_match, match_requirements
+    from mino_nexus.resources.resource_pool import (
+        _eval_clause,
+        account_facet_values_for_match,
+        match_requirements,
+    )
 
     defs = {
         str(d.get("key") or ""): d
         for d in merged_pool_field_defs(env_doc)
         if str(d.get("key") or "")
     }
+    rows = list(list_test_accounts(env_doc, project_id=project_id))
+    stored_facet_keys: set[str] = set()
+    for row in rows:
+        if isinstance(row.get("facets"), dict):
+            stored_facet_keys.update(str(k or "").strip() for k in row["facets"] if str(k or "").strip())
+        stored_facet_keys.update(
+            str(k or "").strip()
+            for k in account_facet_values_for_match(row)
+            if str(k or "").strip()
+        )
+    known_facets = _BUILTIN_FACET_KEYS | set(defs) | stored_facet_keys
+
+    all_clauses = [c for c in (requirements.get("all") or []) if isinstance(c, dict)]
+    unsupported_facets: list[str] = []
+    unsupported_ops: list[str] = []
+    explicit_ids: list[str] = []
+    for clause in all_clauses:
+        facet = str(clause.get("facet") or "").strip()
+        op = str(clause.get("op") or "eq").strip().lower()
+        val = str(clause.get("value") or "").strip()
+        if op not in _SUPPORTED_REQUIREMENT_OPS:
+            if op not in unsupported_ops:
+                unsupported_ops.append(op or "(empty)")
+        if not facet or facet not in known_facets:
+            if facet and facet not in unsupported_facets:
+                unsupported_facets.append(facet)
+            elif not facet and "(empty)" not in unsupported_facets:
+                unsupported_facets.append("(empty)")
+        if facet in {"id", "account_id"} and op == "eq" and val:
+            explicit_ids.append(val)
+
     rid = str(run_id or "").strip()
+    app_id = str(getattr(ctx, "app_id", "") or "").strip() if ctx is not None else ""
+    env_profile = str(getattr(ctx, "env_profile", "") or getattr(ctx, "env", "") or "").strip() if ctx is not None else ""
+
+    if unsupported_facets or unsupported_ops:
+        detail: dict[str, Any] = {"category": "facet_unsupported"}
+        if unsupported_facets:
+            detail["unsupported_facets"] = unsupported_facets[:10]
+        if unsupported_ops:
+            detail["unsupported_ops"] = unsupported_ops[:10]
+        parts = []
+        if unsupported_facets:
+            parts.append(f"未知 facet={', '.join(unsupported_facets[:5])}")
+        if unsupported_ops:
+            parts.append(f"不支持操作符={', '.join(unsupported_ops[:5])}")
+        return f"；需求包含不支持的约束：{'，'.join(parts)}（facet_unsupported）", detail
+
+    if explicit_ids:
+        target_id = explicit_ids[0]
+        target_rows = [
+            row for row in rows
+            if str(row.get("id") or "").strip().lower() == target_id.lower()
+            or str(row.get("account_id") or "").strip().lower() == target_id.lower()
+        ]
+        id_hash = hashlib.sha256(target_id.encode("utf-8")).hexdigest()[:16]
+        if not target_rows:
+            return (
+                "；指定账号 ID 不存在于当前项目号池（account_not_found）",
+                {"category": "account_not_found", "account_exists": False, "account_id_sha256": id_hash},
+            )
+        row = target_rows[0]
+        facets = account_facet_values_for_match(row)
+        failed_facets: list[str] = []
+        for clause in all_clauses:
+            if not _eval_clause(facets, clause, field_defs=defs):
+                fname = str(clause.get("facet") or "?").strip()
+                if fname not in failed_facets:
+                    failed_facets.append(fname)
+        if failed_facets:
+            return (
+                f"；指定账号存在，但不满足硬约束字段：{', '.join(failed_facets[:8])}（state_mismatch）",
+                {
+                    "category": "state_mismatch",
+                    "account_exists": True,
+                    "account_id_sha256": id_hash,
+                    "failed_facets": failed_facets[:10],
+                },
+            )
+        lease = row.get("lease") if isinstance(row.get("lease"), dict) else {}
+        other = str(lease.get("run_id") or "").strip()
+        if bool(row.get("locked")) or (other and other != rid):
+            holder = {
+                key: str(lease.get(key) or "")
+                for key in ("run_id", "session_id", "slot")
+                if str(lease.get(key) or "")
+            }
+            state_txt = "已锁定" if bool(row.get("locked")) else "已被其他运行占用"
+            return (
+                f"；指定账号存在且满足约束，但{state_txt}（occupied）",
+                {
+                    "category": "occupied",
+                    "account_exists": True,
+                    "account_id_sha256": id_hash,
+                    "locked": bool(row.get("locked")),
+                    **({"holder": holder} if holder else {}),
+                },
+            )
+        if app_id and not account_matches_app(row, app_id):
+            return (
+                "；指定账号存在且满足 facet，但不适用当前应用范围（state_mismatch）",
+                {
+                    "category": "state_mismatch",
+                    "account_exists": True,
+                    "account_id_sha256": id_hash,
+                    "failed_facets": ["app_scope"],
+                },
+            )
+        if env_profile and not account_matches_env(row, env_profile):
+            return (
+                "；指定账号存在且满足 facet，但不适用当前环境范围（state_mismatch）",
+                {
+                    "category": "state_mismatch",
+                    "account_exists": True,
+                    "account_id_sha256": id_hash,
+                    "failed_facets": ["env_scope"],
+                },
+            )
+
     match_n = 0
     busy = 0
     locked_n = 0
-    for row in list_test_accounts(env_doc, project_id=project_id):
+    holders: list[dict[str, str]] = []
+    failed_facet_counts: dict[str, int] = {}
+    for row in rows:
         facets = account_facet_values_for_match(row)
         ok, _, _ = match_requirements(facets, requirements, field_defs=defs)
         if not ok:
+            for clause in all_clauses:
+                if not _eval_clause(facets, clause, field_defs=defs):
+                    fname = str(clause.get("facet") or "?").strip()
+                    failed_facet_counts[fname] = failed_facet_counts.get(fname, 0) + 1
             continue
         match_n += 1
         if bool(row.get("locked")):
@@ -346,11 +483,36 @@ def _lease_unavailable_hint(
         other = str(lease.get("run_id") or "").strip()
         if other and other != rid:
             busy += 1
+            if len(holders) < 5:
+                holders.append({
+                    key: str(lease.get(key) or "")
+                    for key in ("run_id", "session_id", "slot")
+                    if str(lease.get(key) or "")
+                })
     if match_n == 0:
-        return "；号池内 0 个账号满足当前 facet 硬约束（检查形象/环境标注或补号）"
+        ranked_failed = [k for k, _ in sorted(failed_facet_counts.items(), key=lambda item: (-item[1], item[0]))]
+        suffix = f"（未满足字段：{', '.join(ranked_failed[:6])}）" if ranked_failed else ""
+        return (
+            f"；号池内 0 个账号满足当前 facet 硬约束{suffix}（state_mismatch）",
+            {
+                "category": "state_mismatch",
+                "pool_count": len(rows),
+                "matched_count": 0,
+                **({"failed_facets": ranked_failed[:10]} if ranked_failed else {}),
+            },
+        )
     free = match_n - busy - locked_n
     if free <= 0:
-        return f"；满足约束 {match_n} 个，可用 {free}（占用 {busy}，锁定 {locked_n}）"
+        return (
+            f"；满足约束 {match_n} 个，可用 {free}（占用 {busy}，锁定 {locked_n}）（occupied）",
+            {
+                "category": "occupied",
+                "matched_count": match_n,
+                "busy_count": busy,
+                "locked_count": locked_n,
+                **({"holders": holders} if holders else {}),
+            },
+        )
     if ctx is not None:
         from mino_nexus.resources.otp_resolve import account_row_matches_login_kind
 
@@ -358,8 +520,7 @@ def _lease_unavailable_hint(
         if kind == "email":
             email_ok = 0
             email_free = 0
-            rid = str(run_id or "").strip()
-            for row in list_test_accounts(env_doc, project_id=project_id):
+            for row in rows:
                 facets = account_facet_values_for_match(row)
                 ok, _, _ = match_requirements(facets, requirements, field_defs=defs)
                 if not ok or not account_row_matches_login_kind(row, "email"):
@@ -371,10 +532,58 @@ def _lease_unavailable_hint(
                     continue
                 email_free += 1
             if email_ok == 0:
-                return "；环境 login.kind=email，但号池内无填写 email 的账号（勿用手机号账号顶替）"
+                return (
+                    "；环境 login.kind=email，但号池内无填写 email 的账号（勿用手机号账号顶替）",
+                    {"category": "state_mismatch", "failed_facets": ["login_kind"], "matched_count": match_n},
+                )
             if email_free == 0:
-                return f"；有 {email_ok} 个邮箱账号满足 facet，但均被占用或锁定"
-    return ""
+                return (
+                    f"；有 {email_ok} 个邮箱账号满足 facet，但均被占用或锁定（occupied）",
+                    {"category": "occupied", "matched_count": email_ok, "busy_count": busy, "locked_count": locked_n},
+                )
+        app_ok = 0
+        env_ok = 0
+        for row in rows:
+            facets = account_facet_values_for_match(row)
+            ok, _, _ = match_requirements(facets, requirements, field_defs=defs)
+            if not ok:
+                continue
+            if not app_id or account_matches_app(row, app_id):
+                app_ok += 1
+            if not env_profile or account_matches_env(row, env_profile):
+                env_ok += 1
+        if app_id and app_ok == 0:
+            return (
+                f"；有 {match_n} 个账号满足 facet，但均不适用当前应用范围（state_mismatch）",
+                {"category": "state_mismatch", "failed_facets": ["app_scope"], "matched_count": match_n},
+            )
+        if env_profile and env_ok == 0:
+            return (
+                f"；有 {match_n} 个账号满足 facet，但均不适用当前环境范围（state_mismatch）",
+                {"category": "state_mismatch", "failed_facets": ["env_scope"], "matched_count": match_n},
+            )
+    return "", {}
+
+
+def _lease_unavailable_hint(
+    env_doc: dict[str, Any],
+    *,
+    project_id: str,
+    requirements: dict[str, Any],
+    run_id: str,
+    ctx: Any | None = None,
+    prompt: str = "",
+) -> str:
+    """租号失败时附一句可操作的池内统计（不改变选号逻辑）。"""
+    hint, _ = _diagnose_lease_unavailable(
+        env_doc,
+        project_id=project_id,
+        requirements=requirements,
+        run_id=run_id,
+        ctx=ctx,
+        prompt=prompt,
+    )
+    return hint
 
 
 def _purge_expired_leases(project_id: str) -> None:
@@ -1446,7 +1655,7 @@ def _lease_for_context(
                     f"leased gmail alias after miss {account_ident(alias_row)} run={run_id[:12]}",
                 )
                 return alias_row, ""
-        hint = _lease_unavailable_hint(
+        hint, diagnostic = _diagnose_lease_unavailable(
             env_doc,
             project_id=project_id,
             requirements=requirements,
@@ -1466,12 +1675,14 @@ def _lease_for_context(
             case_id=str(getattr(ctx, "case_id", "") or ""),
             sn=holder_sn,
             package_id=target_id,
-            detail={"requirements": requirements},
+            detail={"requirements": requirements, **({"diagnostic": diagnostic} if diagnostic else {})},
         )
-        from mino_nexus.resources.resource_claim_tx import claim_failure_code
+        from mino_nexus.resources.resource_claim_tx import claim_failure_code, deny_claim
         held = claim_failure_code("")
         if held:
             return None, held
+        if diagnostic:
+            deny_claim("resource_unavailable", "resource_account_missing", **diagnostic)
         return None, "resource_account_missing" if (need_facets or {}).get("idempotent_slot") else f"{base}{hint}"
 
     if not apply_lease_to_ctx(ctx, row, project_id=project_id, slot=slot, app_id=app_id, platform=platform, target_package=target_id, env_surface=env_surface):

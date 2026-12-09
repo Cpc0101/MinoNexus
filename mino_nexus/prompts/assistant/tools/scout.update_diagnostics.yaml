@@ -1,0 +1,18 @@
+id: scout.update_diagnostics
+title: "Read Scout maintenance gate diagnostics"
+description: "Read owner-scoped current gate observations without expiring, resuming, dispatching or changing an operation. Scheduler health remains unknown; other-owner occupancy IDs and counts are hidden. Use scout_update_status separately for original lifecycle convergence."
+route: GET /runtime/nodes/{node_id}/update-diagnostics
+risk: read
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    node_id: {type: string, minLength: 1, pattern: '^[a-z0-9]+$'}
+    operation_id: {type: string, pattern: '^[A-Za-z0-9_-]{8,100}$'}
+  required: [node_id]
+param_resolvers: {}
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true
+async: false

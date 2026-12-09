@@ -102,7 +102,7 @@ def _request(record: dict[str, Any], capability_id: str, params: dict[str, Any] 
         params={**(params or {}), **scope}, timeout_sec=timeout,
     )
     try:
-        result = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=timeout))
+        result = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=timeout), timeout=timeout + 1.0)
     except Exception as exc:
         raise RecordReadError("evidence_temporarily_unavailable") from exc
     if not isinstance(result, P.Result):

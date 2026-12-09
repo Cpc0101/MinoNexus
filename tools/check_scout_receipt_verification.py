@@ -22,6 +22,17 @@ def wait_until(check, seconds=7):
     raise AssertionError("condition did not become true")
 
 
+def drive_attempt(tasks, records, sid):
+    """Drive independent pulses under the fixture's own finite deadline."""
+    end = time.monotonic() + 15
+    while time.monotonic() < end:
+        result = tasks.wait_attempt(records.get(sid))
+        if not result.get("execution_pending"):
+            return result
+        time.sleep(.025)
+    raise AssertionError("receipt fixture exceeded its pulse budget")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="mino-receipt-verification-") as root:
         os.environ.update(MINO_NEXUS_DATA_DIR=root, MINO_NEXUS_DEV_DATA_DIR=root)
@@ -98,7 +109,7 @@ def main():
                 return P.Result(run_id=row["task_id"], status=P.EventStatus.PASS, data=data)
 
             with patch.object(scout_record_tasks, "_request", side_effect=wire):
-                job = user_thread(target=lambda: results.append(scout_record_tasks.wait_attempt(records.get(sid))), daemon=True)
+                job = user_thread(target=lambda: results.append(drive_attempt(scout_record_tasks, records, sid)), daemon=True)
                 job.start()
                 try:
                     def timed_out():
@@ -211,7 +222,7 @@ def main():
                     return {row.resource_key: row.epoch for row in rows}
 
             with patch.object(scout_record_tasks, "_request", side_effect=missing), TestClient(http) as client:
-                job = user_thread(target=lambda: manual_results.append(scout_record_tasks.wait_attempt(records.get(sid))),
+                job = user_thread(target=lambda: manual_results.append(drive_attempt(scout_record_tasks, records, sid)),
                                   daemon=True)
                 job.start()
                 try:

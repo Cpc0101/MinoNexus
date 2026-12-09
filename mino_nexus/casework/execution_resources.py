@@ -158,21 +158,19 @@ def release(run_id, sn="", *, attempt_id=""):
     released = False
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        if attempt_id:
-            dispatched = db.query(ScoutRecord).filter_by(task_id=run_id)
-            if sn:
-                dispatched = dispatched.filter_by(sn=sn)
-            if any((entry.context or {}).get("resource_request", {}).get("attempt_id") == attempt_id
-                   for entry in dispatched):
-                return False  # The durable stop settlement owns this exact attempt.
+        dispatched = db.query(ScoutRecord).filter_by(task_id=run_id).all()
+        if dispatched and not attempt_id:
+            return False
+        durable_attempts = {(entry.context or {}).get("resource_request", {}).get("attempt_id")
+                            for entry in dispatched}
         query = db.query(ExecutionResource).filter_by(run_id=run_id)
         if sn:
             query = query.filter_by(sn=sn)
         if attempt_id:
             query = query.filter_by(attempt_id=attempt_id)
         for row in query.all():
-            if row.state == "released":
-                continue
+            if row.state == "released" or row.attempt_id in durable_attempts:
+                continue  # Only the evidence-bound settlement may release a durable attempt.
             if row.state == "isolated" or row.expires_at <= time.time() or protected(run_id, db=db, sn=row.sn):
                 # Expiry or an unknown effect stays isolated. Deleting the ledger
                 # is not a release; stop evidence plus a package baseline commits

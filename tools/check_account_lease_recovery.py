@@ -157,11 +157,11 @@ def main():
                     public = _public_account(accounts.get_account('project', name + '-account'), {})
                     assert public['state'] == 'occupied' and public['lease']['expired'] and public['lease_remaining_sec'] < 0
                     if name == 'timeout':
-                        release = resolution._release_auxiliary
-                        def rollback(*args):
-                            release(*args)
+                        release = resolution.settlement.commit
+                        def rollback(*args, **kwargs):
+                            release(*args, **kwargs)
                             raise ValueError('fixture_rollback')
-                        with patch.object(resolution, '_release_auxiliary', side_effect=rollback):
+                        with patch.object(resolution.settlement, 'commit', side_effect=rollback):
                             try:
                                 resolution.reconcile_task_resources(name)
                             except ValueError as exc:

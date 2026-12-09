@@ -162,6 +162,7 @@ def observe_and_lose_ack(root):
     from mino_nexus.core import protocol as P
     from mino_nexus.core.database import session_scope
     from mino_nexus.loop import run_recovery, scout_record_tasks
+    from mino_nexus.loop.run_reconciler import RunReconciler
     from mino_nexus.models.device_reservation import DeviceReservation
     from mino_nexus.models.pool_account import PoolAccount
     from mino_nexus.platform.identity import execution_user
@@ -189,10 +190,12 @@ def observe_and_lose_ack(root):
     with fixture(), patch.object(scout_record_tasks, "_request", side_effect=wire):
         workers = run_recovery.start_recovered_runs()
         assert set(workers) == {"old", "young"}
+        scheduler = RunReconciler().start()
         with execution_user(OWNER):
             old = lambda: run_store.get("old")
             check_queue(meta, old())
             assert run_store.get("young")["bundle_queue_rank"] > meta["rank"]
+            wait_until(lambda: run_store.to_task_json(old())["waiting_resources"][0]["reason_code"] == "account_occupied")
             for _ in range(4):
                 time.sleep(1)
                 check_queue(meta, old())
@@ -202,8 +205,10 @@ def observe_and_lose_ack(root):
                     assert db.query(DeviceReservation).count() == 0
                     assert not db.get(PoolAccount, "other").lease
             assert pool_account_store.clear_leases_for_run(PROJECT, "holder") == 1
-        for t in workers.values():
-            t.join(12)
+        try:
+            wait_until(lambda: False, seconds=12)
+        finally:
+            scheduler.close()
         raise AssertionError(("no Scout acceptance after release", calls))
 
 
@@ -212,6 +217,7 @@ def recover_ack(root):
     from mino_nexus.core import protocol as P
     from mino_nexus.core.database import session_scope
     from mino_nexus.loop import run_recovery, scout_record_tasks
+    from mino_nexus.loop.run_reconciler import RunReconciler
     from mino_nexus.models.resource_ops import DeviceResourceLease
     from mino_nexus.platform.identity import execution_user
     from mino_nexus.resources import scout_record_store as records
@@ -236,7 +242,9 @@ def recover_ack(root):
         return P.Result(run_id=row["task_id"], status=P.EventStatus.PASS, data={**params, "status": "skipped", "summary_version": 3,
             "sealed": True, "node_id": NODE, "record_store_id": STORE, "execution_started": "no", "execution_stopped": True})
 
-    with fixture() as connection, patch.object(scout_record_tasks, "_request", side_effect=wire):
+    from mino_nexus.resources import run_reconciliation as work_queue
+    with fixture() as connection, patch.object(scout_record_tasks, "_request", side_effect=wire), \
+         patch.object(work_queue, "time", side_effect=lambda: time.time() + work_queue.CLAIM_SECONDS + 1):
         connection.node.alive = False
         workers = run_recovery.start_recovered_runs()
         assert set(workers) == {"old", "young"}
@@ -246,14 +254,16 @@ def recover_ack(root):
         with session_scope() as db:
             assert db.query(DeviceResourceLease).filter_by(run_id="old", sn="A").count() == 1
         assert not calls
+        scheduler = RunReconciler().start()
         connection.node = connection.replace()
         assert absent_answer.wait(8), calls
         wait_until(lambda: any(wait["reason_code"] == "record_history_unconfirmed"
                               for wait in run_store.to_task_json(run_store.get("old"))["waiting_resources"]))
         allow_lookup.set()
-        for t in workers.values():
-            t.join(12)
-            assert not t.is_alive(), calls
+        try:
+            wait_until(lambda: all(not run_store.task_is_live(run_store.get(rid)) for rid in workers), seconds=12)
+        finally:
+            scheduler.close()
         assert accepts == ["old", "young"] and ("old", P.SCRIPT_SUBMIT_CAPABILITY) not in calls
         for rid in accepts:
             assert run_store.get(rid)["cases"][0]["status"] == "skipped"

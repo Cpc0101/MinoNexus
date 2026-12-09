@@ -41,6 +41,7 @@ def main():
 
         def track_thread(*args, **kwargs):
             thread = user_thread(*args, **kwargs)
+            thread.fixture_run_id = (kwargs.get("kwargs") or {}).get("run_id")
             coordinator.append(thread)
             return thread
 
@@ -68,6 +69,11 @@ def main():
         def finish_wait(thread):
             thread.join(8)
             assert not thread.is_alive(), "coordinator did not finish"
+            rid = getattr(thread, "fixture_run_id", "")
+            until = time.monotonic() + 8
+            while rid and run_store.task_is_live(run_store.get(rid)) and time.monotonic() < until:
+                time.sleep(.025)
+            assert not rid or not run_store.task_is_live(run_store.get(rid)), "durable queue did not resume"
 
         with ExitStack() as stack, execution_user(owner):
             def mock(name, **kw):
@@ -90,6 +96,9 @@ def main():
             mock("mino_nexus.loop.case_exec.persist_run_finish")
             mock("mino_nexus.loop.case_exec._run_case_list", side_effect=synthetic_worker)
             mock("mino_nexus.loop.case_exec.release_devices_for_run")
+            from mino_nexus.loop.run_reconciler import RunReconciler
+            scheduler = RunReconciler().start()
+            stack.callback(scheduler.close)
 
             holder("holder")
             receipt = submit("request-ab", ["A", "B"])

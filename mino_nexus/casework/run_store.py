@@ -34,6 +34,11 @@ def _now() -> str:
 
 
 _KEEP_RUNS = 400
+_TRIM_INTERVAL_SEC = 60.0
+_TRIM_NEXT_AT = 0.0
+_TRIM_BATCH = 100
+_TRIM_CURSOR = 0
+_TRIM_SWEEP_LOCK = threading.Lock()
 _THUMB_RE = re.compile(r'"thumb"\s*:\s*"(?:[^"\\]|\\.)*"')
 
 
@@ -254,37 +259,109 @@ def _upsert_run(doc: dict[str, Any]) -> None:
             register_task(doc['owner_user_id'], doc, db=db)
         from mino_nexus.casework.task_sheet_outbox import register as register_sheet_outbox
         register_sheet_outbox(db, doc)
+        was_cancelled = bool((previous.payload if previous else {}).get("cancel_requested"))
         db.merge(_run_row(doc))
+        if doc.get("durable_reconciliation"):
+            from mino_nexus.resources.run_reconciliation import ensure_in_transaction
+            ensure_in_transaction(db, doc, wake=bool(doc.get("cancel_requested") and not was_cancelled))
+
+
+def trim_history() -> None:
+    """Advisory bounded cleanup, invoked by the existing policy worker, never put."""
+    global _TRIM_NEXT_AT
+    if not _TRIM_SWEEP_LOCK.acquire(blocking=False):
+        return
+    try:
+        current = time.monotonic()
+        if current < _TRIM_NEXT_AT:
+            return
+        _TRIM_NEXT_AT = current + _TRIM_INTERVAL_SEC
+        try:
+            _trim_runs()
+        finally:
+            _TRIM_NEXT_AT = time.monotonic() + _TRIM_INTERVAL_SEC
+    finally:
+        _TRIM_SWEEP_LOCK.release()
+
+
+def _retention_refs(conn, ids):
+    from sqlalchemy import text
+    binds = {f'id{i}': rid for i, rid in enumerate(ids)}
+    keys = ', '.join(':' + key for key in binds)
+    refs = {str(r[0]) for r in conn.execute(text(f'SELECT run_id FROM run_admissions WHERE run_id IN ({keys})'), binds)}
+    refs.update(str(r[0]) for r in conn.execute(text(f"SELECT json_extract(payload, '$.derived_from') FROM app_regression_runs WHERE json_extract(payload, '$.derived_from') IN ({keys})"), binds))
+    refs.update(str(r[0]) for r in conn.execute(text(f"SELECT tasks.key FROM agent_workflows, json_each(state, '$.task_contexts') AS tasks WHERE tasks.key IN ({keys})"), binds))
+    return refs
+
+
+def _retention_unresolved(raw, json_kind):
+    # Missing legacy metadata and explicit non-objects are not deletion evidence.
+    if json_kind != 'object':
+        return True
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(value, dict):
+            return True
+        # run_write_safety.merge defines the ledger states; only these terminal
+        # states settle entries. Empty objects contain no recorded write intent.
+        return any(not isinstance(entry, dict)
+                   or entry.get('state') not in {'settled', 'recovered'}
+                   for entry in value.values())
+    except (ValueError, TypeError, AttributeError):
+        return True
 
 
 def _trim_runs(keep: int = _KEEP_RUNS) -> None:
     from sqlalchemy import text
-
     from mino_nexus.core.database import engine, ensure_db
-
+    global _TRIM_CURSOR
     ensure_db()
+    order = "SELECT run_id FROM app_regression_runs WHERE status NOT IN ('running', 'queued') ORDER BY started_at ASC, run_id ASC LIMIT :extra"
     with engine.connect() as conn:
-        total = int(conn.execute(text("SELECT COUNT(*) FROM app_regression_runs")).scalar() or 0)
+        total = int(conn.execute(text('SELECT COUNT(*) FROM app_regression_runs')).scalar() or 0)
         extra = total - int(keep)
         if extra <= 0:
+            _TRIM_CURSOR = 0
             return
-        old = conn.execute(
-            text("SELECT run_id, payload FROM app_regression_runs WHERE status NOT IN ('running', 'queued') ORDER BY started_at ASC LIMIT :n"),
-            {"n": extra},
-        ).fetchall()
-        from mino_nexus.casework.run_write_safety import unresolved
-        referenced = {str(row[0]) for row in conn.execute(text("SELECT run_id FROM run_admissions"))}
-        referenced.update(str(row[0]) for row in conn.execute(text("SELECT json_extract(payload, '$.derived_from') FROM app_regression_runs WHERE json_extract(payload, '$.derived_from') IS NOT NULL")))
-        referenced.update(str(row[0]) for row in conn.execute(text("SELECT tasks.key FROM agent_workflows, json_each(state, '$.task_contexts') AS tasks")))
-        ids = [str(r[0]) for r in old if r and r[0] and str(r[0]) not in referenced and not unresolved(_parse_payload(r[1]))]
+        offset = _TRIM_CURSOR if _TRIM_CURSOR < extra else 0
+        rows = conn.execute(text("SELECT run_id, json_extract(payload, '$.write_safety'), json_type(payload, '$.write_safety') FROM app_regression_runs WHERE status NOT IN ('running', 'queued') ORDER BY started_at ASC, run_id ASC LIMIT :limit OFFSET :offset"),
+            {'limit': min(_TRIM_BATCH, extra - offset), 'offset': offset}).fetchall()
+        _TRIM_CURSOR = offset + len(rows) if rows and offset + len(rows) < extra else 0
+        if not rows:
+            return
+        refs = _retention_refs(conn, [str(row[0]) for row in rows])
+        ids = [str(row[0]) for row in rows if str(row[0]) not in refs and not _retention_unresolved(row[1], row[2])]
         if not ids:
             return
-        binds = {f"id{i}": rid for i, rid in enumerate(ids)}
-        placeholders = ", ".join(f":id{i}" for i in range(len(ids)))
-        conn.execute(text(f"DELETE FROM app_regression_runs WHERE run_id IN ({placeholders})"), binds)
+        # End the read snapshot before taking an independent immediate transaction.
+        conn.rollback()
+        conn.exec_driver_sql('PRAGMA busy_timeout=0')
         conn.commit()
-    for rid in ids:
-        _LIVE.pop(rid, None)
+        if not _LOCK.acquire(blocking=False):
+            return
+        try:
+            # Maintenance must not wait for a writer while holding the run lock.
+            conn.execute(text('BEGIN IMMEDIATE'))
+            current_extra = int(conn.execute(text('SELECT COUNT(*) FROM app_regression_runs')).scalar() or 0) - int(keep)
+            if current_extra <= 0:
+                conn.rollback()
+                return
+            binds = {f'id{i}': rid for i, rid in enumerate(ids)}
+            keys = ', '.join(':' + key for key in binds)
+            fresh = conn.execute(text(f"SELECT run_id, json_extract(payload, '$.write_safety'), json_type(payload, '$.write_safety') FROM app_regression_runs WHERE run_id IN ({keys}) AND run_id IN ({order})"), {**binds, 'extra': current_extra}).fetchall()
+            refs = _retention_refs(conn, [str(row[0]) for row in fresh]) if fresh else set()
+            deleted = [str(row[0]) for row in fresh if str(row[0]) not in refs and not _retention_unresolved(row[1], row[2])]
+            if deleted:
+                values = {f'd{i}': rid for i, rid in enumerate(deleted)}
+                placeholders = ', '.join(':' + key for key in values)
+                conn.execute(text(f'DELETE FROM app_regression_runs WHERE run_id IN ({placeholders})'), values)
+            conn.commit()
+            for rid in deleted:
+                _LIVE.pop(rid, None)
+            if _TRIM_CURSOR:
+                _TRIM_CURSOR = max(0, _TRIM_CURSOR - len(deleted))
+        finally:
+            _LOCK.release()
 
 
 def _run_row(row: dict) -> Any:
@@ -629,7 +706,6 @@ def put(doc: dict[str, Any]) -> dict[str, Any]:
         _LIVE[str(doc.get("run_id") or rid)] = doc
         if not task_is_live(doc) or doc.get("cancel_requested"):
             _RESOURCE_CHANGED.notify_all()
-        _trim_runs()
         trimmed = time.perf_counter()
     result = copy.deepcopy(doc)
     finished = time.perf_counter()
@@ -641,7 +717,7 @@ def put(doc: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def wait_for_resource_group(run_id: str, group: str) -> dict[str, Any] | None:
+def wait_for_resource_group(run_id: str, group: str, *, wait=True) -> dict[str, Any] | None:
     """Claim a queued group without changing its task or execution unit identity."""
     from sqlalchemy import text
     from mino_nexus.core.database import session_scope
@@ -695,6 +771,8 @@ def wait_for_resource_group(run_id: str, group: str) -> dict[str, Any] | None:
                 return None
             if acquired:
                 return current
+            if not wait:
+                return None
             _RESOURCE_CHANGED.wait(timeout=wait_seconds(current, current_entry))
 
 

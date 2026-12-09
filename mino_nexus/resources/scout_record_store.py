@@ -335,6 +335,15 @@ def save_resource_stop(session_id: str, proof: dict[str, Any]) -> dict[str, Any]
         return _view(row)
 
 
+def _schedule_reconciliation(db, task_id, *, wake=False):
+    from mino_nexus.models.run import AppRegressionRun
+    from mino_nexus.resources.run_reconciliation import ensure_in_transaction
+    task = db.get(AppRegressionRun, task_id)
+    if task is not None:
+        ensure_in_transaction(db, {**task.payload, "run_id": task_id,
+            "owner_user_id": task.owner_user_id, "status": task.status}, wake=wake)
+
+
 def register(*, node_id: str, payload: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     owner = require_user_id()
     sid = str(payload.get("session_id") or "")
@@ -351,15 +360,18 @@ def register(*, node_id: str, payload: dict[str, Any], context: dict[str, Any]) 
             if previous.owner_user_id != owner or previous.node_id != node_id or previous.payload != frozen:
                 raise ValueError("record_submission_conflict")
             return _view(previous)
-        saved = deepcopy(context)
+        saved = {**deepcopy(context), "registered_at": _now()}
         if saved.get("scoped_store"):
             saved["submission_fence"] = {"generation": 0, "outstanding": False}
+        else:
+            saved["legacy_never_submitted"] = True
         row = ScoutRecord(session_id=sid, attempt_id=attempt, task_id=task, owner_user_id=owner,
                           node_id=node_id, case_id=str(payload.get("case_id") or ""), sn=str(payload.get("sn") or ""),
                           status="queued", summary_version=0, cancel_requested=False,
                           payload=frozen, context=saved, summary={}, updated_at=_now())
         db.add(row)
         db.flush()
+        _schedule_reconciliation(db, task)
         return _view(row)
 
 
@@ -404,8 +416,39 @@ def begin_scoped_submission(session_id: str, store_id: str) -> int | None:
                 or fence.get("outstanding") is not False or type(fence.get("generation")) is not int):
             return None
         generation = fence["generation"] + 1
-        row.context = {**context, "submission_fence": {"generation": generation, "outstanding": True}}
+        row.context = {**context, "submission_fence": {"generation": generation, "outstanding": True},
+                       "last_submission_intent": {"generation": generation, "at": _now(), "record_store_id": store_id}}
         return generation
+
+
+def begin_legacy_submission(session_id: str) -> int | None:
+    """Consume the new admission's local send permission before network I/O."""
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(ScoutRecord, session_id)
+        if row is None or row.owner_user_id != require_user_id():
+            raise PermissionError("record_not_found")
+        context = row.context or {}
+        if (context.get("scoped_store") or context.get("legacy_never_submitted") is not True
+                or row.summary_version or row.status in TERMINAL or row.cancel_requested):
+            return None
+        generation = int(context.get("legacy_submission_generation") or 0) + 1
+        row.context = {**context, "legacy_never_submitted": False, "legacy_submission_generation": generation,
+                       "last_submission_intent": {"generation": generation, "at": _now()}}
+        return generation
+
+
+def acknowledge_legacy_deferral(session_id: str, generation: int) -> None:
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(ScoutRecord, session_id)
+        if row is None or row.owner_user_id != require_user_id():
+            raise PermissionError("record_not_found")
+        context = row.context or {}
+        if (not context.get("scoped_store") and not row.summary_version and row.status not in TERMINAL
+                and context.get("legacy_submission_generation") == generation
+                and context.get("legacy_never_submitted") is False):
+            row.context = {**context, "legacy_never_submitted": True}
 
 
 def acknowledge_scoped_deferral(session_id: str, generation: int) -> None:
@@ -569,10 +612,18 @@ def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) ->
         if verification:
             confirm(db, row, summary, terminal=status in TERMINAL)
             db.flush()
+        advanced = version > row.summary_version
+        if ((row.context or {}).get("receipt_observation") or {}).get("summary_version") != version:
+            row.context = {**(row.context or {}), "receipt_observation": {
+                "source": "authenticated_scout", "summary_version": version, "observed_at": _now(),
+                "execution_started": summary.get("execution_started"),
+                "execution_stopped": summary.get("execution_stopped"), "sealed": summary.get("sealed")}}
+            db.flush()
         db.execute(update(ScoutRecord).where(ScoutRecord.session_id == sid, ScoutRecord.summary_version <= version)
                    .values(status=status, summary_version=version, summary=summary, updated_at=_now()))
         db.flush()
         db.expire(row)
+        _schedule_reconciliation(db, row.task_id, wake=advanced)
         return _view(row)
 
 
@@ -586,10 +637,12 @@ def request_cancel(task_id: str) -> list[dict[str, Any]]:
                 row.cancel_requested = True
                 row.updated_at = _now()
         db.flush()
+        _schedule_reconciliation(db, task_id, wake=True)
         return [_view(row) for row in rows]
 
 
-def reject_unstarted(session_id: str, reason_code: str, *, status: str = "blocked") -> dict[str, Any]:
+def reject_unstarted(session_id: str, reason_code: str, *, status: str = "blocked",
+                     admission_receipt: dict[str, Any] | None = None) -> dict[str, Any]:
     """Persist an explicit admission rejection, never a transport timeout."""
     owner = require_user_id()
     with session_scope() as db:
@@ -602,6 +655,12 @@ def reject_unstarted(session_id: str, reason_code: str, *, status: str = "blocke
         if (row.context or {}).get("scoped_store") and (
                 ((row.context or {}).get("submission_fence") or {}).get("outstanding") is not False):
             return _view(row)
+        row.context = {**(row.context or {}), "admission_resolution": {
+            "source": "scout_admission_fence" if admission_receipt else "nexus_admission",
+            "reason_code": reason_code, "at": _now(),
+            "receipt": {key: deepcopy(admission_receipt[key]) for key in (
+                "decision", "reason_code", "task_id", "session_id", "attempt_id", "owner_user_id", "record_store_id")
+                if key in admission_receipt} if admission_receipt else None}}
         row.status = status
         row.summary = {key: row.payload.get(key, "") for key in (
             "task_id", "run_id", "session_id", "attempt_id", "owner_user_id", "case_id", "sn")}
@@ -626,36 +685,43 @@ def settle_resources(record: dict[str, Any]) -> bool:
     """A sealed worker result can release its exact resource epoch after server downtime."""
     if record["status"] not in TERMINAL or not record["summary"].get("sealed"):
         return False
-    from mino_nexus.models.execution_resource import ExecutionResource
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.records.write_state import unresolved
-    from mino_nexus.resources.accounts.admission import release_predeclared
-    account_released = False
+    from mino_nexus.resources import resource_settlement as settlement
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         latest = db.get(ScoutRecord, record["session_id"])
-        if latest is None or latest.owner_user_id != record["owner_user_id"] or latest.status not in TERMINAL:
+        if latest is None or any(getattr(latest, key) != record.get(key) for key in (
+                "task_id", "owner_user_id", "attempt_id", "node_id", "sn", "summary_version")):
             return False
         current = _view(latest)
         if not release_evidence_confirmed(current):
             return False
-        request = current["context"].get("resource_request") or {}
-        if not request:
+        if (latest.context or {}).get("resource_resolution", {}).get("state") == "released":
             return False
-        run = db.get(AppRegressionRun, current["task_id"])
-        # Expiry alone is not an unknown write when this exact attempt has a
-        # sealed, safe result. Actual pending/isolated write intents still win.
-        isolated = bool(unresolved(run.payload if run else {}, current["sn"]))
-        for key, epoch in (request.get("resource_epochs") or {}).items():
-            row = db.get(ExecutionResource, key)
-            if (row is None or row.epoch != epoch or row.attempt_id != request.get("attempt_id")
-                    or row.run_id != current["task_id"] or row.owner_user_id != current["owner_user_id"]):
-                continue
-            row.state = "isolated" if isolated else "released"
-            if not isolated:
-                row.expires_at = 0
-                account_released = release_predeclared(db, row) or account_released
-    return account_released
+        run = db.get(AppRegressionRun, latest.task_id)
+        if run is None or run.owner_user_id != latest.owner_user_id:
+            return False
+        if not current["context"].get("resource_request"):
+            return False  # Legacy task-level settlement owns unfenced auxiliary leases.
+        try:
+            rows = settlement.record_scope(db, latest)
+        except ValueError:
+            return False
+        if unresolved(run.payload or {}, current["sn"]):
+            for resource in rows:
+                if resource.state != "released":
+                    resource.state = "isolated"
+            return False
+        scope = settlement.capture(db, run=run, resources=rows,
+            aliases={latest.task_id, latest.session_id, latest.attempt_id}, indexed=[latest],
+            sns={latest.sn}, auxiliary=False, whole_task=False)
+        resolution = settlement.commit(db, scope, actor=latest.owner_user_id,
+            verification_kind="verified_attempt_stop", request_id="attempt:" + latest.session_id,
+            evidence={"session_id": latest.session_id, "attempt_id": latest.attempt_id,
+                      "node_id": latest.node_id, "summary_version": latest.summary_version})
+        latest.context = {**latest.context, "resource_resolution": resolution}
+        return bool(resolution["account_leases_released"])
 
 
 def _terminal_scan_page(
@@ -742,3 +808,50 @@ def sealed_task_ids_for_node(node_id: str, *, after: str = '', limit: int = 100)
             ScoutRecord.owner_user_id == owner, ScoutRecord.status.in_(TERMINAL), ScoutRecord.task_id > after)
             .distinct().order_by(ScoutRecord.task_id).limit(limit).all())
         return [row[0] for row in rows]
+
+
+def execution_trace(record: dict[str, Any]) -> dict[str, Any]:
+    """Expose confirmed lifecycle facts independently of projected case status."""
+    context, summary = record.get("context") or {}, record.get("summary") or {}
+    fence = context.get("submission_fence") or {}
+    never_sent = (fence.get("outstanding") is False if context.get("scoped_store")
+                  else context.get("legacy_never_submitted") is True)
+    intent, observation = context.get("last_submission_intent") or {}, context.get("receipt_observation") or {}
+    resolved = bool(context.get("admission_resolution"))
+    accepted = observation.get("source") == "authenticated_scout"
+    terminal = record.get("status") in TERMINAL and summary.get("sealed") is True
+    started = summary.get("execution_started")
+    return {
+        "registration": {"state": "persisted", "at": context.get("registered_at")},
+        "submission": {"state": ("deferred_not_accepted" if intent else "not_submitted") if never_sent
+                                else "send_intent_persisted" if intent else "unknown",
+                       "generation": intent.get("generation"), "at": intent.get("at")},
+        "acceptance": {"state": "record_confirmed" if accepted else "admission_rejected" if resolved else "unknown",
+                       "source": observation.get("source") if accepted else
+                                 context["admission_resolution"].get("source") if resolved else None},
+        "execution": {"state": "started" if started == "yes" else "not_started" if started == "no" and terminal else "unknown",
+                      "started_at": summary.get("started_at")},
+        "stop": {"state": "confirmed" if stop_evidence_confirmed(record) or manually_closed(record) else "unconfirmed"},
+        "result": {"state": "sealed_receipt" if terminal and accepted else "local_admission_resolution" if resolved else
+                   "legacy_sealed_receipt" if terminal else "unconfirmed", "summary_version": record.get("summary_version")},
+        "verification": deepcopy(context.get("receipt_verification") or {}),
+        "resource_reusability": "requires_separate_epoch_and_lease_settlement",
+    }
+
+
+def orphaned_receipts(*, after: str = '', limit: int = 4) -> list[dict[str, Any]]:
+    """Find open receipts hidden by cancellation or a terminal case projection."""
+    from mino_nexus.models.run import AppRegressionRun
+    with session_scope() as db:
+        rows = (db.query(ScoutRecord).join(AppRegressionRun, AppRegressionRun.run_id == ScoutRecord.task_id)
+                .filter(ScoutRecord.status.in_(['queued', 'running']),
+                        AppRegressionRun.status.in_(['queued', 'running']),
+                        ScoutRecord.owner_user_id == AppRegressionRun.owner_user_id,
+                        ScoutRecord.session_id > after,
+                        text("""(json_extract(app_regression_runs.payload, '$.cancel_requested') = 1
+                          OR EXISTS (SELECT 1 FROM json_each(app_regression_runs.payload, '$.cases') c
+                             WHERE (json_extract(c.value, '$.report_run_id') = scout_record_index.session_id
+                                OR json_extract(c.value, '$.session_id') = scout_record_index.session_id)
+                               AND json_extract(c.value, '$.status') NOT IN ('pending','queued','running')))"""))
+                .order_by(ScoutRecord.session_id).limit(limit).all())
+        return [_view(row) for row in rows]

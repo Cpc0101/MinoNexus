@@ -11,9 +11,9 @@ params_schema:
   properties:
     section:
       type: string
-      enum: ["", routing, startup, execution, boundaries, reporting, workflow, knowledge, extensions, rules]
+      enum: ["", readiness, routing, startup, execution, boundaries, reporting, workflow, knowledge, extensions, rules]
       default: ""
-      description: "Read rules for the current stage, not the entire guide at once."
+      description: "Read rules for the current stage, or section=readiness for a 1-call snapshot of online Scouts, devices, and open tasks."
     topic:
       type: string
       description: "For section=extensions, read only the required topic, such as api or network_conditions."

@@ -234,6 +234,7 @@ BRIEF_BOUNDARIES = [
 
 
 GUIDE_SECTIONS = {
+    "readiness": ("readiness",),
     "routing": ("workflow_trigger", "routing_decision", "routing_precedence", "forbidden_fallbacks"),
     "startup": ("agent_execution", "startup_preflight"),
     "execution": ("execution_reuse", "agent_execution", "agent_workflow", "testing_plan"),
@@ -245,12 +246,114 @@ GUIDE_SECTIONS = {
 }
 
 
+def _readiness_snapshot() -> dict[str, Any]:
+    """Single-call owner-scoped snapshot of online Scouts, devices, and open tasks."""
+    from mino_nexus.contract.ownership import current_user_id
+
+    uid = ""
+    try:
+        uid = str(current_user_id() or "").strip()
+    except Exception:
+        uid = ""
+    scouts: list[dict[str, Any]] = []
+    devices: list[dict[str, Any]] = []
+    devices_by_platform: dict[str, int] = {}
+    try:
+        from mino_nexus.resources.node_registry import get_registry
+
+        for node in get_registry().nodes():
+            if not getattr(node, "alive", False):
+                continue
+            owner = str(getattr(node, "owner_user_id", "") or "").strip()
+            if uid and owner and owner != uid:
+                continue
+            node_devices = getattr(node, "devices", None) or {}
+            scouts.append({
+                "node_id": str(getattr(node, "node_id", "") or ""),
+                "version": str(getattr(node, "version", "") or ""),
+                "busy": bool(getattr(node, "busy", False)),
+                "draining": bool(getattr(node, "draining", False)),
+                "device_count": len(node_devices),
+            })
+            for sn, manifest in sorted(node_devices.items()):
+                platform = str(getattr(manifest, "platform", "") or "unknown")
+                devices_by_platform[platform] = devices_by_platform.get(platform, 0) + 1
+                if len(devices) < 12:
+                    devices.append({
+                        "sn": str(sn),
+                        "platform": platform,
+                        "node_id": str(getattr(node, "node_id", "") or ""),
+                        "online": True,
+                    })
+    except Exception:
+        pass
+
+    open_tasks: list[dict[str, Any]] = []
+    if uid:
+        try:
+            from mino_nexus.assistant import agent_tasks
+
+            rows = agent_tasks.listing(uid, limit=20, offset=0, detail="summary").get("items") or []
+            for row in rows:
+                status = str(row.get("reported_status") or row.get("status") or "")
+                if status in {"completed", "failed", "cancelled"}:
+                    continue
+                open_tasks.append({
+                    "task_id": str(row.get("task_id") or ""),
+                    "title": str(row.get("title") or "")[:80],
+                    "status": status,
+                    "phase": str(row.get("phase") or ""),
+                    "revision": row.get("revision"),
+                    "intent": str(row.get("intent") or ""),
+                })
+                if len(open_tasks) >= 5:
+                    break
+        except Exception:
+            pass
+
+    held_resources: list[dict[str, Any]] = []
+    if uid:
+        try:
+            from mino_nexus.core.database import session_scope
+            from mino_nexus.models.execution_resource import ExecutionResource
+
+            with session_scope() as db:
+                held_rows = db.query(ExecutionResource).filter(
+                    ExecutionResource.owner_user_id == uid,
+                    ExecutionResource.state != "released",
+                ).limit(10).all()
+                for res in held_rows:
+                    held_resources.append({
+                        "resource_key": str(res.resource_key or ""),
+                        "run_id": str(res.run_id or ""),
+                        "sn": str(res.sn or ""),
+                        "state": str(res.state or ""),
+                    })
+        except Exception:
+            pass
+
+    return {
+        "section": "readiness",
+        "owner_scoped": bool(uid),
+        "online_scout_count": len(scouts),
+        "online_scouts": scouts[:10],
+        "devices_by_platform": devices_by_platform,
+        "devices": devices,
+        "open_agent_tasks": open_tasks,
+        "held_resource_count": len(held_resources),
+        "held_resources": held_resources,
+        "workbench": _workbench(),
+    }
+
+
 def agent_guide(detail: str = "brief", section: str = "", topic: str = "") -> dict[str, Any]:
     detail = str(detail or "brief").strip().lower()
     if detail not in {"brief", "full"}:
         raise ValueError("invalid_agent_guide_detail")
     if section not in {"", "rules", *GUIDE_SECTIONS} or (topic and section != "extensions"):
         raise ValueError("invalid_agent_guide_section")
+    if section == "readiness":
+        return _readiness_snapshot()
     if section == "rules":
         from mino_nexus.assistant.agent_contract import FULL_AGENT_INSTRUCTIONS
         return {"section": section, "rules": FULL_AGENT_INSTRUCTIONS}
@@ -269,18 +372,18 @@ def _brief(full: dict[str, Any]) -> dict[str, Any]:
     knowledge = full.get("knowledge_capabilities") or {}
     return {
         "native_case_first": NATIVE_CASE_FIRST_POLICY, "detail": "brief", "sections": list(GUIDE_SECTIONS) + ["rules"],
-        "detail_hint": "按section读当前阶段；extensions再指定topic。tool_search先查名称，再按name取一个schema，用tool_invoke调用。缓存schema_hash；不展开全集。",
+        "detail_hint": "按section读当前阶段；section=readiness一次查在线节点/设备/未完成任务；tool_search先查名再取schema并缓存schema_hash。",
         "trigger": full.get("trigger"), "workflow_trigger": full.get("workflow_trigger"),
         "execution_reuse": full.get("execution_reuse"),
-        "context_budget": "每会话一次brief，按需section。task_snapshot(summary) → task_wait(version)；有变化再分页取证，无变化不重读原文/日志，不重放写。",
+        "context_budget": "每会话一次brief，按需section。task_snapshot→task_wait(version)；无变化不重读日志，不重放写。",
         "environment_boundary": {
             "canonical_endpoint": "https://nexus.minocc.top/mcp",
-            "scope": "Nexus是云端；不读本地Nexus、Codex鉴权/历史、密钥或浏览器状态，不探测私网/开发端口。401走onboarding修OAuth，不替换数据源。"},
+            "scope": "Nexus仅云端；不读本地Nexus、客户端鉴权/历史或浏览器状态，不探私网端口。401走onboarding修OAuth。"},
         "usage_contract": contract,
-        "startup_preflight": "新明确QA且hooks当前/已信任时先显式--activate-startup-session保护预检空窗，不绑定/恢复工作流，核验当前task/workflow后显式--activate-session提升；无真实ID/可信hooks只作行为引导和可选exec审计。首个明确QA任务先check_updates.py和路由检查，安装/更新要确认；然后本guide。多步任务agent_task_start → commentary startup_message/board_url（不能final）→ 同轮event(startup_delivered=true) → 核验当前workflow绑定并执行已授权下一步；exec不可等下一用户轮次，兼容传输让过程文字与下一tool call同响应；后续带原agent_task_id。",
-        "long_task_startup": "上报phase/next_action并核验归属；get/list/link/心跳不是推进或PASS。按当前范围持续执行至收尾或事实非最终检查点。可选更新拒绝不挡必需依赖核验；旧候选不挡新任务。已知ID用agent_task_get，查询按schema分页；429退避，未知写只读核对不重放。",
+        "startup_preflight": "新明确QA且hooks可信时先--activate-startup-session，核验workflow后--activate-session；首个QA先check_updates.py再本guide。多步任务agent_task_start→commentary发board_url→同轮event(startup_delivered=true)→继续推进；后续带原agent_task_id。",
+        "long_task_startup": "上报phase/next_action；get/list/link/心跳不算推进或PASS。持续推进至收尾或非最终检查点；429退避，未知写只读核对不重放。",
         "agent_workflow": {"contract": BRIEF_WORKFLOW_CONTRACT},
-        "visible_receipts": {"per_case": "testing_plan逐条证据留Workbench，对话发批次摘要、异常和报告链接；legacy按receipt_id去重发完整回执。接单/动作/静态检查不是PASS。未知证据保留未知。"},
+        "visible_receipts": {"per_case": "testing_plan逐条证据留Workbench，对话发批次摘要与报告链接；接单/动作/静态检查不是PASS。"},
         "knowledge_capabilities": {key: knowledge.get(key) for key in ("available", "missing")},
         "workbench": full.get("workbench"),
     }

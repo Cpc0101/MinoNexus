@@ -1,0 +1,76 @@
+name: Inspect immutable release baseline
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-tencent-nexus
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Configure authenticated metadata inspection
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
+          TENCENT_HOST: ${{ vars.TENCENT_HOST }}
+          HOST_FINGERPRINT: ${{ vars.TENCENT_HOST_KEY_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/release-inspect
+          chmod 0600 ~/.ssh/release-inspect
+          ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > ~/.ssh/known_hosts
+          test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk 'NR == 1 {print $2}')" = "$HOST_FINGERPRINT"
+      - name: Inspect images, retained recovery media and static roots without stopping services
+        env:
+          TENCENT_HOST: ${{ vars.TENCENT_HOST }}
+          TENCENT_USER: ${{ vars.TENCENT_USER }}
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/release-inspect -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" python3 - > baseline.json <<'PY'
+          import datetime, json, pathlib, subprocess, urllib.request
+          def run(args):
+              return subprocess.check_output(args, text=True, timeout=30).strip()
+          container = json.loads(run(['docker', 'inspect', 'mino-production-nexus-1']))[0]
+          image = json.loads(run(['docker', 'image', 'inspect', container['Image']]))[0]
+          labels = image.get('Config', {}).get('Labels') or {}
+          result = {'observed_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              'read_only': True, 'service_restarted': False,
+              'runtime': {'container_id': container['Id'], 'image_reference': container['Config']['Image'],
+                  'image_id': container['Image'], 'repo_digests': image.get('RepoDigests', []),
+                  'source_labels': {k: v for k, v in labels.items() if k in
+                      ('org.opencontainers.image.revision', 'org.opencontainers.image.version')},
+                  'state': container['State']['Status'], 'started_at': container['State']['StartedAt'],
+                  'restarts': container['RestartCount'], 'health': container['State'].get('Health', {}).get('Status'),
+                  'volume': [m['Name'] for m in container['Mounts'] if m['Destination'] == '/data']},
+              'retained_images': run(['docker', 'image', 'ls', '--no-trunc', '--format',
+                  '{{.Repository}}:{{.Tag}} {{.ID}}', 'hkccr.ccs.tencentyun.com/mino/mino-nexus']).splitlines(),
+              'disk': run(['df', '-Pk', '/']), 'static_roots': {}}
+          workdir = (container['Config'].get('Labels') or {}).get('com.docker.compose.project.working_dir')
+          if workdir:
+              backups = pathlib.Path(workdir) / 'backups'
+              result['recovery_media'] = [{'name': p.name, 'bytes': p.stat().st_size}
+                  for p in sorted(backups.glob('*'), key=lambda p: p.stat().st_mtime, reverse=True)[:20]
+                  if p.is_file()]
+          for name in ['mino-workbench', 'mino-homepage', 'scout-release']:
+              path = pathlib.Path('/var/www') / name
+              result['static_roots'][name] = str(path.resolve())
+          for name, url in [('health', 'https://nexus.minocc.top/health'),
+              ('identity', 'https://nexus.minocc.top/sys/server_info'),
+              ('workbench', 'https://workbench.minocc.top/BUILD.json'),
+              ('scout', 'https://nexus.minocc.top/scout-release/manifest.json')]:
+              with urllib.request.urlopen(url, timeout=20) as response:
+                  value = json.load(response)
+              if name in ('workbench', 'scout'):
+                  value = {k: value[k] for k in ['version', 'build_id', 'source_commit'] if k in value}
+              result[name] = value
+          print(json.dumps(result, indent=2))
+          PY
+          cat baseline.json
+      - uses: actions/upload-artifact@v5
+        with:
+          name: production-release-baseline
+          path: baseline.json
+          if-no-files-found: error

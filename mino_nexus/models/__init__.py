@@ -62,6 +62,7 @@ from mino_nexus.models.project_member import ProjectMember
 from mino_nexus.models.project import App, Project
 from mino_nexus.models.project_pool_config import ProjectPoolConfig
 from mino_nexus.models.run import AppRegressionRun
+from mino_nexus.models.run_reconciliation import RunReconciliation
 from mino_nexus.models.session_event import SessionEvent, SessionMeta
 from mino_nexus.models.settings import Settings
 from mino_nexus.models.token import InstallToken, NodeCredential

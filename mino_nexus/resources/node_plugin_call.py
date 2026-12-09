@@ -80,7 +80,7 @@ def _plugin_result(
             result = await result
         return result
 
-    result = _run_sync(_once())
+    result = _run_sync(_once(), timeout=float(timeout) + 6.0)
     if result is None:
         raise PluginCallError("节点未应答")
     status = getattr(getattr(result, "status", None), "value", None) or getattr(result, "status", "")

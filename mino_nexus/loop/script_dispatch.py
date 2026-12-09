@@ -245,7 +245,7 @@ def dispatch_script_case(
                             app_id, project_id=project_id,
                         ), "package": package, "surface": ctx.env_surface},
                     )
-                    result = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=budget))
+                    result = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=budget), timeout=budget + 1.0)
                     steps = list(admission.steps)
                     if result is None:
                         status, summary, reason_code, failure_stage = "fail", "节点没有返回脚本结果", "script_no_result", "run"
@@ -396,7 +396,7 @@ def list_requirement_scripts(
         timeout_sec=timeout,
         executor_order=[],
     )
-    result = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=timeout))
+    result = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=timeout), timeout=timeout + 1.0)
     if result is None:
         raise ValueError("节点没有返回需求目录")
     raw_status = getattr(getattr(result, "status", None), "value", None) or getattr(result, "status", "")
@@ -499,7 +499,7 @@ def resolve_script_revision(*, sn, platform, repo_url, branch, revision='', run_
         raise ValueError(reason or 'script_revision_node_unavailable')
     request = P.Execute(run_id=run_id, step_idx=-1, sn=sn, platform=platform, capability_id='script.resolve',
         params={'repo_url': repo_url, 'branch': branch, 'revision': revision}, timeout_sec=200)
-    response = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=200))
+    response = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=200), timeout=201.0)
     if response is None or response.status != P.EventStatus.PASS:
         raise ValueError('formal_script_revision_unresolved')
     data = dict(response.data or {})

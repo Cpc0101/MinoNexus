@@ -49,7 +49,7 @@ def _call(node, capability, params, *, run_id="", sn="", platform="", timeout=15
                 capability_id=capability, params=params, timeout_sec=timeout,
             ),
             timeout=timeout,
-        ))
+        ), timeout=timeout + 1.0)
     except Exception as exc:
         raise DebugCallError("debug_transport_timeout", str(exc), transport=True) from exc
     if response is None or not isinstance(response, P.Result):

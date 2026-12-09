@@ -24,16 +24,22 @@ def status(task_id):
             "sn": r.sn, "state": r.state, "epoch": r.epoch, "expires_at": r.expires_at,
             "expired": r.expires_at <= time.time()} for r in db.query(ExecutionResource).filter_by(run_id=task_id, owner_user_id=row.owner_user_id).all()]
         isolated = bool(actions) or any(r["state"] == "isolated" or r["state"] == "held" and r["expired"] for r in resources)
-        missing = []
-        if (isolated and not actions) or any(not a["stop_confirmed"] for a in actions):
-            missing.append("stop_evidence_required")
-        if isolated:
-            missing.append("resource_reset_verification_required")
         from mino_nexus.models.scout_record import ScoutRecord
         indexed = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=row.owner_user_id).all()
         baseline_review_available = bool(indexed) and bool(row.finished_at) and row.status not in {"running", "queued"} and all(
             (record.payload or {}).get("platform") == "web" for record in indexed)
-        return {"baseline_review_available": baseline_review_available, "resource_resolution": doc.get("resource_resolution"),
+        from mino_nexus.resources.resource_recovery_status import inspect
+        recovery = inspect(db, row)
+        isolated = isolated or recovery["resource_isolated"]
+        reasons = set(recovery["blocking_reasons"])
+        missing = []
+        if reasons.intersection({"original_attempt_evidence_required", "original_receipt_verification_required",
+                                 "original_stop_evidence_required"}) or any(not a["stop_confirmed"] for a in actions):
+            missing.append("stop_evidence_required")
+        if actions:
+            missing.append("resource_reset_verification_required")
+        missing.extend(sorted(reasons.intersection({"resource_generation_mismatch", "account_lease_binding_mismatch"})))
+        return {"resource_recovery": recovery, "baseline_review_available": baseline_review_available, "resource_resolution": doc.get("resource_resolution"),
             "task_id": task_id, "resource_isolated": isolated, "actions": actions, "resources": resources,
             "missing_evidence": missing, "business_result_unchanged": True,
             "reconciliation_count": len(doc.get("write_reconciliation") or {})}

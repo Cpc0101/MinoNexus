@@ -112,7 +112,8 @@ def release_device_lease(sn: str, package_id: str, run_id: str, *, attempt_id: s
     with session_scope() as db:
         from sqlalchemy import text
         db.execute(text("BEGIN IMMEDIATE"))
-        if protected(rid, db=db, sn=s):
+        from mino_nexus.resources.resource_settlement import durable_release_block
+        if protected(rid, db=db, sn=s) or durable_release_block(db, rid, s):
             return 0
         if attempt_id:
             from mino_nexus.models.execution_resource import ExecutionResource
@@ -149,7 +150,9 @@ def release_device_leases_for_run(run_id: str) -> int:
         rows = db.query(DeviceResourceLease).filter(DeviceResourceLease.run_id == rid).all()
         released = 0
         for row in rows:
-            if protected(rid, db=db, sn=str(row.sn or "")):
+            from mino_nexus.resources.resource_settlement import durable_release_block
+            if (protected(rid, db=db, sn=str(row.sn or "")) or
+                    durable_release_block(db, rid, str(row.sn or ""))):
                 continue
             db.delete(row)
             released += 1

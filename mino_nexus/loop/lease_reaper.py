@@ -1,8 +1,8 @@
-"""Terminal/expired lease reclamation with one auditable release per holder."""
+"""Expiry selects candidates; original stop evidence and epochs authorize settlement."""
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime
 import time
 from typing import Any
 
@@ -12,10 +12,6 @@ TAG = "LeaseReaper"
 EXPIRED_LEASE_GRACE_SEC = 300.0
 REAP_INTERVAL_SEC = 30.0
 _LAST_REAP_AT = 0.0
-
-
-def _iso_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _expiry(lease: dict[str, Any]) -> float | None:
@@ -35,106 +31,31 @@ def _aliases(task_id: str, session_ids: set[str]) -> set[str]:
     return {str(value) for value in (task_id, *session_ids) if str(value or "")}
 
 
-def _existing_release_log(db, *, account_id: str, lease_run_id: str, task_id: str):
-    from mino_nexus.models.resource_ops import ResourceAllocationLog
-
-    query = db.query(ResourceAllocationLog).filter_by(action="lease_release", account_id=account_id)
-    rows = query.order_by(ResourceAllocationLog.id.desc()).all()
-    for row in rows:
-        detail = row.detail_json if isinstance(row.detail_json, dict) else {}
-        if str(detail.get("lease_run_id") or "") == lease_run_id and str(row.run_id or "") == task_id:
-            return row
-    return None
-
-
 def _release_in_transaction(db, *, task_id: str, aliases: set[str], projects: set[str], actor: str,
                             reason: str, request_id: str, verification_kind: str,
                             preserve_write_isolation: bool) -> dict[str, Any]:
-    from mino_nexus.models.pool_account import PoolAccount
-    from mino_nexus.models.resource_ops import DeviceResourceLease, ResourceAllocationLog
-    from mino_nexus.models.device_reservation import DeviceReservation
     from mino_nexus.models.execution_resource import ExecutionResource
+    from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.models.scout_record import ScoutRecord
-    from mino_nexus.resources.project_env import account_ident
+    from mino_nexus.resources import resource_settlement as settlement
+    from mino_nexus.loop.scout_resource_resolution import _owns_epoch, _never_dispatched
 
-    released_accounts: list[str] = []
-    released_devices: list[str] = []
-    released_leases = 0
-    released_reservations = 0
-    resolution = {
-        "state": "released",
-        "verification_kind": verification_kind,
-        "actor": actor,
-        "reason": "operator_force_release" if verification_kind == "operator_force_release" else verification_kind,
-        "reason_text": reason,
-        "request_id": request_id,
-        "historical_outcome_preserved": True,
-        "automatic_replay_allowed": False,
-        "business_result_unchanged": True,
-        "write_isolation_preserved": preserve_write_isolation,
-        "resolved_at": _iso_now(),
-    }
-
-    accounts = []
-    if projects:
-        accounts = db.query(PoolAccount).filter(PoolAccount.project_id.in_(projects)).all()
-    for account in accounts:
-        lease = dict(account.lease or {}) if isinstance(account.lease, dict) else {}
-        lease_run_id = str(lease.get("run_id") or "").strip()
-        if not lease_run_id or lease_run_id not in aliases:
-            continue
-        ident = account_ident({"id": account.id, "phone": account.phone, "email": account.email,
-                               "username": account.username, "display_name": account.display_name})
-        message = f"强制释放账号租约: {reason}" if verification_kind == "operator_force_release" else f"回收过期账号租约: {reason}"
-        if _existing_release_log(db, account_id=account.id, lease_run_id=lease_run_id, task_id=task_id) is None:
-            db.add(ResourceAllocationLog(
-                project_id=account.project_id,
-                account_id=account.id,
-                account_ident=ident,
-                run_id=task_id,
-                case_id=str(lease.get("case_id") or "")[:80],
-                sn=str(lease.get("sn") or "")[:64],
-                env=str(lease.get("env") or account.env or "")[:32],
-                action="lease_release",
-                created_at=_iso_now(),
-                message=message[:500],
-                detail_json={
-                    "reason": resolution["reason"],
-                    "reason_text": reason[:500],
-                    "actor": actor,
-                    "request_id": request_id,
-                    "lease_run_id": lease_run_id,
-                    "verification_kind": verification_kind,
-                    "historical_outcome_preserved": True,
-                    "automatic_replay_allowed": False,
-                },
-            ))
-        account.lease, account.updated_at = {}, int(time.time())
-        released_accounts.append(account.id)
-    resolution["account_leases_released"] = released_accounts
-
-    for resource in db.query(ExecutionResource).filter(ExecutionResource.run_id == task_id).all():
-        if resource.state != "released":
-            resource.epoch += 1
-            resource.state, resource.expires_at = "released", 0
-            released_devices.append(resource.resource_key)
-    resolution["device_resources_released"] = released_devices
-
-    leases = db.query(DeviceResourceLease).filter(DeviceResourceLease.run_id.in_(aliases)).all()
-    for lease in leases:
-        db.delete(lease)
-        released_leases += 1
-    reservations = db.query(DeviceReservation).filter(DeviceReservation.run_id.in_(aliases)).all()
-    for reservation in reservations:
-        db.delete(reservation)
-        released_reservations += 1
-    resolution["device_leases_released"] = released_leases
-    resolution["device_reservations_released"] = released_reservations
-
-    for record in db.query(ScoutRecord).filter_by(task_id=task_id).all():
-        context = dict(record.context or {})
-        context["resource_resolution"] = deepcopy(resolution)
-        record.context = context
+    run = db.get(AppRegressionRun, task_id)
+    indexed = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=run.owner_user_id).all()
+    holdings = db.query(ExecutionResource).filter_by(run_id=task_id, owner_user_id=run.owner_user_id).all()
+    if any(row.state != "released" and not _owns_epoch(row, indexed)
+           and not _never_dispatched(row, indexed, run.payload) for row in holdings):
+        raise ValueError("resource_resolution_conflict")
+    scope = settlement.capture(db, run=run, resources=holdings, aliases=aliases, indexed=indexed)
+    resolution = settlement.commit(db, scope, actor=actor, verification_kind=verification_kind,
+        request_id=request_id, reason=verification_kind,
+        evidence={"reason": reason, "records": [{"session_id": row.session_id,
+            "attempt_id": row.attempt_id, "node_id": row.node_id, "summary_version": row.summary_version}
+            for row in indexed]})
+    resolution.update(reason=verification_kind, reason_text=reason, request_id=request_id,
+                      write_isolation_preserved=preserve_write_isolation)
+    for record in indexed:
+        record.context = {**(record.context or {}), "resource_resolution": deepcopy(resolution)}
     return resolution
 
 
@@ -177,7 +98,12 @@ def force_release_task_resources(task_id: str, *, reason: str, actor: str | None
             current = deepcopy(run.payload or {})
             if run_store.task_is_live(current) or not run.finished_at:
                 raise ValueError("task_still_running")
-            indexed = db.query(ScoutRecord).filter_by(task_id=rid).all()
+            prior = current.get("resource_resolution") or {}
+            if prior.get("state") == "released":
+                if prior.get("request_id") == request and prior.get("reason_text") != text_reason:
+                    raise ValueError("resource_settlement_request_conflict")
+                return {**run_store.to_task_json(current), "already_released": True}
+            indexed = db.query(ScoutRecord).filter_by(task_id=rid, owner_user_id=owner).all()
             from mino_nexus.resources import scout_record_store as records
             if not indexed or any(not records.release_evidence_confirmed(records.view(row)) for row in indexed):
                 raise ValueError("stop_evidence_required")
