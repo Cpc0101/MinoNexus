@@ -139,16 +139,31 @@ def _request_new(node_id, owner, opid, params):
         return public(row)
 
 
-def get(node_id, opid="", *, owner=None):
+def get(node_id, opid="", *, owner_user_id=None, owner=None):
+    if owner_user_id is not None and owner is not None and owner_user_id != owner:
+        raise HTTPException(404, "没有这个账号的更新操作")
+    owner_user_id = owner_user_id if owner_user_id is not None else owner
     from mino_nexus.resources.node_registry import get_registry
     live = get_registry().get_node(node_id)
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         hold(db, node_id)
+        if owner_user_id is not None:
+            owned_query = db.query(ScoutUpdate).filter_by(node_id=node_id)
+            if opid:
+                selected = owned_query.filter_by(operation_id=opid).first()
+            else:
+                selected = next((r for r in owned_query.order_by(ScoutUpdate.created_at.desc(), ScoutUpdate.operation_id).yield_per(100)
+                    if r.owner_user_id == owner_user_id), None)
+            if selected is None:
+                if opid:
+                    raise HTTPException(404, "没有这个账号和节点的更新操作")
+                return None
+            if selected.owner_user_id != owner_user_id:
+                raise HTTPException(404, "没有这个账号和节点的更新操作")
+            opid = selected.operation_id
         query = db.query(ScoutUpdate).filter_by(node_id=node_id)
         row = query.filter_by(operation_id=opid).first() if opid else query.order_by(ScoutUpdate.created_at.desc()).first()
-        if row and owner is not None and row.owner_user_id != owner:
-            raise HTTPException(404, "没有这个账号的更新操作")
         if opid and not row:
             raise HTTPException(404, "没有这个节点的更新操作")
         if not row:

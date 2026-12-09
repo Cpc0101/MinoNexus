@@ -515,7 +515,7 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
         scope = str(context.get("assistant_mutation_scope") or "")
         if scope:
             args["operation_id"] = hashlib.sha256(scope.encode()).hexdigest()[:32]
-    if spec.get("id") in {"scout.list", "scout.update", "scout.update_status", "scout.update_cancel"}:
+    if spec.get("id") in {"scout.list", "scout.update", "scout.update_status", "scout.update_cancel", "scout.update_diagnostics"}:
         if set(args) - set(props):
             return ToolOutcome(ok=False, status=400, summary="Scout 工具含不支持的参数；更新须指定固定 release_tag/build_id，仅使用节点配置的发布源，不接受任意下载地址。", tool_id=str(spec["id"]))
         node_id = args.get("node_id")

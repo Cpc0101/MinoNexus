@@ -1,4 +1,4 @@
-"""Durable, attempt-scoped verification holds for scoped Scout receipts."""
+"""Durable, attempt-scoped verification holds for Scout receipts."""
 from __future__ import annotations
 
 import time
@@ -40,9 +40,11 @@ def note(snapshot, *, reason=""):
             return False
         context = row.context or {}
         fence = context.get("submission_fence") or {}
-        if (not context.get("scoped_store") or not context.get("record_store_id")
+        if context.get("scoped_store") and (not context.get("record_store_id")
                 or not (row.summary_version > 0 or fence.get("outstanding") is True)):
             return False
+        # Legacy admissions have no durable never-submitted fence. A missing
+        # record cannot authorize replay or imply that cancellation succeeded.
         now = time.time()
         previous = active(context)
         if reason and (row.summary_version != snapshot["summary_version"] or row.updated_at != snapshot["updated_at"]):

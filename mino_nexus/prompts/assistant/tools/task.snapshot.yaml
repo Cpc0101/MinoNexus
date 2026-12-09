@@ -1,7 +1,7 @@
 {
   "id": "task.snapshot",
   "title": "Read persisted current-stage results and failures immediately",
-  "description": "Read counts/version with view=summary first, then use view=page for pagination or failure filters as needed. Each page has a byte budget and retains next_offset/has_more. Read full content/evidence from the original Scout on demand without triggering execution.",
+  "description": "Read counts/version with view=summary first, then use view=page for pagination or failure filters as needed. Each page has a byte budget and retains next_offset/has_more. Use view=reconciliation for owner-scoped attempt, generation, reservation and lease inventory without execution or release. Read full content/evidence from the original Scout on demand without triggering execution.",
   "route": "GET /case-runner/tasks/{task_id}/snapshot",
   "risk": "read",
   "async": false,
@@ -45,7 +45,8 @@
         "type": "string",
         "enum": [
           "summary",
-          "page"
+          "page",
+          "reconciliation"
         ],
         "default": "page"
       }

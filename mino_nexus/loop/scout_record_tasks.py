@@ -388,7 +388,9 @@ def _reconcile_once(row):
             try:
                 result = _request(row, node, "record.cancel" if cancel_rpc else "record.status", cancel_scope)
             except (TimeoutError, ConnectionError, OSError):
-                if verified_lookup and store_id and (sent_unconfirmed or row["summary_version"]):
+                if ((not row["context"].get("scoped_store")
+                     and row["context"].get("legacy_never_submitted") is not True)
+                        or verified_lookup and store_id and (sent_unconfirmed or row["summary_version"])):
                     _observe_receipt_gap(row, "record_verification_unreachable")
                 raise
             error = str(getattr(result, "error", "") or "")
@@ -396,6 +398,12 @@ def _reconcile_once(row):
             scoped_absence = (store_id and getattr(result, "status", None) == P.EventStatus.PASS
                               and P.script_admission_matches(data, "not_accepted", wire_scope)
                               and data.get(P.SCRIPT_STORE_KEY) == store_id)
+            if (not row["context"].get("scoped_store")
+                    and row["context"].get("legacy_never_submitted") is not True) and (
+                    result is None or getattr(result, "status", None) != P.EventStatus.PASS or
+                    P.script_admission_matches(data, "not_accepted", wire_scope)):
+                _observe_receipt_gap(row, "record_history_unconfirmed")
+                return
             if error == "record_store_changed":
                 _observe_receipt_gap(row, error)
             elif store_id and (sent_unconfirmed or row["summary_version"]) and (result is None or error == "record_unavailable"):
@@ -417,13 +425,16 @@ def _reconcile_once(row):
                     if row["context"].get("dynamic_predecessor") and not _predecessor_confirmed(row, node, store_id):
                         _project_capacity_wait(row, "record_history_unconfirmed")
                         return
-                    if store_id:
-                        send_generation = records.begin_scoped_submission(row["session_id"], store_id)
-                    if not store_id or send_generation is not None:
+                    send_generation = (records.begin_scoped_submission(row["session_id"], store_id) if store_id
+                                       else records.begin_legacy_submission(row["session_id"]))
+                    if send_generation is not None:
                         verified_lookup = False
                         result = _request(row, node, P.SCRIPT_SUBMIT_CAPABILITY, row["payload"])
                 if result is not None and getattr(result, "status", None) == P.EventStatus.FAIL:
                     code = str(getattr(result, "error", "") or "script_admission_rejected")
+                    if not store_id and send_generation is not None:
+                        _observe_receipt_gap(row, "record_history_unconfirmed")
+                        return
                     if not admission_fenced and code not in {"record_submission_conflict", "record_unavailable"}:
                         row = records.reject_unstarted(row["session_id"], code)
                         return
@@ -435,12 +446,16 @@ def _reconcile_once(row):
                     row = records.reject_unstarted(row["session_id"],
                         ("scout_admission_deadline_exceeded" if row["context"].get("scoped_store") else "attempt_deadline_exceeded")
                         if expired_before_ack and not row["cancel_requested"] else "task_cancelled",
-                        status="blocked" if expired_before_ack and not row["cancel_requested"] else "cancelled")
+                        status="blocked" if expired_before_ack and not row["cancel_requested"] else "cancelled",
+                        admission_receipt=data)
                     return
                 if (bound_reply and not cancelling and not row["summary_version"]
                         and P.script_admission_matches(data, "deferred", wire_scope)):
                     if send_generation is not None:
-                        records.acknowledge_scoped_deferral(row["session_id"], send_generation)
+                        if store_id:
+                            records.acknowledge_scoped_deferral(row["session_id"], send_generation)
+                        else:
+                            records.acknowledge_legacy_deferral(row["session_id"], send_generation)
                     if not store_id or send_generation is not None:
                         _project_capacity_wait(row, data["reason_code"])
             if isinstance(data, dict) and data.get("summary_version"):

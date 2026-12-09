@@ -202,6 +202,8 @@ def claim_account_in_transaction(db, account, lease):
         db.flush()
         from mino_nexus.resources.accounts.runtime_wait import selector_capture
         persist_resource_request(receipt, request, lease.get("slot") or "default", selector_capture.get())
+        from mino_nexus.resources.account_claim_receipts import allocated
+        allocated(receipt, account.id, lease)
     finally:
         _claim.reset(token)
     return True

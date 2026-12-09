@@ -17,6 +17,11 @@ def _size(value):
 
 
 def snapshot(doc, *, status='', phase='', phase_status='', offset=0, limit=20, view='page'):
+    if view == 'reconciliation':
+        from mino_nexus.casework.task_reconciliation import snapshot as reconcile_snapshot
+        if status or phase or phase_status:
+            raise ValueError('reconciliation_filters_unsupported')
+        return reconcile_snapshot(doc['run_id'], offset=offset, limit=limit)
     from mino_nexus.resources.device_admission import only_resource_waits, public_account_waits, public_dispatch_waits, public_waits
     if status not in {'', 'pending', 'running', 'pass', 'fail', 'blocked', 'cancelled', 'unknown', 'queued', 'declined', 'skipped', 'failed', 'passed', 'success'}:
         raise ValueError('snapshot_status_invalid')
@@ -55,7 +60,8 @@ def snapshot(doc, *, status='', phase='', phase_status='', offset=0, limit=20, v
               'cancel_requested': bool(doc.get('cancel_requested')),
               'waiting_resources': waits,
               'resource_wait_only': only_resource_waits(doc, waits),
-              'resource_isolated': bool(doc.get('resource_isolated')) or any(bool(case.get('resource_isolated')) for case in doc.get('cases') or [])}
+              'resource_isolated': bool(doc.get('resource_isolated')) or any(bool(case.get('resource_isolated')) for case in doc.get('cases') or [])
+                                   or any(wait.get('verification_state') == 'timed_out' for wait in waits)}
     if activity:
         result.update(sessions_open=activity['sessions_open'], status_issue=activity['status_issue'])
         if view == 'page':
