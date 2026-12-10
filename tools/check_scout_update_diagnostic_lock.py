@@ -66,6 +66,11 @@ def main():
                 with patch.object(updates, 'occupancy', wraps=actual) as occupied, patch.object(updates, '_send', new_callable=AsyncMock) as send:
                     asyncio.run(updates.tick(op))
                     send.assert_not_called()
+                    assert occupied.call_count == 2
+                    assert all(call.kwargs['first_only'] is True for call in occupied.call_args_list)
+                    occupied.reset_mock()
+                    asyncio.run(updates.tick(op))
+                    send.assert_not_called()
                     assert occupied.call_count == 1 and occupied.call_args.kwargs['first_only'] is True
                 updates.cancel('node', op)
                 with patch.object(updates, 'occupancy', side_effect=diagnostic) as occupied:
@@ -131,7 +136,7 @@ def main():
                     result = updates.get('empty', unknown)
                     assert result['state'] == 'needs_operator' and result['update_hold']
                     assert result['dispatched_at'] == 1000
-            print('PASS: 2000 retained history rows; active and terminal status diagnostics allow a second WAL writer; one occupancy scan; owner privacy; atomic busy gate; legacy expiry unknown; uncertain submit never replayed; three history classes exercised through CAS recovery')
+            print('PASS: 2000 retained history rows; active and terminal status diagnostics allow a second WAL writer; debounced occupancy scans and atomic recheck; owner privacy; atomic busy gate; legacy expiry unknown; uncertain submit never replayed; three history classes exercised through CAS recovery')
 
 
 if __name__ == '__main__':
