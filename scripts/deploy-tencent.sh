@@ -156,7 +156,7 @@ if [ -z "$proxy_ips" ]; then
   esac
 fi
 if [ -z "$proxy_ips" ]; then
-  gateway=$(docker network inspect mino-production_default --format '{{range .IPAM.Config}}{{if .Gateway}}{{println .Gateway}}{{end}}{{end}}' 2>/dev/null | paste -sd, - || true)
+  gateway=$(docker network inspect mino-production_default --format '{{range .IPAM.Config}}{{if .Gateway}}{{println .Gateway}}{{end}}{{end}}' 2>/dev/null | awk 'NF {print $1}' | paste -sd, - || true)
   test -n "$gateway" || { echo 'First deployment requires MINO_PROXY_IPS (exact host proxy peer addresses)' >&2; exit 1; }
   proxy_ips="127.0.0.1,$gateway"
 fi
