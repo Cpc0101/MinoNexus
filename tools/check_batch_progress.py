@@ -18,14 +18,16 @@ def main():
         os.environ['MINO_NEXUS_DATA_DIR']=temp
         os.environ['MINO_NEXUS_DEV_DATA_DIR']=temp
         os.environ['MINO_NEXUS_MODE'] = 'development'
+        import mino_nexus.startup
         from sqlalchemy import create_engine
         from sqlalchemy.orm import Session
-        from mino_nexus.core.database import Base
+        from mino_nexus.core.database import Base, ensure_db, session_scope
         from mino_nexus.core import protocol as P
         from mino_nexus.models.device_reservation import DeviceReservation
         from mino_nexus.resources import device_admission, node_registry, scout_record_store
         from mino_nexus.contract.batch_policy import batch_budget_seconds, finalize_admitted_budget
-        from mino_nexus.casework.task_snapshot import snapshot
+        from mino_nexus.models.run import AppRegressionRun
+        from mino_nexus.casework.task_snapshot import snapshot, wait
         from mino_nexus.casework import resource_transition
         from mino_nexus.loop import case_exec
         engine=create_engine('sqlite:///'+str(Path(temp)/'fixture.sqlite'))
@@ -65,10 +67,11 @@ def main():
         task=dict(run_id='run',owner_user_id='owner',status='running',sn='web',platforms_by_sn={'web':'web','phone':'android'},cases=cases+native)
         seen, native_batches, lock=[],[],threading.Lock()
         fast_drained = threading.Event()
+        helpers_saturated = False
         def execute(*,cases,**kwargs):
             if cases[0]['sn']=='phone': native_batches.append([c['case_id'] for c in cases])
             for case in cases:
-                if case['case_id']=='0':
+                if case['case_id']=='0' and not helpers_saturated:
                     assert fast_drained.wait(5), 'the other lane did not drain the shared queue'
                 with lock:
                     seen.append(case['case_id']); case['status']='pass'
@@ -83,8 +86,17 @@ def main():
              patch.object(case_exec.run_store,'cancel_requested',return_value=False), patch.object(case_exec,'persist_run_finish'), \
              patch.object(case_exec,'emit_testing_task'), patch.object(case_exec,'_release_completed_run'):
             case_exec._run_in_background.__wrapped__(run_id='run',package='',playbook={},provider_id='')
-        assert len(seen)==len(set(seen))==11 and native_batches==[['native0','native1','native2']]
-        assert seen.index('7') < seen.index('0') and task['status']=='done'
+            assert len(seen)==len(set(seen))==11 and native_batches==[['native0','native1','native2']]
+            assert seen.index('7') < seen.index('0') and task['status']=='done'
+            helpers_saturated = True
+            seen.clear(); native_batches.clear(); task['status']='running'
+            for c in task['cases']: c['status']='pending'
+            from threading import BoundedSemaphore
+            fixtures = [BoundedSemaphore(1), BoundedSemaphore(1)]
+            for permits in fixtures: permits.acquire()
+            with patch.object(case_exec, '_GROUP_HELPERS', fixtures[0]), patch.object(case_exec, '_WEB_HELPERS', fixtures[1]):
+                case_exec._run_in_background.__wrapped__(run_id='run',package='',playbook={},provider_id='')
+            assert len(seen)==len(set(seen))==11 and task['status']=='done'
         task['status']='running'
         for c in task['cases']: c['status']='pending'
         def crash(**kwargs): raise RuntimeError('fixture worker crash')
@@ -97,14 +109,17 @@ def main():
             case_exec._run_in_background.__wrapped__(run_id='run',package='',playbook={},provider_id='')
         assert task['status']=='failed'
         import asyncio
-        from mino_nexus.api.rCaseRunner import wait_task
         from mino_nexus.platform.identity import execution_user
-        with patch.object(case_exec.run_store,'get',return_value=doc), execution_user('owner'):
-            result=asyncio.run(wait_task('run',after_version=a['version'],timeout_sec=.02,_sess={'user_id':'owner'}))
-            assert result['data']['wait_timed_out'] and not result['data']['changed']
-        with patch.object(case_exec.run_store,'get',return_value=terminal), execution_user('owner'):
-            result=asyncio.run(wait_task('run',after_version=snapshot(terminal)['version'],timeout_sec=1,_sess={'user_id':'owner'}))
-            assert not result['data']['wait_timed_out']
+        ensure_db()
+        with session_scope() as db:
+            db.add(AppRegressionRun(run_id='run', owner_user_id='owner', status=doc['status'], payload=doc))
+        result=asyncio.run(wait('run', 'owner', a['version'], .02))
+        assert result['wait_timed_out'] and not result['changed']
+        with session_scope() as db:
+            row=db.get(AppRegressionRun, 'run')
+            row.status, row.payload = terminal['status'], terminal
+        result=asyncio.run(wait('run', 'owner', snapshot(terminal)['version'], 1))
+        assert not result['wait_timed_out']
         raw=P.ScriptRun(run_id='r',session_id='s',case_id='c',sn='web',platform='web',repo_url='https://example.invalid/repo.git',task_id='r',attempt_id='s',owner_user_id='owner',script_path='case.py',phase_budgets={'generate':240})
         decoded=P.load_script_run(P.dump_script_run(raw))
         assert decoded.phase_budgets=={'generate':240}
@@ -124,6 +139,6 @@ def main():
             try: _request(record,'record.network')
             except RecordReadError as exc: assert exc.reason_code=='flow_record_runtime_required'
             else: raise AssertionError('old node network accepted')
-        print('PASS: lane union external4+reserved4; same-run de-dup; finite batch budgets; read-only snapshot; shared queue unique units/native continuity; phase protocol')
+        print('PASS: lane union external4+reserved4; same-run de-dup; finite batch budgets; read-only snapshot; shared queue unique units/native continuity, including saturated helpers; phase protocol')
 
 if __name__=='__main__': main()

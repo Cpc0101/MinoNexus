@@ -22,7 +22,7 @@ def check():
     import mino_nexus.startup
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from mino_nexus.core.database import DB_PATH, ensure_db
+    from mino_nexus.core.database import DB_PATH, ensure_db, session_scope
     assert DB_PATH.resolve().parent == Path(os.environ['MINO_NEXUS_DATA_DIR']).resolve()
     ensure_db()
     from mino_nexus.api import rMcp, rCaseRunner, rAssistant
@@ -30,8 +30,13 @@ def check():
     from mino_nexus.assistant.agent_contract import AGENT_INSTRUCTIONS, FULL_AGENT_INSTRUCTIONS
     from mino_nexus.assistant.agent_guide import agent_guide, GUIDE_SECTIONS
     from mino_nexus.assistant.tool_discovery import invocation, search, schema_hash, SEARCH_BYTES
-    from mino_nexus.casework.task_snapshot import snapshot, PAGE_BYTES
-    from mino_nexus.platform.identity import execution_user
+    from mino_nexus.casework.task_snapshot import snapshot, wait, PAGE_BYTES
+    from mino_nexus.models.run import AppRegressionRun
+
+    def save_fixture(doc):
+        with session_scope() as db:
+            db.merge(AppRegressionRun(run_id=doc['run_id'], owner_user_id='fixture-owner',
+                                      status=doc['status'], payload=doc))
 
     catalog, entry = rMcp._catalog_payload(), rMcp._tools_payload()
     assert len(entry) == 6 and len(catalog) > 100
@@ -104,6 +109,7 @@ def check():
         assert client.get('/assistant/agent-guide', params={'section': 'extensions', 'topic': 'api'}).status_code == 200
         assert client.get('/assistant/agent-guide', params={'section': 'missing'}).status_code == 422
         fixture = {'run_id': 'fixture-http', 'status': 'running', 'cases': [{'case_id': 'C', 'status': 'pending', 'summary': 'x' * 10000}]}
+        save_fixture(fixture)
         with patch.object(rCaseRunner.run_store, 'get', return_value=fixture):
             response = client.get('/case-runner/tasks/fixture-http/snapshot', params={'view': 'summary'})
             assert response.status_code == 200 and response.json()['data']['items'] == []
@@ -149,10 +155,10 @@ def check():
         assert seen == [f'C{i}' for i in range(100)] and doc == before
         if width == 30000:
             assert all(item.get('projection_omitted') for item in page['items'])
-        with patch.object(rCaseRunner.run_store, 'get', return_value=doc), execution_user('fixture-owner'):
-            result = asyncio.run(rCaseRunner.wait_task('fixture-run', after_version=summary['version'], timeout_sec=0.01, _sess={'user_id': 'fixture-owner'}))['data']
-            assert not result['changed'] and result['wait_timed_out'] and not result['items']
-            assert len(json.dumps(result).encode()) < 1500
+        save_fixture(doc)
+        result = asyncio.run(wait('fixture-run', 'fixture-owner', summary['version'], .01))
+        assert not result['changed'] and result['wait_timed_out'] and not result['items']
+        assert len(json.dumps(result).encode()) < 1500
         changed = deepcopy(doc)
         changed['cases'][0]['resource_isolated'] = True
         assert snapshot(changed, view='summary')['version'] != summary['version']
@@ -160,9 +166,9 @@ def check():
         changed['cases'][0]['elapsed_ms'] = 20000
         assert snapshot(changed, view='summary')['version'] == summary['version']
         changed['status'] = 'pass'
-        with patch.object(rCaseRunner.run_store, 'get', return_value=changed), execution_user('fixture-owner'):
-            terminal = asyncio.run(rCaseRunner.wait_task('fixture-run', after_version=summary['version'], timeout_sec=0, _sess={'user_id': 'fixture-owner'}))['data']
-            assert terminal['changed'] and not terminal['execution_pending'] and not terminal['wait_timed_out']
+        save_fixture(changed)
+        terminal = asyncio.run(wait('fixture-run', 'fixture-owner', summary['version'], 0))
+        assert terminal['changed'] and not terminal['execution_pending'] and not terminal['wait_timed_out']
     print(json.dumps({'catalog_tools': len(catalog), 'initial_tools': len(entry),
                       'catalog_bytes': len(json.dumps(catalog, ensure_ascii=False).encode()),
                       'initial_tools_bytes': len(json.dumps(entry, ensure_ascii=False).encode()),

@@ -1,6 +1,7 @@
 """项目 / 应用 SQLite 存储；读取不回填归属或迁移环境。"""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import copy
 import time
 import uuid
@@ -238,14 +239,14 @@ def find_project(project_id: str) -> dict[str, Any] | None:
         return _project_dict(row) if row is not None else None
 
 
-def find_app(app_id: str) -> dict[str, Any] | None:
+def find_app(app_id: str, *, db=None) -> dict[str, Any] | None:
     aid = str(app_id or "").strip()
     if not aid:
         return None
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.project import App
 
-    with session_scope() as db:
+    with (nullcontext(db) if db is not None else session_scope()) as db:
         row = db.get(App, aid)
         return _app_dict(row) if row is not None else None
 
@@ -257,8 +258,8 @@ def require_project(project_id: str) -> dict[str, Any]:
     return row
 
 
-def require_app(app_id: str) -> dict[str, Any]:
-    row = find_app(app_id)
+def require_app(app_id: str, *, db=None) -> dict[str, Any]:
+    row = find_app(app_id, db=db)
     if not row:
         raise KeyError("App not found")
     return row

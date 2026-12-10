@@ -20,6 +20,8 @@ def exercise(directory, count, payload_size, workflow_count, workflow_padding, d
     import mino_nexus.models
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.models.run_admission import RunAdmission
+    from mino_nexus.models.assistant import AssistantSubscription
+    from mino_nexus.models.allure_report_work import AllureReportWork
     from mino_nexus.models.agent_workflow import AgentWorkflow
     from mino_nexus.models.scout_record import ScoutRecord
     from mino_nexus.casework import run_store
@@ -27,7 +29,7 @@ def exercise(directory, count, payload_size, workflow_count, workflow_padding, d
     from mino_nexus.platform.identity import execution_user
     engine=create_engine(f'sqlite:///{directory}/history-{count}-{deletable}.sqlite',connect_args={'check_same_thread':False,'timeout':2})
     with engine.connect() as db:db.exec_driver_sql('PRAGMA journal_mode=WAL')
-    tables=[AppRegressionRun.__table__,RunAdmission.__table__,AgentWorkflow.__table__,ScoutRecord.__table__]
+    tables=[AppRegressionRun.__table__,RunAdmission.__table__,AgentWorkflow.__table__,AssistantSubscription.__table__,AllureReportWork.__table__,ScoutRecord.__table__]
     database.Base.metadata.create_all(engine,tables=tables)
     factory=sessionmaker(bind=engine)
     owner='fixture-owner'

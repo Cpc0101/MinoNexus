@@ -19,10 +19,10 @@ def bind(owner, task_id, requirement_id, app_id, platform, environment):
         row = agent_tasks._row(db, owner, task_id)
         if row.state['source'] == 'tool_call':
             raise ValueError('Independent calls cannot be requirement tasks')
-        app = project_store.require_app(app_id)
+        app = project_store.require_app(app_id, db=db)
         if not row.project_id or app['project_id'] != row.project_id:
             raise ValueError('Task and target must belong to the same project')
-        req = next((r for r in list_project_requirements(row.project_id) if r['id'] == requirement_id), None)
+        req = next((r for r in list_project_requirements(row.project_id, db=db) if r['id'] == requirement_id), None)
         if not req or (req['app_ids'] and app_id not in req['app_ids']):
             raise ValueError('Requirement not found for target application')
         platforms = str(app.get('platforms') or '').replace(',', ' ').split()
@@ -69,7 +69,7 @@ def board(owner, project_id):
                 entry = node({'requirement_id': doc.get('requirement_id'), 'app_id': doc.get('app_id'),
                               'platform': doc.get('platform'), 'environment': doc.get('env_profile')})
                 if entry is not None:
-                    task = to_task_json(doc, include_cases=False)
+                    task = to_task_json(doc, include_cases=False, db=db)
                     entry['tasks'].append({'kind': 'execution', 'task_id': task['task_id'], 'title': task.get('title') or task['task_id'],
                         'status': task['result_status'], 'phase_label': '编写与调试' if task['execution_kind'] == 'debug' else '正式测试',
                         'updated_at': task.get('finished_at') or task.get('started_at'), 'board_url': task['report_url']})

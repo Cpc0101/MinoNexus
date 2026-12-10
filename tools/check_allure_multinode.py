@@ -104,14 +104,18 @@ def main(renderer, html_output=None):
                 assert partial['source_count'] == 1 and partial['missing_units'] == ['u-two']
                 assert partial['unavailable_attempts'] == ['a-two']
                 registry._nodes['two'].send = peers[1].send
-                reports.recover_for_node('two', 'report-owner')
-                deadline = time.monotonic() + 45
-                while time.monotonic() < deadline:
-                    complete = run_store.get('multi-report').get('allure_report', {})
-                    if complete.get('source_count') == 2 and not complete.get('missing_units'): break
-                    for node in ('one', 'two'): registry._nodes[node].last_seen = time.time()
-                    time.sleep(.05)
-                else: raise AssertionError('reconnect did not rebuild complete report')
+                dispatcher = reports.ReportWorker().start()
+                try:
+                    reports.recover_for_node('two', 'report-owner')
+                    deadline = time.monotonic() + 45
+                    while time.monotonic() < deadline:
+                        complete = run_store.get('multi-report').get('allure_report', {})
+                        if complete.get('source_count') == 2 and not complete.get('missing_units'): break
+                        for node in ('one', 'two'): registry._nodes[node].last_seen = time.time()
+                        time.sleep(.05)
+                    else: raise AssertionError('reconnect did not rebuild complete report')
+                finally:
+                    assert dispatcher.close()
                 assert complete['report_id'] != partial['report_id'] and not complete['unavailable_attempts']
                 index, chunks = reports.read('multi-report', 'report.zip', complete['report_id'])
                 archive = b''.join(chunks)

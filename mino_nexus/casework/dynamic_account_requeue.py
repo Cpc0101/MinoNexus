@@ -155,7 +155,7 @@ def settle(record):
                 decision = "safe_stop"
         receipt.context = {**receipt.context, "dynamic_account_resolution": {"state": decision}}
         run.status, run.payload = doc["status"], doc
-    run_store._LIVE[rid] = doc
+    run_store._cache_committed_locked(rid, doc)
     run_store.notify_resource_change()
     return decision
 
@@ -244,6 +244,6 @@ def recover_unsubmitted(run_id):
             if not any(entry["state"] == "reserved" for entry in queue.values()):
                 doc["status"] = "queued"
             run.status, run.payload = doc["status"], doc
-        run_store._LIVE[run_id] = doc
+        run_store._cache_committed_locked(run_id, doc)
         run_store.notify_resource_change()
         return doc

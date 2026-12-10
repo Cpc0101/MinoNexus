@@ -97,9 +97,16 @@ async def exercise():
                 assert len(executed) == 5
                 print('PASS: auth timeout/overload is explicit 503, not a fabricated 401 or dispatched operation')
             assert original_budget({'method': 'tools/call', 'params': {'name': 'cli_query', 'arguments': {'timeout_sec': 1800}}})[1] == 1815
-            assert original_budget({'method': 'tools/call', 'params': {'name': 'task_wait', 'arguments': {'timeout_sec': 10}}})[1] >= 10
-            assert original_budget({'method': 'tools/call', 'params': {'name': ['invalid']}})[0] is tools
-            print('PASS: supported long waits retain their budget; malformed names do not bypass admission')
+            def wait_message(name, arguments):
+                return {'jsonrpc': '2.0', 'id': 9, 'method': 'tools/call',
+                        'params': {'name': name, 'arguments': arguments}}
+            assert rMcp._is_async_wait(wait_message('task_wait', {'timeout_sec': 10}))
+            assert rMcp._is_async_wait(wait_message('tool_invoke', {'name': 'debug_case_wait', 'arguments': {}}))
+            for msg in (wait_message(['invalid'], {}), wait_message('task_wait', []),
+                        wait_message('tool_invoke', {'name': 'case_run'}),
+                        {**wait_message('task_wait', {}), 'id': True}):
+                assert not rMcp._is_async_wait(msg) and original_budget(msg)[0] is tools
+            print('PASS: only recognized RPC wait reads bypass the synchronous tool pool; CLI retains its long-call budget')
     finally:
         release.set()
         tool_release.set()

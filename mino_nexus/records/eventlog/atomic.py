@@ -16,7 +16,7 @@ def counters():
 
 def append_batch(session_id, records, meta_patch=None, deadline=None, *, eligible=False):
     from sqlalchemy import text
-    from mino_nexus.core.database import SessionLocal, ensure_db
+    from mino_nexus.core.database import SessionLocal, ensure_db, override_sqlite_busy_timeout
     from mino_nexus.contract.ownership import require_user_id
     from mino_nexus.core.secret_redaction import sanitize
     from mino_nexus.models.session_event import SessionEvent, SessionMeta
@@ -34,8 +34,11 @@ def append_batch(session_id, records, meta_patch=None, deadline=None, *, eligibl
             raise TimeoutError("store_deadline_exceeded")
         ensure_db()
         db = SessionLocal()
-        remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
-        db.execute(text(f"PRAGMA busy_timeout = {remaining_ms}"))
+        connection = db.connection()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("store_deadline_exceeded")
+        override_sqlite_busy_timeout(connection, min(2147483647, max(1, int(remaining * 1000))))
         marks["connection_ms"] = (time.perf_counter() - started) * 1000
         lock_started = time.perf_counter()
         db.execute(text("BEGIN IMMEDIATE"))

@@ -1,46 +1,118 @@
 """Capture real Nexus entry points; external local work requires explicit events."""
+import asyncio
+import json
 from mino_nexus.contract.agent_question_policy import internal_question
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 import logging
-from threading import Event, Thread
+from threading import Lock
 from time import monotonic
 from uuid import uuid4
 from mino_nexus.assistant import agent_tasks as tasks
+from mino_nexus.core.deadline_worker import DeadlineWorker
 
 current = ContextVar("agent_task", default=None)
 HEARTBEAT_INTERVAL_SEC = 20
 HEARTBEAT_MAX_INTERVAL_SEC = 60
+_BOARD = DeadlineWorker("agent-task-heartbeat", 256)
+_BOARD_ENGINE = None
+_BOARD_GUARD = Lock()
+_BOARD_USERS = {}
+
+
+def start_board_heartbeat():
+    _BOARD.start()
+
+
+def close_board_heartbeat():
+    global _BOARD_ENGINE
+    if _BOARD.close() and _BOARD_ENGINE is not None:
+        _BOARD_ENGINE.dispose()
+        _BOARD_ENGINE = None
+    with _BOARD_GUARD:
+        _BOARD_USERS.clear()
+
+
+def _touch_board(owner, task_id, handle):
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+    from mino_nexus.core.database import DB_PATH, dedicated_writer_engine, ensure_db, override_sqlite_busy_timeout
+
+    global _BOARD_ENGINE
+    ensure_db()
+    if _BOARD_ENGINE is None or str(_BOARD_ENGINE.url.database) != str(DB_PATH):
+        if _BOARD_ENGINE is not None:
+            _BOARD_ENGINE.dispose()
+        _BOARD_ENGINE = dedicated_writer_engine()
+    with Session(_BOARD_ENGINE, autoflush=False) as db:
+        override_sqlite_busy_timeout(db.connection(), 75)
+        db.execute(text("BEGIN IMMEDIATE"))
+        if handle.cancelled.is_set():
+            return False
+        keep = tasks.touch_heartbeat(owner, task_id, db=db)
+        db.flush()
+        if handle.cancelled.is_set():
+            return False
+        db.commit()
+        return keep
+
+
+@contextmanager
+def _board_heartbeat(owner, task_id):
+    key = owner, task_id
+    delay = HEARTBEAT_INTERVAL_SEC
+
+    def pulse(handle):
+        nonlocal delay
+        try:
+            keep = _touch_board(owner, task_id, handle)
+        except (KeyError, PermissionError, ValueError):
+            keep = False
+        except Exception:
+            logging.getLogger(__name__).warning("Agent task heartbeat failed: %s", task_id, exc_info=True)
+            delay = min(delay * 2, HEARTBEAT_MAX_INTERVAL_SEC)
+            keep = True
+        else:
+            delay = HEARTBEAT_INTERVAL_SEC
+        if keep:
+            _BOARD.arm(handle, delay=delay)
+        else:
+            _BOARD.revoke(handle)
+
+    with _BOARD_GUARD:
+        handle, users = _BOARD_USERS.get(key, (None, 0))
+        if handle is None:
+            handle = _BOARD.reserve(pulse, delay=delay)
+        if handle is not None:
+            _BOARD_USERS[key] = handle, users + 1
+        else:
+            logging.getLogger(__name__).warning("Agent task heartbeat capacity exhausted")
+    try:
+        yield
+    finally:
+        if handle is not None:
+            with _BOARD_GUARD:
+                current_handle, users = _BOARD_USERS.get(key, (None, 0))
+                if current_handle is handle:
+                    if users == 1:
+                        del _BOARD_USERS[key]
+                        _BOARD.revoke(handle)
+                    else:
+                        _BOARD_USERS[key] = handle, users - 1
 
 
 @contextmanager
 def bound(owner, task_id, heartbeat=False):
     tasks.get(owner, task_id)
     token = current.set((owner, task_id))
-    stop = Event()
-    worker = None
-    if heartbeat:
-        def pulse():
-            delay = HEARTBEAT_INTERVAL_SEC
-            while not stop.wait(delay):
-                try:
-                    tasks.mutate(owner, task_id, "heartbeat", {})
-                except Exception:
-                    # A transient write failure must not end the pulse: Nexus would
-                    # then age out a live task. Widen the retry instead of returning.
-                    logging.getLogger(__name__).warning("Agent task heartbeat failed: %s", task_id, exc_info=True)
-                    delay = min(delay * 2, HEARTBEAT_MAX_INTERVAL_SEC)
-                    continue
-                delay = HEARTBEAT_INTERVAL_SEC
-        worker = Thread(target=pulse, name="agent-task-heartbeat", daemon=True)
-        worker.start()
     try:
-        yield
+        if heartbeat:
+            with _board_heartbeat(owner, task_id):
+                yield
+        else:
+            yield
     finally:
-        stop.set()
-        if worker:
-            worker.join(timeout=1)
         current.reset(token)
 
 
@@ -89,10 +161,10 @@ def observe_links(owner, task_id, args, outcome):
                 continue
 
 
-def tracked_tool(call, spec, args, *, owner):
+def _begin_tracked_tool(spec, owner):
     binding = current.get()
     if not binding or str(spec.get("id", "")).startswith("agent.task."):
-        return call()
+        return None
     if binding[0] != owner:
         raise PermissionError("Agent execution identity mismatch")
     task_id = binding[1]
@@ -100,14 +172,23 @@ def tracked_tool(call, spec, args, *, owner):
     name = str(spec.get("id") or "unknown")
     tasks.tool_begin(owner, task_id, call_id, name, str(spec.get("title") or name),
                      allow_paused=spec.get("risk") == "read" or name in {"nexus_resolve", "agent.workflow.finish", "agent.workflow.report"})
+    return task_id, call_id, name, started
+
+
+def _fail_tracked_tool(owner, tracked):
+    if tracked is None:
+        return
+    task_id, call_id, name, started = tracked
     try:
-        outcome = call()
-    except BaseException:
-        try:
-            tasks.tool_end(owner, task_id, call_id, name, False, round((monotonic() - started) * 1000))
-        except Exception:
-            pass
-        raise
+        tasks.tool_end(owner, task_id, call_id, name, False, round((monotonic() - started) * 1000))
+    except Exception:
+        logging.getLogger(__name__).exception("Agent failed call recording failed: %s/%s", task_id, call_id)
+
+
+def _finish_tracked_tool(owner, tracked, args, outcome):
+    if tracked is None:
+        return
+    task_id, call_id, name, started = tracked
     try:
         data = outcome.data if isinstance(outcome.data, dict) else {}
         from mino_nexus.contract.agent_startup import progress_action
@@ -129,6 +210,40 @@ def tracked_tool(call, spec, args, *, owner):
     except Exception:
         # The action already returned; losing its receipt must not cause a replay.
         logging.getLogger(__name__).exception("Agent tool receipt recording failed: %s/%s", task_id, call_id)
+
+
+
+def tracked_tool(call, spec, args, *, owner):
+    tracked = _begin_tracked_tool(spec, owner)
+    try:
+        outcome = call()
+    except BaseException:
+        _fail_tracked_tool(owner, tracked)
+        raise
+    _finish_tracked_tool(owner, tracked, args, outcome)
+    return outcome
+
+
+async def tracked_tool_async(call, spec, args, *, owner):
+    if current.get() is None:
+        return await call()
+    start = asyncio.create_task(asyncio.to_thread(_begin_tracked_tool, spec, owner))
+    try:
+        tracked = await asyncio.shield(start)
+    except asyncio.CancelledError:
+        # A stopped await may have committed tool_begin in the worker.
+        try:
+            tracked = await start
+        except Exception:
+            tracked = None
+        await asyncio.to_thread(_fail_tracked_tool, owner, tracked)
+        raise
+    try:
+        outcome = await call()
+    except BaseException:
+        await asyncio.to_thread(_fail_tracked_tool, owner, tracked)
+        raise
+    await asyncio.to_thread(_finish_tracked_tool, owner, tracked, args, outcome)
     return outcome
 
 
@@ -142,6 +257,54 @@ def _end_standalone(uid, task_id, ok, summary):
         logging.getLogger(__name__).exception("MCP task closeout recording failed: %s", task_id)
 
 
+def _binding_error(code, message, state=None):
+    payload = {"reason_code": code, "message": message,
+               "required_action": "agent_task_start → commentary startup_message（不能final）→ 同轮agent_task_event(startup_delivered=true, summary 含 board_url, phase, next_action) → 核验当前workflow绑定并推进；不得只登记/查询后结束"}
+    if state:
+        payload.update({key: state[key] for key in ("task_id", "board_url", "startup_message", "requires_visible_startup")})
+    return {"isError": True, "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
+
+
+def _check_binding(uid, name, supplied, guarded):
+    if guarded and not supplied:
+        return _binding_error("agent_task_binding_required", "测试及工作流动作必须绑定业务任务；不得创建独立调用代替任务看板")
+    if not supplied:
+        return None
+    try:
+        state = tasks.get(uid, str(supplied))
+    except (ValueError, KeyError, PermissionError):
+        return _binding_error("agent_task_binding_invalid", "任务不存在或不属于当前账号，请提供原业务任务 ID")
+    if state["reported_status"] in tasks.TERMINAL or state["source"] == "tool_call":
+        return _binding_error("agent_task_binding_invalid", "不能绑定已结束任务或独立调用", state)
+    if guarded and state["source"] == "external_agent" and state["requires_visible_startup"]:
+        return _binding_error("agent_task_startup_required", "先在对话发送以下看板链接，再上报发送声明；声明不代表用户已读", state)
+    if name in {"debug_case_execute", "case_run"} and state["source"] == "external_agent":
+        flows = state["presentation"].get("workflows", [])
+        if not flows or flows[0]["source_status"] == "drafting":
+            return _binding_error("case_source_not_locked", "人工用例未锁定：先补写并发布源用例，再机器回读锁定；不能绕过后直接测试", state)
+    return None
+
+
+def _add_task_reference(uid, task_id, result):
+    for content in result.get("content", []):
+        if content.get("type") == "text":
+            try:
+                payload = json.loads(content["text"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, dict):
+                payload["agent_task_id"] = task_id
+                try:
+                    state = tasks.get(uid, task_id)
+                    payload.update({key: state[key] for key in ("board_url", "startup_message", "requires_visible_startup", "startup_protocol", "answer_inbox")})
+                except Exception:
+                    payload["agent_board_sync_failed"] = True
+                    logging.getLogger(__name__).exception("MCP task reference recording failed: %s", task_id)
+                content["text"] = json.dumps(payload, ensure_ascii=False)
+                break
+    return result
+
+
 def tracked_mcp(fn):
     @wraps(fn)
     def wrapper(uid, name, args):
@@ -149,35 +312,15 @@ def tracked_mcp(fn):
             return fn(uid, name, args)
         args = dict(args) if isinstance(args, dict) else {}
         from mino_nexus.contract.agent_task_policy import requires_task
-        import json
         guarded = requires_task(name)
         supplied = args.pop("agent_task_id", "")
-        def rejected(code, message, state=None):
-            payload = {"reason_code": code, "message": message,
-                       "required_action": "agent_task_start → commentary startup_message（不能final）→ 同轮agent_task_event(startup_delivered=true, summary 含 board_url, phase, next_action) → 核验当前workflow绑定并推进；不得只登记/查询后结束"}
-            if state:
-                payload.update({key: state[key] for key in ("task_id", "board_url", "startup_message", "requires_visible_startup")})
-            return {"isError": True, "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
-        if guarded and not supplied:
-            return rejected("agent_task_binding_required", "测试及工作流动作必须绑定业务任务；不得创建独立调用代替任务看板")
-        if supplied:
-            try:
-                state = tasks.get(uid, str(supplied))
-            except (ValueError, KeyError, PermissionError):
-                return rejected("agent_task_binding_invalid", "任务不存在或不属于当前账号，请提供原业务任务 ID")
-            if state["reported_status"] in tasks.TERMINAL or state["source"] == "tool_call":
-                return rejected("agent_task_binding_invalid", "不能绑定已结束任务或独立调用", state)
-            if guarded and state["source"] == "external_agent" and state["requires_visible_startup"]:
-                return rejected("agent_task_startup_required", "先在对话发送以下看板链接，再上报发送声明；声明不代表用户已读", state)
-            if name in {"debug_case_execute", "case_run"} and state["source"] == "external_agent":
-                flows = state["presentation"].get("workflows", [])
-                if not flows or flows[0]["source_status"] == "drafting":
-                    return rejected("case_source_not_locked", "人工用例未锁定：先补写并发布源用例，再机器回读锁定；不能绕过后直接测试", state)
+        rejected = _check_binding(uid, name, supplied, guarded)
+        if rejected is not None:
+            return rejected
         if not supplied and not guarded:
             from mino_nexus.assistant.assistant_tools import tool_by_function_name
             spec = tool_by_function_name(name)
             if spec and spec.get("risk") == "read":
-                # A technical read has no external execution lifecycle to announce.
                 return fn(uid, name, args)
         if supplied:
             task_id = str(supplied)
@@ -199,24 +342,36 @@ def tracked_mcp(fn):
             raise
         if standalone:
             _end_standalone(uid, task_id, not result.get("isError"), "MCP 调用已返回")
-        import json
-        for content in result.get("content", []):
-            if content.get("type") == "text":
-                try:
-                    payload = json.loads(content["text"])
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(payload, dict):
-                    payload["agent_task_id"] = task_id
-                    try:
-                        state = tasks.get(uid, task_id)
-                        payload.update({key: state[key] for key in ("board_url", "startup_message", "requires_visible_startup", "startup_protocol", "answer_inbox")})
-                    except Exception:
-                        payload["agent_board_sync_failed"] = True
-                        logging.getLogger(__name__).exception("MCP task reference recording failed: %s", task_id)
-                    content["text"] = json.dumps(payload, ensure_ascii=False)
-                    break
-        return result
+        return _add_task_reference(uid, task_id, result)
+    return wrapper
+
+
+def tracked_mcp_wait(fn):
+    @wraps(fn)
+    async def wrapper(uid, name, args):
+        from mino_nexus.contract.agent_task_policy import requires_task
+
+        args = dict(args)
+        supplied = args.pop("agent_task_id", "")
+        guarded = requires_task(name)
+        if guarded:
+            raise ValueError("async_wait_tool_invalid")
+        if not supplied:
+            return await fn(uid, name, args)
+        rejected = await asyncio.to_thread(_check_binding, uid, name, supplied, guarded)
+        if rejected is not None:
+            return rejected
+        task_id = str(supplied)
+        token = current.set((uid, task_id))
+
+        try:
+            with _board_heartbeat(uid, task_id):
+                result = await fn(uid, name, args)
+        except (ValueError, PermissionError) as exc:
+            return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
+        finally:
+            current.reset(token)
+        return await asyncio.to_thread(_add_task_reference, uid, task_id, result)
     return wrapper
 
 

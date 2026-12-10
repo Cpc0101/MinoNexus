@@ -1,6 +1,7 @@
 """Local authoring sessions using the existing Scout admission and record ledger."""
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -14,6 +15,7 @@ from mino_nexus.resources.scout_transport_owner import (
 
 _CONTROL_NODE_RECONNECT_WAIT_SEC = 10.0
 _CONTROL_NODE_POLL_SEC = 0.25
+_MAX_DEBUG_WAIT_CONNECTIONS = 3
 
 
 def _owned_by_node_account(node: Any, owner: str, sn: str) -> bool:
@@ -37,21 +39,38 @@ class DebugCallError(ValueError):
         super().__init__(self.message)
 
 
-def _call(node, capability, params, *, run_id="", sn="", platform="", timeout=15.0):
+def _debug_request(node, capability, params, *, run_id, sn, platform, timeout):
     if capability == "debug.wait" and not P.supports_flow_feature(
             getattr(node, "runtime_capabilities", None), "debug.wait"):
         raise DebugCallError("flow_wait_runtime_required", "目标 Scout 不支持版本等待，请使用只读 status")
+    return P.Execute(run_id=run_id, step_idx=-1, sn=sn, platform=platform,
+                     capability_id=capability, params=params, timeout_sec=timeout)
+
+
+def _call(node, capability, params, *, run_id="", sn="", platform="", timeout=15.0):
+    request = _debug_request(node, capability, params, run_id=run_id, sn=sn, platform=platform, timeout=timeout)
     try:
-        response = run_sync(node.send(
-            P.MsgType.EXECUTE,
-            P.Execute(
-                run_id=run_id, step_idx=-1, sn=sn, platform=platform,
-                capability_id=capability, params=params, timeout_sec=timeout,
-            ),
-            timeout=timeout,
-        ), timeout=timeout + 1.0)
+        response = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=timeout), timeout=timeout + 1.0)
     except Exception as exc:
         raise DebugCallError("debug_transport_timeout", str(exc), transport=True) from exc
+    return _decode_debug_reply(response)
+
+
+async def _call_async(node, capability, params, record, timeout):
+    request = _debug_request(node, capability, params, run_id=record["task_id"], sn=record["sn"],
+                             platform=record["payload"]["platform"], timeout=timeout)
+    try:
+        async with asyncio.timeout(timeout):
+            response = await node.send(P.MsgType.EXECUTE, request, timeout=timeout)
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError
+    except Exception as exc:
+        raise DebugCallError("debug_transport_timeout", str(exc), transport=True) from exc
+    return _decode_debug_reply(response)
+
+
+def _decode_debug_reply(response):
     if response is None or not isinstance(response, P.Result):
         raise DebugCallError("debug_transport_timeout", transport=True)
     if response.status != P.EventStatus.PASS:
@@ -355,6 +374,193 @@ def start(app, args):
     return {**result, "session_id": session, "execution_kind": "debug", "workspace": args["workspace"]}
 
 
+def _wait_arguments(args):
+    import math
+    cursor, timeout = args.get("after_version", 0), args.get("wait_timeout_sec", 20)
+    if type(cursor) is not int or cursor < 0 or type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
+        raise ValueError("record_wait_invalid")
+    if args.get("terminal_only") and not args.get("client_request_id"):
+        raise ValueError("debug_terminal_wait_requires_request")
+    return cursor, float(timeout)
+
+
+def _wait_read(session_id, owner):
+    from mino_nexus.casework.run_store import get_persisted
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.resources import scout_record_store
+
+    record = scout_record_store.get(session_id, owner)
+    if record is None:
+        with session_scope() as db:
+            doc = get_persisted(db, str(session_id).split("::", 1)[0], owner_user_id=owner)
+        if (not doc or doc.get("execution_kind") != "debug"
+                or not any(case.get("report_run_id") == session_id for case in doc.get("cases", []))):
+            raise ValueError("debug_session_not_found")
+        pending = {"task_id": doc["run_id"], "session_id": session_id, "status": doc["status"],
+                   "state": "closed" if doc.get("finished_at") else "starting", "cases": doc.get("cases", [])}
+        return None, None, None, pending
+    if record["payload"].get("execution_kind") != "debug":
+        raise ValueError("debug_session_not_found")
+    node = get_registry().get_node(str(record["node_id"]))
+    ready = node and node.alive and node.send and getattr(getattr(node.send, "__self__", None), "ready_for_requests", True)
+    if not ready or not _owned_by_node_account(node, owner, record["sn"]):
+        return record, None, None, None
+    return record, node, _scope(record, node), None
+
+
+def _check_wait_reply(reply, scope, request_id, *, require_command=False):
+    if any(reply.get(key) != value for key, value in scope.items()):
+        raise DebugCallError("debug_wait_scope_mismatch")
+    command = reply.get("command")
+    if ((request_id and require_command and command is None) or
+            (command is not None and (not isinstance(command, dict) or request_id and command.get("request_id") != request_id))):
+        raise DebugCallError("debug_wait_request_mismatch")
+
+
+async def _retained_wait(record, node, scope, args, remaining):
+    from mino_nexus.casework.run_store import debug_formal_runs
+    from mino_nexus.resources.scout_record_store import stop_evidence_confirmed
+
+    retained = dict(record.get("summary") or {})
+    request_id = args.get("client_request_id", "")
+    details_available = False
+    if node is not None and remaining > 0:
+        try:
+            other = await _call_async(node, "debug.status", {**{k: v for k, v in args.items() if k != "terminal_only"}, **scope},
+                                      record, min(15.0, remaining))
+            _check_wait_reply(other, scope, request_id)
+            if get_registry().get_node(record["node_id"]) is node:
+                retained.update(await asyncio.to_thread(normalize_incoming, record, other, node))
+                details_available = True
+        except DebugCallError:
+            pass
+    if not details_available:
+        retained["detail_availability"] = "unavailable"
+    if request_id:
+        for key in ("command", "active_command"):
+            picked = retained.get(key)
+            if picked and (not isinstance(picked, dict) or picked.get("request_id") != request_id):
+                retained.pop(key, None)
+    version = int(retained.get("summary_version") or record["summary_version"] or 0)
+    return {**retained, "task_id": record["task_id"], "session_id": record["session_id"],
+            "status": record["status"], "state": "closed", "debug_state": "closed", "sealed": True,
+            "execution_stopped": stop_evidence_confirmed(record),
+            "formal_runs": await asyncio.to_thread(debug_formal_runs, record["session_id"]),
+            "next_version": version, "changed": version > args.get("after_version", 0), "wait_timed_out": False,
+            **({"terminal_only": True} if args.get("terminal_only") else {})}
+
+
+async def wait(session_id, args):
+    """Await original Scout's read-only wait; local signals only invalidate a connection or snapshot."""
+    from mino_nexus.core.wait_signals import signals
+    from mino_nexus.resources.scout_record_store import TERMINAL
+
+    args = {k: v for k, v in args.items() if k not in {"workflow_id", "case_id"}}
+    cursor, timeout = _wait_arguments(args)
+    terminal_only = args.get("terminal_only")
+    request_id = args.get("client_request_id", "")
+    owner = require_user_id()
+    loop = asyncio.get_running_loop()
+    begun = loop.time()
+    end = begun + min(40.0, timeout + _CONTROL_NODE_RECONNECT_WAIT_SEC + 5)
+    initial, first_node, _, pending = await asyncio.to_thread(_wait_read, session_id, owner)
+    if initial is None:  # Keep the original pre-admission starting/closed contract.
+        return pending
+    identity = tuple(initial[key] for key in ("task_id", "session_id", "attempt_id", "node_id"))
+    process = str((initial.get("summary") or {}).get("scout_process_generation")
+                  or getattr(first_node, "scout_process_generation", "") or "")
+    node_id = initial["node_id"]
+    reconnect_until = min(end, begun + _CONTROL_NODE_RECONNECT_WAIT_SEC)
+    wait_until = None
+    flight = None
+    sent_to = None
+    sent_scope = None
+    sent_connections = set()
+
+    async def stop_flight():
+        if flight is not None:
+            flight.cancel()
+            await asyncio.gather(flight, return_exceptions=True)
+
+    with signals.subscribe(owner, ("debug", owner, session_id), ("node", node_id)) as wake:
+        try:
+            while True:
+                wake.clear()
+                record, node, scope, _ = await asyncio.to_thread(_wait_read, session_id, owner)
+                if record is None or tuple(record[key] for key in ("task_id", "session_id", "attempt_id", "node_id")) != identity:
+                    raise ValueError("debug_session_not_found")
+                now = loop.time()
+                node_process = str(getattr(node, "scout_process_generation", "") or "")
+                previous = sent_to if sent_to is not None else first_node
+                replacement = node is not None and previous is not None and node is not previous
+                unverifiable = ((bool(process and node_process) and node_process != process)
+                                or (replacement and not (process and node_process == process)))
+                if record["status"] in TERMINAL:
+                    await stop_flight()
+                    return await _retained_wait(record, None if unverifiable else node, scope, args, end - now)
+                if unverifiable:
+                    raise DebugCallError("debug_session_expired", "Scout restarted; the debug session must be started again")
+                process = process or node_process
+                if flight is not None and (node is not sent_to or scope != sent_scope):
+                    await stop_flight()
+                    flight = None
+                    reconnect_until = min(end, now + _CONTROL_NODE_RECONNECT_WAIT_SEC)
+                if flight is not None and flight.done():
+                    reply = await flight
+                    _check_wait_reply(reply, sent_scope, request_id, require_command=True)
+                    if process and reply.get("scout_process_generation") not in (None, "", process):
+                        raise DebugCallError("debug_wait_scope_mismatch")
+                    version = reply.get("next_version")
+                    if (type(version) is not int or version < cursor or type(reply.get("summary_version")) is not int
+                            or reply["summary_version"] != version or reply.get("changed") is not (version > cursor)
+                            or type(reply.get("wait_timed_out")) is not bool):
+                        raise DebugCallError("debug_wait_cursor_invalid")
+                    completed = reply.get("sealed") is True or (reply.get("command") or {}).get("state") == "completed"
+                    if terminal_only and not completed and not (
+                            reply.get("terminal_only") is True and reply["wait_timed_out"]):
+                        raise ValueError("debug_terminal_wait_unsupported")
+                    reply = await asyncio.to_thread(normalize_incoming, record, reply, node)
+                    if (get_registry().get_node(node_id) is not sent_to
+                            or not getattr(getattr(sent_to.send, "__self__", None), "ready_for_requests", True)):
+                        continue
+                    from mino_nexus.assistant.task_sheet_results import capture_debug
+                    try:
+                        await asyncio.to_thread(capture_debug, owner, record["task_id"], reply)
+                    except Exception:
+                        reply["sheet_result_receipt_pending"] = True
+                    return {**reply, "task_id": record["task_id"], "session_id": session_id}
+                if now >= end:
+                    raise DebugCallError("debug_transport_timeout", transport=True)
+                if node is None:
+                    if now >= reconnect_until:
+                        raise DebugCallError("debug_node_unavailable")
+                    interval = min(1.5, reconnect_until - now)
+                else:
+                    if flight is None:
+                        generation = str(getattr(node, "node_connection_generation", "") or id(node))
+                        if generation in sent_connections or len(sent_connections) >= _MAX_DEBUG_WAIT_CONNECTIONS:
+                            raise DebugCallError("debug_transport_timeout", transport=True)
+                        if wait_until is None:
+                            wait_until = now + timeout
+                        sent_connections.add(generation)
+                        params = {**args, **scope, "wait_timeout_sec": min(30.0, max(0, wait_until - now))}
+                        if not terminal_only:
+                            params.pop("terminal_only", None)
+                        sent_to, sent_scope = node, scope
+                        flight = asyncio.create_task(_call_async(node, "debug.wait", params, record,
+                                                                  min(end - now, params["wait_timeout_sec"] + 5.0)))
+                    interval = min(1.5, end - now)
+                pulse = asyncio.create_task(wake.wait())
+                try:
+                    await asyncio.wait((pulse, flight) if flight is not None else (pulse,),
+                                       timeout=interval, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    pulse.cancel()
+                    await asyncio.gather(pulse, return_exceptions=True)
+        finally:
+            await stop_flight()
+
+
 def control(session_id, operation, args):
     sheet_identity = {k: args.get(k, "") for k in ("workflow_id", "case_id")}
     args = {k: v for k, v in args.items() if k not in sheet_identity}
@@ -363,12 +569,7 @@ def control(session_id, operation, args):
     if operation not in {"execute", "status", "wait", "cancel", "reset", "close", "checkpoint", "checkpoint_get"}:
         raise ValueError("debug_operation_invalid")
     if operation == "wait":
-        import math
-        cursor, timeout = args.get("after_version", 0), args.get("wait_timeout_sec", 20)
-        if type(cursor) is not int or cursor < 0 or type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 <= timeout <= 30:
-            raise ValueError("record_wait_invalid")
-        if args.get("terminal_only") and not args.get("client_request_id"):
-            raise ValueError("debug_terminal_wait_requires_request")
+        _wait_arguments(args)
     record = scout_record_store.get(session_id)
     if not record:
         # A just-created task may not yet have reached durable Scout admission.

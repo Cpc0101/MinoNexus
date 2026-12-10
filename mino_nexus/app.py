@@ -6,6 +6,7 @@ UI（Console / Studio）只打这里。Scout 走 `WS /node`。
 from __future__ import annotations
 
 import asyncio
+import atexit
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
@@ -61,10 +62,29 @@ NEXUS_VERSION = node_ws.NEXUS_VERSION
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    from mino_nexus.core.database import ensure_db
+    from mino_nexus.core.database import close_database_on_shutdown, ensure_db
     from mino_nexus.core.mdns import configure_proxy_bypass, register_beacon, unregister_beacon
+    from mino_nexus.core.platform_runtime import file_lock
+
+    # A cancelled await does not kill its worker. Keep the OS lock until process
+    # exit so a successor cannot retire claims while an old worker still runs.
+    ownership = file_lock(data_dir() / ".nexus-server.lock", blocking=False)
+    try:
+        ownership.__enter__()
+    except BlockingIOError as exc:
+        raise RuntimeError("另一个 Nexus 进程正在使用此数据目录，拒绝并发启动") from exc
+    atexit.register(ownership.__exit__, None, None, None)
 
     ensure_db()
+    SLog.i(TAG, f"能力目录: {catalog.health_summary()}")
+    for error in catalog.list_load_errors():
+        SLog.e(TAG, f"目录加载错误 {error.kind} {error.path}: {error.message}")
+    from mino_nexus.assistant.agent_tasks import retire_server_calls
+    from mino_nexus.assistant.assistant_receipts import retire_server_leases
+    from mino_nexus.resources.run_reconciliation import retire_server_claims
+    from mino_nexus.resources.allure_report_work import retire_claims as retire_reports
+    SLog.i(TAG, f"启动恢复：协调器认领 {retire_server_claims()}，"
+                f"中断工具调用 {retire_server_calls()}，请求租约 {retire_server_leases()}，报告认领 {retire_reports()}")
     from mino_nexus.core.build_info import initialize_instance_id
     initialize_instance_id()
     from mino_nexus.platform.auth_store import ensure_seed_users
@@ -77,7 +97,6 @@ async def lifespan(app: FastAPI):
         SLog.i(TAG, f"清扫过期设备租约 {purged} 条")
     configure_proxy_bypass()
     loop = asyncio.get_running_loop()
-    ui_ws.set_loop(loop)
     from mino_nexus.loop.router_proxy import set_main_loop
 
     set_main_loop(loop)
@@ -85,22 +104,33 @@ async def lifespan(app: FastAPI):
     app.state.mdns = handle
 
     async def _assistant_delivery_loop() -> None:
-        from mino_nexus.assistant.assistant_notify import retry_pending_notifications
+        from mino_nexus.assistant import store as assistant_store
+        from mino_nexus.assistant.testing_notifications import tick as notification_tick
+        from mino_nexus.platform import mcp_oauth
+
+        jobs = (notification_tick, assistant_store.flush_token_usage, mcp_oauth.flush_token_usage)
         while True:
-            try:
-                await asyncio.to_thread(retry_pending_notifications)
-                from mino_nexus.assistant.testing_notifications import tick as notification_tick
-                await asyncio.to_thread(notification_tick)
-            except Exception as exc:
-                SLog.w(TAG, f"assistant delivery tick: {type(exc).__name__}")
+            for job in jobs:
+                try:
+                    await asyncio.to_thread(job)
+                except Exception as exc:
+                    SLog.w(TAG, f"assistant maintenance {job.__module__}.{job.__name__}: {type(exc).__name__}")
             await asyncio.sleep(30)
 
     delivery_task = asyncio.create_task(_assistant_delivery_loop())
+    from mino_nexus.assistant.assistant_notify import NotificationWorker
+    notification_worker = NotificationWorker().start()
+    from mino_nexus.loop.allure_reports import ReportWorker
+    report_worker = ReportWorker().start()
     from mino_nexus.resources.scout_updates import worker as scout_update_worker
     scout_update_task = asyncio.create_task(scout_update_worker())
     from mino_nexus.loop.run_recovery import start_recovered_runs
     start_recovered_runs()
     from mino_nexus.loop.run_reconciler import RunReconciler
+    from mino_nexus.casework.execution_resources import close_renewal_worker, start_renewal_worker
+    from mino_nexus.assistant.agent_task_runtime import close_board_heartbeat, start_board_heartbeat
+    start_renewal_worker()
+    start_board_heartbeat()
     run_reconciler = RunReconciler().start()
 
     async def execution_policy_worker():
@@ -124,15 +154,26 @@ async def lifespan(app: FastAPI):
                 SLog.w(TAG, f"execution policy tick: {type(exc).__name__}")
             await asyncio.sleep(2)
     policy_task = asyncio.create_task(execution_policy_worker())
-    yield
-    await asyncio.to_thread(run_reconciler.close)
-    policy_task.cancel()
-    await asyncio.gather(policy_task, return_exceptions=True)
-    scout_update_task.cancel()
-    await asyncio.gather(scout_update_task, return_exceptions=True)
-    delivery_task.cancel()
-    await asyncio.gather(delivery_task, return_exceptions=True)
-    await unregister_beacon(handle)
+    ui_ws.set_loop(loop)
+    try:
+        yield
+    finally:
+        await ui_ws.stop()
+        for task in (policy_task, scout_update_task, delivery_task):
+            task.cancel()
+        await asyncio.gather(policy_task, scout_update_task, delivery_task, return_exceptions=True)
+        if not await asyncio.to_thread(notification_worker.close):
+            SLog.w(TAG, "IM outbox is draining an unconfirmed send; preserve its claim for recovery")
+        if not await asyncio.to_thread(report_worker.close):
+            SLog.w(TAG, "Allure worker is draining; preserve its original generation for recovery")
+        await asyncio.to_thread(run_reconciler.close)
+        await asyncio.gather(asyncio.to_thread(close_renewal_worker), asyncio.to_thread(close_board_heartbeat))
+        await unregister_beacon(handle)
+        try:
+            if not await close_database_on_shutdown():
+                SLog.w(TAG, "SQLite WAL checkpoint busy; keeping WAL for recovery")
+        except Exception as exc:
+            SLog.w(TAG, f"SQLite WAL checkpoint deferred: {type(exc).__name__}")
 
 
 # ---------------- 请求模型 ----------------
@@ -177,6 +218,7 @@ def create_app() -> FastAPI:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Mcp-Session-Id"],
     )
 
     from mino_nexus.core.request_timing import RequestTimingMiddleware

@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from mino_nexus.core import protocol as P
+from mino_nexus.core.callback_scope import callback_boundary
 from mino_nexus.core.async_util import run_sync
 from mino_nexus.core.log import SLog
 from mino_nexus.platform.identity import execution_user, require_user_id
@@ -35,7 +36,7 @@ def _supports_admission_feature(node: Any, feature: str) -> bool:
 def project(row: dict[str, Any]) -> bool:
     """Project only the last durable summary; evidence remains on the original node."""
     from mino_nexus.casework import run_store
-    with execution_user(row["owner_user_id"]), run_store._LOCK:
+    with execution_user(row["owner_user_id"]), callback_boundary(), run_store._LOCK:
         latest = records.get(row["session_id"])
         return _project(latest or row)
 
@@ -262,15 +263,16 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
                            and "resource_queue" in doc and _supports_capacity_deferral(node) else {}),
                         **({"app_key": doc["debug_app_key"]} if doc.get("execution_kind") == "debug" else {})},
     }
-    with run_store._LOCK:
-        if "resource_queue" in doc and (run_store.cancel_requested(run_id)
-                                        or not run_store.task_is_live(run_store.get(run_id))):
+    with callback_boundary(), run_store._LOCK:
+        if run_store.cancel_requested(run_id) or not run_store.task_is_live(run_store.get(run_id)):
             return {"status": "cancelled", "reason_code": "task_cancelled",
                     "execution_started": "no", "summary": "任务在派发前已取消"}
         row = records.register(node_id=node.node_id, payload=payload, context=context)
+    from mino_nexus.casework.execution_resources import local_lease_guard
     register(ScriptAdmission(run_id=run_id, session_id=sid, case_id=row["case_id"], sn=sn,
         node_id=node.node_id, owner_user_id=row["owner_user_id"], ctx=ctx, writer=None,
-        project_id=project_id, app_id=app_id, provider_id=provider_id, platform=platform, case=case))
+        project_id=project_id, app_id=app_id, provider_id=provider_id, platform=platform, case=case,
+        local_lease=local_lease_guard()))
     try:
         project(row)
         return wait_attempt(row)
@@ -281,6 +283,9 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
 def _request(row, node, cap, params):
     from mino_nexus.core.execution_pulse import require_current
     require_current()
+    if cap == P.SCRIPT_SUBMIT_CAPABILITY:
+        from mino_nexus.casework.execution_resources import require_dispatch_lease
+        require_dispatch_lease(row["task_id"], row["sn"])
     payload = row["payload"]
     owner = wire_owner(row, node)
     if owner != str(params.get("owner_user_id") or ""):
@@ -425,6 +430,8 @@ def _reconcile_once(row):
                     if row["context"].get("dynamic_predecessor") and not _predecessor_confirmed(row, node, store_id):
                         _project_capacity_wait(row, "record_history_unconfirmed")
                         return
+                    from mino_nexus.casework.execution_resources import require_dispatch_lease
+                    require_dispatch_lease(row["task_id"], row["sn"])
                     send_generation = (records.begin_scoped_submission(row["session_id"], store_id) if store_id
                                        else records.begin_legacy_submission(row["session_id"]))
                     if send_generation is not None:
@@ -509,7 +516,7 @@ def _project_capacity_wait(row, reason):
     from mino_nexus.casework import run_store
     unknown = reason in {"record_store_changed", "scout_store_contract_unavailable", "record_store_rollback", "record_history_unconfirmed",
                          "record_verification_unreachable"}
-    with run_store._LOCK:
+    with callback_boundary(), run_store._LOCK:
         current = records.get(row["session_id"]) or row
         if current["status"] in records.TERMINAL:
             return

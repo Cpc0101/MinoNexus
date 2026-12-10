@@ -5,10 +5,12 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from mino_nexus.platform import auth_store as auth
 from mino_nexus.core.http_util import bearer, http_error, ok
 from mino_nexus.api.deps import current_session
+from mino_nexus.api.ws import observers
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -89,11 +91,12 @@ def auth_create_user(body: AccountBody, _sess: dict = Depends(current_session)):
 
 
 @router.delete("/users/{user_id}")
-def auth_delete_user(user_id: str, sess: dict = Depends(current_session)):
+async def auth_delete_user(user_id: str, sess: dict = Depends(current_session)):
     try:
-        auth.delete_account(user_id, actor_id=str(sess.get("user_id") or ""))
+        await run_in_threadpool(auth.delete_account, user_id, actor_id=str(sess.get("user_id") or ""))
     except Exception as e:
         http_error(e)
+    await observers.revoke(owner=user_id.strip())
     return ok(msg="已删除")
 
 
@@ -133,6 +136,8 @@ def auth_login(
 
 
 @router.post("/logout")
-def auth_logout(authorization: str = Header(default="")):
-    auth.logout(bearer(authorization))
+async def auth_logout(authorization: str = Header(default="")):
+    token = bearer(authorization)
+    await run_in_threadpool(auth.logout, token)
+    await observers.revoke(token=token)
     return ok(msg="已退出")

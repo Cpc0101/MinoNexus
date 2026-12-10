@@ -1,6 +1,6 @@
 """Agent 步骤缓冲：进程内存，供 Studio AgentRun 回填。重启即丢，批次结论在 app_regression_runs。"""
 from __future__ import annotations
-from mino_nexus.platform.identity import user_thread, current_user_id
+from mino_nexus.platform.identity import current_user_id
 
 
 import base64
@@ -168,16 +168,7 @@ def emit_testing_task(data: dict[str, Any]) -> None:
             payload["task_id"] = payload["run_id"]
         publish_event({"type": "testing_task", "data": payload})
         if payload.get("event") == "task_finished":
-            import threading
-
-            from mino_nexus.assistant.assistant_notify import on_run_finished
-
-            from mino_nexus.casework import run_store
-            from mino_nexus.platform.identity import execution_user
-            doc = run_store.get(str(payload.get("run_id") or payload.get("task_id") or "")) or {}
-            owner = str(doc.get("owner_user_id") or "")
-            if owner:
-                with execution_user(owner):
-                    user_thread(target=on_run_finished, args=(payload,), name="assistant-notify", daemon=True).start()
+            from mino_nexus.assistant.assistant_notify import wake
+            wake()
     except Exception as exc:
         SLog.d(TAG, f"emit_testing_task broadcast failed: {exc}")

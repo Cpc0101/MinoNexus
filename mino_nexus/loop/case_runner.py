@@ -3,11 +3,9 @@ from __future__ import annotations
 
 
 from mino_nexus.action_space.scheme import normalize_action_scheme
-from mino_nexus.platform.identity import user_thread, require_user_id
-from mino_nexus.casework.job_owner import owned_job
+from mino_nexus.platform.identity import require_user_id
 
 
-import threading
 import time
 from datetime import datetime
 from typing import Any, Optional
@@ -24,6 +22,7 @@ from mino_nexus.loop.observe.persist_run_finish import persist_run_finish
 from mino_nexus.runtime.run_context import device_platform_kind
 
 TAG = "CaseRunner"
+_SYNC_WAIT_BUDGET_SEC = 600.0
 
 
 def _now() -> str:
@@ -527,28 +526,16 @@ def run_cases(
         persist_run_finish(finished)
         return run_store.to_task_json(finished)
 
-    worker = user_thread(
-        target=_run_in_background,
-        kwargs={"run_id": run_id, "package": package, "playbook": playbook, "provider_id": doc["provider_id"]},
-        daemon=True,
-        name=f"case-run-{run_id}",
-    )
-    worker.start()
+    from mino_nexus.loop.run_reconciler import wake
+    # The initial RunReconciliation row committed with the task above.
+    wake()
     if not async_exec and not any(entry["state"] == "waiting" for entry in (doc.get("resource_queue") or {}).values()):
-        end = time.monotonic() + 600
-        worker.join(timeout=600)
+        end = time.monotonic() + _SYNC_WAIT_BUDGET_SEC
         while run_store.task_is_live(run_store.get(run_id)) and time.monotonic() < end:
             run_store.wait_resource_change(timeout=min(.5, max(0, end - time.monotonic())))
         latest = run_store.get(run_id) or doc
         return run_store.to_task_json(latest)
     return run_store.to_task_json(doc)
-
-
-
-def _run_in_background(**kwargs):
-    """The initial thread claims one pulse; later pulses belong to the durable worker."""
-    from mino_nexus.loop.run_reconciler import reconcile_now
-    return reconcile_now(kwargs["run_id"])
 
 
 

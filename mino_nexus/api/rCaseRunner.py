@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from mino_nexus.resources.device_admission import ResourceBusy
 from mino_nexus.resources.queue_deadline import DEFAULT_QUEUE_TIMEOUT_SEC, MAX_QUEUE_TIMEOUT_SEC
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,6 +16,7 @@ from mino_nexus.loop import case_runner as cr
 from mino_nexus.loop.observe.agent_stream import emit_testing_task
 from mino_nexus.loop.web.web_env import release_devices_for_run
 from mino_nexus.api.deps import current_session, require_project_write
+from mino_nexus.api.observation_transport import ObservationStreamResponse, observation_response
 from mino_nexus.resources.ui_devices import ui_devices
 from mino_nexus.core.slots import web_lane_snapshot
 
@@ -121,6 +122,26 @@ def start_debug(body: DebugStartRequest, sess: dict = Depends(current_session)):
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail={"reason_code": str(exc), "message": str(exc)}) from exc
+
+
+@router.post("/debug/{session_id}/wait")
+async def wait_debug(request: Request, session_id: str, body: DebugControlRequest, _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.debug_cases import DebugCallError, wait
+    from mino_nexus.core.wait_signals import WaitCapacity
+
+    async def read():
+        try:
+            return ok(await wait(session_id, body.model_dump()))
+        except WaitCapacity as exc:
+            raise HTTPException(status_code=429, detail={"reason_code": "wait_capacity_exhausted", "retry_after": 2},
+                                headers={"Retry-After": "2"}) from exc
+        except DebugCallError as exc:
+            raise HTTPException(status_code=504 if exc.transport else 409,
+                detail={"reason_code": exc.reason_code, "message": exc.message, "transport": exc.transport}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail={"reason_code": str(exc), "message": str(exc)}) from exc
+
+    return await observation_response(request, read())
 
 
 @router.post("/debug/{session_id}/{operation}")
@@ -475,21 +496,23 @@ def task_snapshot(task_id: str, status: str = "", phase: str = "", phase_status:
 
 
 @router.get("/tasks/{task_id}/wait")
-async def wait_task(task_id: str, after_version: str = Query("", max_length=64, pattern="^$|^[a-f0-9]{64}$"), timeout_sec: float = Query(20, ge=0, le=30),
-                    _sess: dict = Depends(current_session)):
-    import asyncio
-    import time
-    from mino_nexus.casework.task_snapshot import snapshot, wait_result
-    end = time.monotonic() + timeout_sec
-    while True:
-        doc = await asyncio.to_thread(run_store.get, task_id)
-        if doc is None:
+async def wait_task(request: Request, task_id: str,
+                    after_version: str = Query("", max_length=64, pattern="^$|^[a-f0-9]{64}$"),
+                    timeout_sec: float = Query(20, ge=0, le=30), _sess: dict = Depends(current_session)):
+    from mino_nexus.casework.task_snapshot import wait
+    from mino_nexus.core.wait_signals import WaitCapacity
+
+    async def read():
+        try:
+            result = await wait(task_id, str(_sess["user_id"]), after_version, timeout_sec)
+        except WaitCapacity as exc:
+            raise HTTPException(status_code=429, detail={"reason_code": "wait_capacity_exhausted", "retry_after": 2},
+                                headers={"Retry-After": "2"}) from exc
+        if result is None:
             raise HTTPException(status_code=404, detail="task_not_found")
-        result = await asyncio.to_thread(snapshot, doc, view="summary")
-        changed = result["version"] != after_version
-        if changed or not result["execution_pending"] or time.monotonic() >= end:
-            return ok(wait_result(result, after_version))
-        await asyncio.sleep(min(0.25, max(0, end - time.monotonic())))
+        return ok(result)
+
+    return await observation_response(request, read())
 
 
 @router.get("/requests/{request_id}")
@@ -837,41 +860,62 @@ def configure_testing_settings(node_id: str, body: TestingSettingsBody, _sess: d
 
 
 @router.post("/tasks/{task_id}/allure")
-def generate_allure_report(task_id: str, _sess: dict = Depends(current_session)):
-    from mino_nexus.loop.allure_reports import generate
+async def generate_allure_report(request: Request, task_id: str, _sess: dict = Depends(current_session)):
+    from mino_nexus.core.wait_signals import WaitCapacity
+    from mino_nexus.loop.allure_reports import build_report
     from mino_nexus.loop.scout_record_proxy import RecordReadError
-    try:
-        return ok(generate(task_id))
-    except KeyError as exc:
-        raise HTTPException(404, detail="task_not_found") from exc
-    except ValueError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except RecordReadError as exc:
-        raise HTTPException(exc.status_code, detail=exc.detail) from exc
+
+    async def wait():
+        try:
+            return ok(await build_report(task_id, str(_sess["user_id"])))
+        except KeyError as exc:
+            raise HTTPException(404, detail="task_not_found") from exc
+        except WaitCapacity as exc:
+            raise HTTPException(429, detail="report_wait_capacity", headers={"Retry-After": "2"}) from exc
+        except TimeoutError as exc:
+            raise HTTPException(504, detail="report_generation_pending", headers={"Retry-After": "2"}) from exc
+        except ValueError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
+        except RecordReadError as exc:
+            raise HTTPException(exc.status_code, detail=exc.detail) from exc
+
+    return await observation_response(request, wait())
 
 
 @router.get("/tasks/{task_id}/allure/{filename}")
-def download_allure_report(task_id: str, filename: str, report_id: str = "", _sess: dict = Depends(current_session)):
-    from fastapi.responses import StreamingResponse
-    from mino_nexus.loop.allure_reports import read
+async def download_allure_report(request: Request, task_id: str, filename: str, report_id: str = "",
+                                 _sess: dict = Depends(current_session)):
+    from mino_nexus.loop.allure_reports import read_async
     from mino_nexus.loop.scout_record_proxy import RecordReadError
+
+    chunks = None
+
+    async def prepare():
+        nonlocal chunks
+        try:
+            index, chunks = await read_async(task_id, filename, report_id or None)
+            # Keep Scout and integrity failures visible as HTTP errors before the first body chunk.
+            first = await anext(chunks)
+        except KeyError as exc:
+            raise HTTPException(404, detail="task_not_found") from exc
+        except (ValueError, StopAsyncIteration) as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
+        except RecordReadError as exc:
+            raise HTTPException(exc.status_code, detail=exc.detail) from exc
+        prefix = "html" if filename == "index.html" else "archive"
+        return ObservationStreamResponse(first, chunks, media_type="text/html" if prefix == "html" else "application/zip",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                     "Content-Disposition": 'attachment; filename="' + filename + '"',
+                     "Content-Length": str(index[prefix + "_size_bytes"]),
+                     "ETag": '"' + index[prefix + "_sha256"] + '"'})
+
+    response: Response | None = None
     try:
-        index, chunks = read(task_id, filename, report_id or None)
-        # Read the first chunk before sending HTTP headers so offline nodes return an error.
-        first = next(chunks)
-    except KeyError as exc:
-        raise HTTPException(404, detail="task_not_found") from exc
-    except (ValueError, StopIteration) as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except RecordReadError as exc:
-        raise HTTPException(exc.status_code, detail=exc.detail) from exc
-    def stream():
-        yield first
-        yield from chunks
-    return StreamingResponse(stream(), media_type="text/html" if filename == "index.html" else "application/zip",
-        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-                 "Content-Disposition": 'attachment; filename="' + filename + '"',
-                 "ETag": '"' + index["html_sha256" if filename == "index.html" else "archive_sha256"] + '"'})
+        response = await observation_response(request, prepare())
+        return response
+    finally:
+        if chunks is not None and not isinstance(response, ObservationStreamResponse):
+            await chunks.aclose()
 
 
 @router.get("/tasks/{task_id}/defects")

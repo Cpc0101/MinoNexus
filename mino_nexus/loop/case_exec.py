@@ -4,6 +4,8 @@ from mino_nexus.platform.identity import user_thread, require_user_id
 from mino_nexus.casework.job_owner import owned_job
 
 
+from contextlib import ExitStack
+from contextvars import copy_context
 import threading
 from typing import Any
 
@@ -15,6 +17,30 @@ from mino_nexus.loop.web.web_env import release_devices_for_run
 from mino_nexus.loop.observe.persist_run_finish import persist_run_finish
 
 TAG = "CaseRunner"
+_GROUP_HELPERS = threading.BoundedSemaphore(12)
+_WEB_HELPERS = threading.BoundedSemaphore(64)
+
+
+def _try_helper(slots, target, *, name, args=()):
+    if not slots.acquire(blocking=False):
+        return None
+
+    def work():
+        try:
+            target(*args)
+        finally:
+            slots.release()
+
+    try:
+        worker = user_thread(target=work, daemon=True, name=name)
+        worker.start()
+    except RuntimeError:
+        slots.release()
+        return None
+    except Exception:
+        slots.release()
+        raise
+    return worker
 
 
 def _worker_failure(exc: Exception) -> str:
@@ -237,6 +263,13 @@ def _run_case_list(
     doc: dict[str, Any],
     worker_checkpoint: dict | None = None,
 ) -> dict[str, Any] | None:
+    with ExitStack() as admission_scope:
+        return _run_case_list_owned(run_id=run_id, package=package, playbook=playbook, provider_id=provider_id,
+                                    cases=cases, doc=doc, worker_checkpoint=worker_checkpoint,
+                                    admission_scope=admission_scope)
+
+
+def _run_case_list_owned(*, run_id, package, playbook, provider_id, cases, doc, worker_checkpoint, admission_scope):
     from mino_nexus.loop.device_run_continuity import (
         continuity_blockers,
         get_sn_state,
@@ -245,6 +278,7 @@ def _run_case_list(
 
     env_brief = str(doc.get("env_brief") or "")
     continuity_by_sn: dict = {}
+    lease_admitted = False
     for case_seq, case in _unit_attempts(run_id, cases):
         doc = run_store.get(run_id) or doc
         if case.get("status") not in {None, "pending", "queued", "running"}:
@@ -306,6 +340,10 @@ def _run_case_list(
                 reason_code="resource_isolated", execution_started="no", resource_isolated=True,
                 execution_unit_id=str(case.get("execution_unit_id") or ""))
             continue
+        if not lease_admitted:
+            from mino_nexus.casework.execution_resources import lease_dispatch_slot
+            admission_scope.enter_context(lease_dispatch_slot())
+            lease_admitted = True
         if worker_checkpoint:
             from mino_nexus.casework.worker_checkpoint import allow_dispatch
             if not allow_dispatch(run_id, worker_checkpoint, units=[case['execution_unit_id']]):
@@ -623,14 +661,15 @@ def _run_case_list(
             )
         finally:
             attempt_id = str(resource_attempt.get("attempt_id") or "")
-            if attempt_id and not (result or {}).get("resources_owned_by_exit"):
+            lease_unconfirmed = resource_attempt.get("local_lease_started") and resource_attempt.get("reason")
+            if attempt_id and not lease_unconfirmed and not (result or {}).get("resources_owned_by_exit"):
                 # A post-claim exception can escape before device_held is copied.
                 # The attempt id is durable, so settle that exact allocation; the
                 # release ledger still isolates expired or unknown-write rows.
                 if release_bundle(run_id, sn, attempt_id=attempt_id):
                     run_store.notify_resource_change()
                 release_device_lease(sn, str(package or ""), run_id, attempt_id=attempt_id)
-            if bundle_group and not (result or {}).get("execution_pending"):
+            if bundle_group and not lease_unconfirmed and not (result or {}).get("execution_pending"):
                 from mino_nexus.casework.bundle_resources import release_turn
                 release_turn(run_id, bundle_group, case["execution_unit_id"])
 
@@ -768,32 +807,46 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                             return
                         except Exception as exc:
                             worker_errors.append(_worker_failure(exc))
-                            from mino_nexus.core.sqlite_failure import is_busy
-                            if is_busy(exc):
+                            from mino_nexus.core.sqlite_failure import is_contention
+                            if is_contention(exc):
                                 worker_busy.append(True)
 
-                    workers = [user_thread(target=consume, daemon=True, name=f"case-run-{run_id}-{sn}-{index}")
-                               for index in range(_web_workers_for(run_id, sn, subset, current))]
-                    for worker in workers:
-                        worker.start()
-                    for worker in workers:
-                        worker.join()
+                    workers = []
+                    try:
+                        for index in range(_web_workers_for(run_id, sn, subset, current) - 1):
+                            worker = _try_helper(_WEB_HELPERS, consume, name=f"case-run-{run_id}-{sn}-{index}")
+                            if worker is None:
+                                break
+                            workers.append(worker)
+                        # A saturated helper budget changes parallelism, not ownership or dispatch eligibility.
+                        copy_context().run(consume)
+                    finally:
+                        for worker in workers:
+                            worker.join()
                 if isinstance(queue, dict):
                     run_store.release_finished_resource_group(run_id, group)
             except ExecutionYield:
                 return
             except Exception as exc:
                 worker_errors.append(_worker_failure(exc))
-                from mino_nexus.core.sqlite_failure import is_busy
-                if is_busy(exc):
+                from mino_nexus.core.sqlite_failure import is_contention
+                if is_contention(exc):
                     worker_busy.append(True)
 
-        for group, sns in groups.items():
-            threads.append(user_thread(target=run_group, args=(group, sns), daemon=True, name=f"case-run-{run_id}-{group}"))
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        entries = list(groups.items())
+        inline = entries[:1]
+        try:
+            for group, sns in entries[1:]:
+                worker = _try_helper(_GROUP_HELPERS, run_group, args=(group, sns), name=f"case-run-{run_id}-{group}")
+                if worker is None:
+                    inline.append((group, sns))
+                else:
+                    threads.append(worker)
+            for group, sns in inline:
+                copy_context().run(run_group, group, sns)
+        finally:
+            for thread in threads:
+                thread.join()
         if checkpoint and not owns(run_id, checkpoint):
             return
         if worker_errors:
@@ -818,14 +871,14 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
     except ExecutionYield:
         return
     except Exception as exc:
-        from mino_nexus.core.sqlite_failure import failure_coordinates, is_busy
+        from mino_nexus.core.sqlite_failure import failure_coordinates, is_contention
         coordinates = failure_coordinates(exc)
         detail = coordinates + " " + type(exc).__name__ if coordinates else str(exc)
-        if recovery_probe and checkpoint and is_busy(exc):
+        if recovery_probe and checkpoint and is_contention(exc):
             SLog.w(TAG, f"run {run_id} recovery probe deferred: {detail}")
             return
         SLog.e(TAG, f"run {run_id} crashed: {detail}")
-        if checkpoint and (worker_busy or is_busy(exc) or checkpoint.get("phase") == "may_dispatch"):
+        if checkpoint and (worker_busy or is_contention(exc) or checkpoint.get("phase") == "may_dispatch"):
             # The original durable checkpoint, not a failed error write, is the
             # recovery receipt. A later owned_job tick re-reads its generation.
             return

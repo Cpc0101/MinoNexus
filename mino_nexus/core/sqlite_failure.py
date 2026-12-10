@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import sqlite3
 
+from sqlalchemy.exc import TimeoutError as PoolTimeout
+
 
 def failure_coordinates(exc: BaseException) -> str:
     original = getattr(exc, 'orig', exc)
@@ -28,3 +30,8 @@ def is_busy(exc: BaseException) -> bool:
     original = getattr(exc, 'orig', exc)
     code = getattr(original, 'sqlite_errorcode', None)
     return isinstance(original, sqlite3.Error) and type(code) is int and code & 255 in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+
+
+
+def is_contention(exc: BaseException) -> bool:
+    return isinstance(exc, PoolTimeout) or is_busy(exc)

@@ -20,12 +20,14 @@ def scenario(root, concurrent=False):
     from mino_nexus.core import database
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.models.run_admission import RunAdmission
+    from mino_nexus.models.assistant import AssistantSubscription
+    from mino_nexus.models.allure_report_work import AllureReportWork
     from mino_nexus.models.agent_workflow import AgentWorkflow
     from mino_nexus.casework import run_store
     from mino_nexus.platform.identity import execution_user
     path=Path(root)/('parallel.sqlite' if concurrent else 'protection.sqlite')
     engine=create_engine('sqlite:///'+str(path),connect_args={'check_same_thread':False,'timeout':2})
-    database.Base.metadata.create_all(engine,tables=[AppRegressionRun.__table__,RunAdmission.__table__,AgentWorkflow.__table__])
+    database.Base.metadata.create_all(engine,tables=[AppRegressionRun.__table__,RunAdmission.__table__,AgentWorkflow.__table__,AssistantSubscription.__table__,AllureReportWork.__table__])
     factory=sessionmaker(bind=engine);owner='fixture-owner'
     targets=['admission','derived','workflow','pending','isolated','eligible']
     current={'run_id':'current','owner_user_id':owner,'status':'running','cases':[],'started_at':'2026-01-03T00:00:00Z'}
@@ -105,12 +107,14 @@ def independent_boundaries():
     from mino_nexus.core import database
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.models.run_admission import RunAdmission
+    from mino_nexus.models.assistant import AssistantSubscription
+    from mino_nexus.models.allure_report_work import AllureReportWork
     from mino_nexus.models.agent_workflow import AgentWorkflow
     from mino_nexus.casework import run_store
     with tempfile.TemporaryDirectory(prefix='retention-boundaries-') as root:
         engine=create_engine('sqlite:///'+root+'/fixture.sqlite',connect_args={'check_same_thread':False})
         with engine.connect() as conn:conn.exec_driver_sql('PRAGMA journal_mode=WAL')
-        database.Base.metadata.create_all(engine,tables=[AppRegressionRun.__table__,RunAdmission.__table__,AgentWorkflow.__table__])
+        database.Base.metadata.create_all(engine,tables=[AppRegressionRun.__table__,RunAdmission.__table__,AgentWorkflow.__table__,AssistantSubscription.__table__,AllureReportWork.__table__])
         factory=sessionmaker(bind=engine)
         def seed():
             with factory.begin() as db:
@@ -199,6 +203,8 @@ def json_safety_and_policy():
     from mino_nexus.core import database
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.models.run_admission import RunAdmission
+    from mino_nexus.models.assistant import AssistantSubscription
+    from mino_nexus.models.allure_report_work import AllureReportWork
     from mino_nexus.models.agent_workflow import AgentWorkflow
     from mino_nexus.casework import run_store
     missing=object()
@@ -210,7 +216,7 @@ def json_safety_and_policy():
     with tempfile.TemporaryDirectory(prefix='retention-json-') as directory:
         engine=create_engine('sqlite:///'+directory+'/fixture.sqlite')
         with engine.connect() as conn:conn.exec_driver_sql('PRAGMA journal_mode=WAL')
-        database.Base.metadata.create_all(engine,tables=[AppRegressionRun.__table__,RunAdmission.__table__,AgentWorkflow.__table__])
+        database.Base.metadata.create_all(engine,tables=[AppRegressionRun.__table__,RunAdmission.__table__,AgentWorkflow.__table__,AssistantSubscription.__table__,AllureReportWork.__table__])
         factory=sessionmaker(bind=engine)
         def seed(values):
             with factory.begin() as db:

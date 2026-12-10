@@ -215,8 +215,6 @@ def _next(state, row, actions, ready_parts, receipts, *, case_serial):
             or scope.get('read_id') not in ('', None, state['source_read_id'])):
         return {'action': 'blocked', 'reason_code': 'workflow_reuse_plan_source_mismatch'}
     if unit not in (reuse.get('cases') or {}):
-        if (state.get('execution_policy') or {}).get('execution_strategy') == 'case_first' and action == 'implement':
-            return {'action': 'author_current_case', 'reason_code': 'script_binding_missing'}
         return {'action': 'blocked', 'reason_code': 'script_binding_missing'}
     if unit not in (state.get('verification_plans') or {}):
         return {'action': 'blocked', 'reason_code': 'verification_plan_required'}

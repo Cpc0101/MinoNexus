@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Awaitable, Callable
 
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
@@ -44,10 +42,22 @@ def _api_token_allowed(path: str, method: str) -> bool:
     return route_allowed(method, path)
 
 
-class ClientGateMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+class ClientGateMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            denial = self._denial(Request(scope))
+            if denial is not None:
+                await denial(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    def _denial(request: Request) -> Response | None:
         if request.method == "OPTIONS":
-            return await call_next(request)
+            return None
         auth = str(request.headers.get("authorization") or "").strip()
         raw = auth[7:].strip() if auth.lower().startswith("bearer ") else auth
         if raw.startswith(("mino_probe_", "mino_oat_")) and request.url.path != "/mcp":
@@ -56,7 +66,7 @@ class ClientGateMiddleware(BaseHTTPMiddleware):
             return JSONResponse({"detail": "刷新令牌不能当作访问令牌"}, status_code=403)
         if raw.startswith(("mino_mcp_", "mino_ast_")):
             if request.url.path == "/mcp" and raw.startswith("mino_mcp_"):
-                return await call_next(request)
+                return None
             if not _api_token_allowed(request.url.path, request.method.upper()):
                 return JSONResponse(
                     {"detail": "助手 / MCP 只能调用工具表里登记过的接口"},
@@ -75,4 +85,4 @@ class ClientGateMiddleware(BaseHTTPMiddleware):
                 {"detail": "该写操作仅允许 Mino Console（如 Jobs 编排、Studio 侧栏策略）。"},
                 status_code=403,
             )
-        return await call_next(request)
+        return None

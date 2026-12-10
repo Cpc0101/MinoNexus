@@ -111,7 +111,7 @@ def main():
             mock('mino_nexus.casework.quality_baselines.execution_binding', side_effect=baseline)
             mock('mino_nexus.casework.quality_baselines.validate_run_cases')
             persisted = mock('mino_nexus.casework.run_store.put', side_effect=put)
-            mock('mino_nexus.loop.case_runner.user_thread', return_value=Mock())
+            wake = mock('mino_nexus.loop.run_reconciler.wake')
             mock('mino_nexus.loop.case_runner.emit_testing_task')
             mock('mino_nexus.casework.run_store.to_task_json', side_effect=lambda doc, **kw: doc)
             kwargs = dict(sn='offline-phone', platform='android', env_profile='test', revision='main', expected_build='1.0',
@@ -120,6 +120,7 @@ def main():
             doc = runner.run_cases(app, **kwargs)
             assert doc['revision'] == 'a'*40
             assert doc['cases'][0]['execution_contract']['target']['build'] == '1.0'
+            wake.assert_called_once_with()
             checks.append('production runner resolves branch through Scout before quality binding and freezes build')
             expanded.append({**original_case, 'case_id': 'B', 'script_path': 'tests/REQ/B.py'})
             before = persisted.call_count
@@ -130,6 +131,7 @@ def main():
             else:
                 raise AssertionError('expanded out-of-scope B was admitted')
             assert persisted.call_count == before
+            wake.assert_called_once_with()
             checks.append('production runner rejects expanded out-of-scope cases before persistence or worker start')
 
         doc = captured[0]

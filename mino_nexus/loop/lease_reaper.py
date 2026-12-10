@@ -102,7 +102,7 @@ def force_release_task_resources(task_id: str, *, reason: str, actor: str | None
             if prior.get("state") == "released":
                 if prior.get("request_id") == request and prior.get("reason_text") != text_reason:
                     raise ValueError("resource_settlement_request_conflict")
-                return {**run_store.to_task_json(current), "already_released": True}
+                return {**run_store.to_task_json(current, db=db), "already_released": True}
             indexed = db.query(ScoutRecord).filter_by(task_id=rid, owner_user_id=owner).all()
             from mino_nexus.resources import scout_record_store as records
             if not indexed or any(not records.release_evidence_confirmed(records.view(row)) for row in indexed):

@@ -8,10 +8,12 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from mino_nexus.api.deps import current_session
+from mino_nexus.core.bounded_workers import BoundedWorkers, WorkerDeadline, WorkerOverloaded
 from mino_nexus.core.http_util import ok
 from mino_nexus.platform import mcp_oauth
 
 router = APIRouter(tags=["OAuth"])
+_TOKEN_WORKERS = BoundedWorkers("oauth-token", 8)
 
 
 def _origin(request: Request) -> str:
@@ -182,7 +184,12 @@ async def token(request: Request):
     except Exception:
         return _oauth_error(mcp_oauth.OAuthPage("invalid_request", "令牌请求无法解析"))
     try:
-        issued = mcp_oauth.exchange(payload, mcp_oauth.canonical_resource(_origin(request)), _remote(request))
+        issued = await _TOKEN_WORKERS.run(mcp_oauth.exchange, payload,
+            mcp_oauth.canonical_resource(_origin(request)), _remote(request), timeout=40, label="exchange")
+    except (WorkerDeadline, WorkerOverloaded):
+        response = _oauth_error(mcp_oauth.OAuthPage("temporarily_unavailable", "令牌服务暂不可用", 503))
+        response.headers["Retry-After"] = "2"
+        return response
     except mcp_oauth.OAuthPage as exc:
         response = _oauth_error(exc)
         if exc.status == 401:

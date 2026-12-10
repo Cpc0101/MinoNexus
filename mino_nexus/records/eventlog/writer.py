@@ -5,13 +5,13 @@ import json
 
 import contextvars
 import hashlib
-import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
 from mino_nexus.contract.attribution import classify_reason as _classify_reason
 from mino_nexus.contract.attribution import enrich as _enrich_attribution
+from mino_nexus.core.keyed_locks import KeyedLocks
 from mino_nexus.core.log import SLog
 from mino_nexus.records.eventlog import store as session_store
 
@@ -19,21 +19,14 @@ TAG = "SessionLog"
 _ACTIVE: contextvars.ContextVar[Optional["SessionWriter"]] = contextvars.ContextVar(
     "session_writer", default=None
 )
-_SESSION_LOCKS: dict[str, threading.Lock] = {}
-_LOCK_GUARD = threading.Lock()
+_SESSION_LOCKS = KeyedLocks()
 
 _PAYLOAD_CAP = 8000
 _SLOT_CAP = 1200
 
 
-def _session_lock(session_id: str) -> threading.Lock:
-    sid = str(session_id or "").strip()
-    with _LOCK_GUARD:
-        lock = _SESSION_LOCKS.get(sid)
-        if lock is None:
-            lock = threading.RLock()
-            _SESSION_LOCKS[sid] = lock
-        return lock
+def _session_lock(session_id: str):
+    return _SESSION_LOCKS.get(str(session_id or "").strip())
 
 
 def _hash_text(text: str) -> str:

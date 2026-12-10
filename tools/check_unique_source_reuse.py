@@ -41,6 +41,7 @@ def main():
         from mino_nexus.casework import case_sources
         from mino_nexus.casework.workflow_gate import RunScopeRejected, require_run_scope
         from mino_nexus.contract.agent_workflow import coverage, transition
+        from mino_nexus.contract.testing_plan import normalize
         from mino_nexus.models.agent_workflow import AgentWorkflow
         from mino_nexus.models.case_source import CaseSource, CaseSourceRead, CaseSourceRow
         from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
@@ -252,10 +253,15 @@ def main():
                 mismatched['reuse_plan'] = {'envs': {'pre': plan(content='d' * 64, cases={})}}
                 assert _next(mismatched, row, {}, {}, [], case_serial=True)['reason_code'] == 'workflow_reuse_plan_source_mismatch'
                 sealed = deepcopy(stored)
-                sealed['reuse_plan'] = {'envs': {'pre': plan(scope='environment')}}
-                sealed['testing_plan'] = {'plan_hash': 'sealed', 'parts': [
-                    {'part_id': cid, 'target': target, 'script_commit': 'a' * 40,
-                     'rows': [{'case_id': cid, 'inputs_hash': ''}]} for cid in units[:2]]}
+                sealed['reuse_plan'] = {'envs': {'pre': dict(plan(scope='environment'), script_revision='a' * 40)}}
+                sealed['testing_plan'] = normalize({'version': 1, 'review_ref': 'fixture-review', 'ordering': 'priority',
+                    'scopes': [{'target': target, 'cases': [
+                        {'case_id': cid, 'status': 'applicable', 'reason': '', 'reference': ''} for cid in units]}],
+                    'parts': [
+                        {'part_id': pid, 'title': pid, 'kind': 'data_sweep', 'priority': 0, 'depends_on': [],
+                         'target': target, 'script_commit': 'a' * 40, 'dataset_ref': 'fixture', 'case_wall_budget_sec': 0,
+                         'rows': [{'id': cid, 'case_id': cid, 'inputs': {}} for cid in cases]}
+                        for pid, cases in [('C00', units[:1]), ('C01', units[1:2]), ('remaining', units[2:])]]}, sealed)
                 sealed_progress = coverage(stored)
                 sealed_progress['testing_plan'] = {'next_actions': [{'part_id': 'C01'}]}
                 safe = project(sealed, {'revision': 0, 'coverage': sealed_progress,
@@ -323,13 +329,28 @@ def main():
             receipt = dict(executed=True, judged=True, evidence_bound=True, receipt_id='r', task_id='t',
                            finished_at=AT, status='failed', disposition='product_mismatch')
             position = {'sheet_id': 'tab', 'row': 81}
-            source_info = {'kind': 'sheets', 'sheet_id': 'tab', 'spreadsheet_token': 's'}
+            source_info = {**canonical['source'], 'kind': 'sheets', 'sheet_id': 'tab',
+                           'spreadsheet_token': 's', 'reference': 's#tab!A1:T81'}
             assert _writeback([receipt], position, source_info)['verdict'] == 'failed'
             assert _writeback([dict(receipt, status='passed', disposition='verified')], position, source_info)['verdict'] == 'passed'
             assert not _writeback([receipt, dict(receipt, judged=False)], position, source_info)
             assert not _writeback([receipt, dict(receipt, status='failed', disposition='script_repair')], position, source_info)
-            assert not _writeback([receipt], dict(position, sheet_id='other'), source_info)
             assert not _writeback([receipt], position, dict(source_info, kind='file'))
+            sheet = {**canonical, 'kind': 'sheets', 'source': source_info, 'source_positions': {
+                cid: {**pos, 'sheet_id': 'tab'} for cid, pos in canonical['source_positions'].items()}}
+            sheet_state = {**original, 'source': source_info}
+            sheet_summary = {'revision': 0, 'coverage': coverage(sheet_state)}
+            with session_scope() as db, patch.object(case_sources, 'resolve_successful_read', return_value=sheet), patch(
+                    'mino_nexus.contract.workflow_results.receipt_index', return_value={'C00': [receipt]}):
+                def sheet_view(expected_sheet_id):
+                    return project(sheet_state, sheet_summary, owner='owner', db=db, args={
+                        'expected_sheet_id': expected_sheet_id, 'writeback_case_id': 'C00'})
+
+                assert sheet_view('tab')['writeback_candidates'][0]['sheet_id'] == 'tab'
+                wrong_sheet = sheet_view('other')
+                assert wrong_sheet['next_action']['action'] == 'blocked'
+                assert wrong_sheet['next_action']['reason_code'] == 'workflow_writeback_source_mismatch'
+                assert not wrong_sheet['next_action']['writeback_supported'] and not wrong_sheet.get('writeback_candidates')
             results.append('writeback excludes unjudged, technical, wrong-sheet and non-sheet results')
 
             # 4. A plan bound to a different source digest is rejected both when

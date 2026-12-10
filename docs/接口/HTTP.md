@@ -54,6 +54,10 @@ Scout debug解析同次捕获脚本字节中的字面量；formal核对来源rea
 
 410 detail 为 `{reason_code:integration_agent_native, entry_tool:integration_entries, execution:agent_native, retryable:false, credentials_required_by_mino:false}`。某些历史来源/同步兼容入口仍用原状态码返回退役原因，见各节，不能假称所有退役路径统一 410。
 
+## Allure 报告
+
+`POST /case-runner/tasks/{task_id}/allure` 通知持久报告工作器并等待原任务的报告索引。成功仍只返回已封存的 `report_id` 与文件摘要；部分来源可用时保留 `missing_units`。等待上限后返回 `504 report_generation_pending`，客户端断开仅结束等待，后台继续同一任务。下载仍绑定指定 `report_id`，不会改读另一代索引。
+
 ## 质量规范、标准化用例与内部缺陷
 
 | HTTP（同 Q 前缀） | MCP 工具 | 主要请求 / 回执 |
@@ -510,7 +514,9 @@ CLI 等价：`mino-nexus nav start|step|finish|draft-save|draft-promote|metrics 
 | POST | `/settings/ai/providers/{provider_id}/validate` | 使用本人已保存配置验证模型连接，实际模型调用也校验 owner |
 | PUT | `/settings/ai/usage` | 本人模型用途开关 |
 | GET | `/nodes`、`/devices`、`/capabilities`、`/runtime/*` | 必须登录，节点与设备按 owner 过滤 |
-| WS | `/ws?token=<session_token>` | 必须认证；快照和推送按用户过滤，每次请求/推送复核 token，吊销后关闭旧连接 |
+| WS | `/ws?token=<session_token>` | 必须认证；快照和推送按用户过滤，入站请求逐次、出站通知按待发批次复核 token；登出/账号删除提交后关闭对应连接 |
+
+WS 消息是刷新提示，不替代可回读的 HTTP 数据。服务端合并同一任务的相同提示，优先保留结束事件；终态提示队列溢出时让受影响连接以 1013 重连回读。空闲连接也定期复核过期或容量淘汰。
 
 IM 回调由已认证 Scout 连接提供节点身份，校验实际机器人实例与持有权，再按 channel + instance + tenant + sender 解析本人绑定。绑定码仅本人节点可消费，限时且一次性；回调在执行前原子去重。历史消息必须同实例、租户、实际发送者且晚于当前绑定确认；每次模型调用、工具调用、通知与回复前复核绑定代次。解绑/重新绑定后旧请求、旧正文读取及旧通知失效。详情正文由 Scout 本地按 scope 现取，不在 Nexus 缓存。
 
@@ -569,6 +575,12 @@ Workbench 入口：项目配置 → 「项目维护者」。
 | GET/POST | `/oauth/requests/{txn}` | 已登录用户查看、允许或拒绝。允许后浏览器跳回客户端回调 |
 
 访问令牌前缀 `mino_oat_`，一小时有效，只能调用 `/mcp`，受众必须是本次 MCP 地址。权限等于同意的那个用户。`assistant_mcp_tokens` 里的手动令牌仍然有效。同意页在开发环境跳到 Workbench 的 60101，与 Nexus 同主机名。
+
+刷新令牌在 SQLite 写事务中轮转。同一客户端、资源和授权家族在 20 秒内使用同一前驱，且原令牌未到期、后继未被吊销或再次轮转，返回同一对已签发的令牌；只扣减剩余访问时长，不延长有效期。窗口以外复用被替换的令牌仍吊销授权家族。后继已再次轮转时，窗口内的旧重试不返回失效后继，也不吊销当前家族。轮转凭据不以明文存库；恢复短时回执及签名会话使用数据目录内的服务密钥。
+
+普通 MCP `initialize` 响应带 `Mcp-Session-Id`。客户端在后续请求中原样携带该头；会话标识绑定认证用户和授权家族（手动令牌则绑定该具体凭据），不能替代鉴权，最长有效 12 小时。会话无效或过期返回 404，客户端重新 initialize。写回执按会话和带类型的 JSON-RPC ID 隔离；同一工具、同一标识绑定的参数不得变化。
+
+若同一写操作需要跨会话恢复，可在 `tools/call` 的 `params._meta["io.mino/idempotency-key"]` 传入原稳定标识（16–128 个字母、数字或 `_.:-`）。同一账号、同一工具、同一标识复用原写回执，参数变化在派发前拒绝；结果未知仍不得重放。未携带会话头且未提交稳定标识的旧客户端沿用原无状态规则，单凭相同凭据和 JSON-RPC ID 无法区分不同 Agent 的相同调用，不应共享凭据并依赖这种模式做多 Agent 写入。
 
 对外 origin 优先取 `MINO_NEXUS_PUBLIC_URL`；默认 HTTPS 端口和旧 TLS 迁移入口均归一到无端口地址，401 challenge、OAuth resource 和 Scout 安装地址不回显迁移端口。旧端口签发的 MCP audience 保持迁移兼容，不放宽域名匹配。
 
@@ -961,7 +973,7 @@ coverage新增testing_plan分项统计、cumulative_all_verified和requirement_a
 
 `POST /mcp` 默认仅公开六个入口；`tool_search` 分页查询名称，精确 name 获取一个 schema，`tool_invoke` 经原门禁调用。旧工具直接调用兼容，完整首屏可显式设置 `MINO_MCP_TOOL_MODE=full`。规则通过 `/assistant/agent-guide?section=...&topic=...` 按阶段读取；detail=full 保留兼容。
 
-`GET /case-runner/tasks/{task_id}/snapshot` 新增 `view=summary|page`，默认 page、limit=20，每页字节有界，保留 next_offset/has_more。`GET /case-runner/tasks/{task_id}/wait` 按 after_version 等待，超时或变化都仅返回摘要和 changed/wait_timed_out，不重复返回完整用例页。原证据与资源/写入未知边界不变。详见 [MCP渐进式上下文](../专题/MCP渐进式上下文.md)。
+`GET /case-runner/tasks/{task_id}/snapshot` 新增 `view=summary|page`，默认 page、limit=20，每页字节有界，保留 next_offset/has_more。`GET /case-runner/tasks/{task_id}/wait` 按 after_version 等待，超时或变化都仅返回摘要和 changed/wait_timed_out，不重复返回完整用例页。Nexus 进程内的提交后通知只唤醒读取，未覆盖更新由有界定时回读兜底。MCP 的 task_wait 与 debug_case_wait 在等待期间不占执行线程；调试等待仅读取原节点、会话和指令，重连不重发写请求。浏览器或 MCP 断连释放本地等待，不取消原任务。原证据与资源/写入未知边界不变。详见 [MCP渐进式上下文](../专题/MCP渐进式上下文.md)。
 
 ## Agent 任务模式纠正与关联治理
 

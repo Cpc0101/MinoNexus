@@ -2,7 +2,7 @@
 from copy import deepcopy
 from datetime import datetime, timezone
 from mino_nexus.contract.agent_question_policy import internal_question
-from mino_nexus.contract.agent_workflow import summary, pending_impact_units
+from mino_nexus.contract.agent_workflow import coverage, summary, pending_impact_units
 from mino_nexus.contract.case_receipts import project as receipts
 from mino_nexus.models.agent_workflow import AgentWorkflow
 from mino_nexus.models.run import AppRegressionRun
@@ -64,39 +64,46 @@ def _design_open(workflow_state, cov):
                for row in workflow_state.get('attempts') or [])
 
 
+def _workflow_state(db, workflow, now):
+    from mino_nexus.assistant.workflow_calibration_reuse import refresh_dependencies
+    from mino_nexus.assistant.workflow_sheet_writeback import sync_native_uncertainty
+    from mino_nexus.contract.testing_plan import sync_receipts
+    from mino_nexus.contract.workflow_receipts import reduce_receipts
+
+    state = deepcopy(workflow.state)
+    owner = workflow.owner_user_id
+    runs = (db.get(AppRegressionRun, task_id) for task_id in state.get('task_contexts', {}))
+    tasks = {run.run_id: run.payload for run in runs if run and run.owner_user_id == owner}
+    dispositions, execution_receipts = reduce_receipts(state, tasks, owner=owner)
+    state.update(observed_dispositions=dispositions, execution_receipts=execution_receipts)
+    if state.get('testing_plan'):
+        sync_receipts(state, tasks, owner)
+    refresh_dependencies(db, state, owner, now)
+    sync_native_uncertainty(db, owner, state)
+    return state
+
+
 def project(db, row):
     state = row.state
+    now = datetime.now(timezone.utc).isoformat()
     workflows, execution, derived = [], None, None
     related_workflows = []
     design_open = False
     for ref in reversed(state.get('links', [])):
-        if ref.get('relation', 'scope') != 'scope':
-            if ref['kind'] == 'workflow':
-                related = db.get(AgentWorkflow, (row.owner_user_id, ref['id']))
-                if related:
-                    related_workflows.append({'workflow_id': ref['id'],
-                    'business_progress': deepcopy(full['coverage'].get('business_progress')), 'scope': related.state.get('scope', ''),
-                                              'relation': ref['relation']})
-            continue
+        relation = ref.get('relation', 'scope')
         if ref['kind'] == 'workflow':
             workflow = db.get(AgentWorkflow, (row.owner_user_id, ref['id']))
             if workflow:
+                workflow_state = _workflow_state(db, workflow, now)
+                if relation != 'scope':
+                    related_workflows.append({
+                        'workflow_id': ref['id'], 'scope': workflow_state.get('scope', ''),
+                        'business_progress': coverage(workflow_state)['business_progress'], 'relation': relation,
+                    })
+                    continue
                 from mino_nexus.contract.workflow_paging import compact
                 from mino_nexus.contract.testing_plan import brief_progress
-                workflow_state = deepcopy(workflow.state)
-                from mino_nexus.contract.workflow_receipts import reduce_receipts
-                run_rows = {tid: db.get(AppRegressionRun, tid) for tid in workflow_state.get('task_contexts', {})}
-                tasks = {tid: r.payload for tid, r in run_rows.items() if r and r.owner_user_id == row.owner_user_id}
-                dispositions, execution_receipts = reduce_receipts(workflow_state, tasks, owner=row.owner_user_id)
-                workflow_state.update(observed_dispositions=dispositions, execution_receipts=execution_receipts)
-                if workflow_state.get('testing_plan'):
-                    from mino_nexus.contract.testing_plan import sync_receipts
-                    sync_receipts(workflow_state, tasks, row.owner_user_id)
-                from mino_nexus.assistant.workflow_calibration_reuse import refresh_dependencies
-                refresh_dependencies(db, workflow_state, row.owner_user_id, datetime.now(timezone.utc).isoformat())
-                from mino_nexus.assistant.workflow_sheet_writeback import sync_native_uncertainty
-                sync_native_uncertainty(db, row.owner_user_id, workflow_state)
-                full = summary(workflow_state, datetime.now(timezone.utc).isoformat())
+                full = summary(workflow_state, now)
                 facts = compact(full, preview_limit=3, maximum=15000)
                 workflows.append({'workflow_id': ref['id'],
                     'business_progress': deepcopy(full['coverage'].get('business_progress')),
@@ -114,7 +121,7 @@ def project(db, row):
                 if (pending is None or pending or
                         (state.get("intent") == "full" and (state.get("authoring_recovery") or {}).get(ref["id"]) == workflow_state.get("source_read_id"))):
                     design_open = True
-        elif ref['kind'] == 'execution' and execution is None:
+        elif ref['kind'] == 'execution' and relation == 'scope' and execution is None:
             run = db.get(AppRegressionRun, ref['id'])
             if run and run.owner_user_id == row.owner_user_id:
                 doc = run.payload or {}

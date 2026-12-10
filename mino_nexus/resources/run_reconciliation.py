@@ -59,6 +59,20 @@ def schedule(task_id, *, wake=False):
                                   "status": task.status}, wake=wake)
 
 
+def retire_server_claims():
+    """Run only at startup under the process-exclusive Nexus data-dir lock."""
+    now = time()
+    with session_scope() as db:
+        # Only coordinator leases are retired; Scout attempt and resource proofs stay intact.
+        return db.query(RunReconciliation).filter(
+            RunReconciliation.state != "finished", RunReconciliation.claim_token != "",
+        ).update({
+            RunReconciliation.state: "pending", RunReconciliation.claim_token: "",
+            RunReconciliation.claim_until: 0, RunReconciliation.due_at: now,
+            RunReconciliation.updated_at: now, RunReconciliation.revision: RunReconciliation.revision + 1,
+        }, synchronize_session=False)
+
+
 def claim(*, task_id="", now=None):
     now = time() if now is None else now
     owner = require_user_id() if task_id else ""

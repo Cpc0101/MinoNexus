@@ -24,6 +24,7 @@ from typing import Any, Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from mino_nexus.api.ws.frame_writer import FrameWriter
 from mino_nexus.core import protocol as P
 from mino_nexus.core.wire_identity import assign_execute_identity
 from mino_nexus.core.log import SLog
@@ -35,6 +36,7 @@ from mino_nexus.core.version import VERSION as NEXUS_VERSION
 HEARTBEAT_INTERVAL_SEC = 15
 INBOUND_CALLBACK_TIMEOUT_SEC = 30.0
 CONNECTION_DRAIN_TIMEOUT_SEC = 5.0
+MAX_PENDING_REQUESTS = 256
 
 # 协议 §1
 MAX_FRAME_BYTES = 32 * 1024 * 1024
@@ -57,7 +59,9 @@ class NodeConnection:
 
     def __init__(self, ws: Any):
         self.ws = ws
+        self._writer = FrameWriter(ws)
         self.node_id = ""
+        self._registering = False
         self._waiters: dict[str, asyncio.Future] = {}
         self._request_identities: dict[str, dict] = {}
         self._expired_requests: OrderedDict[str, dict] = OrderedDict()
@@ -72,6 +76,10 @@ class NodeConnection:
 
     # ---------------- 对外：发请求等应答 ----------------
 
+    @property
+    def ready_for_requests(self) -> bool:
+        return not self._closed and not self._registering
+
     async def request(
         self,
         mtype: P.MsgType,
@@ -84,7 +92,7 @@ class NodeConnection:
         协议 §6：调用方（RouterProxy）负责按同一 `(run_id, step_idx)` 重发一次；
         agent 可重取；V5 正编号写请求禁止网络重发，丢结果按 effect_unknown 终结。
         """
-        if self._closed:
+        if self._closed or self._registering or len(self._waiters) >= MAX_PENDING_REQUESTS:
             return None
         if not math.isfinite(timeout) or timeout <= 0:
             return None
@@ -110,7 +118,7 @@ class NodeConnection:
         try:
             # One budget covers socket backpressure and the response wait.
             async with asyncio.timeout(timeout):
-                await self.ws.send_text(json.dumps(P.dumps(env), ensure_ascii=False))
+                await self._writer.send(json.dumps(P.dumps(env), ensure_ascii=False), current=self._is_current)
                 return await fut
         except asyncio.TimeoutError:
             SLog.w(TAG, f"[{self.node_id}] {mtype.value} 发送或等待 RESULT 超时 {timeout}s")
@@ -133,6 +141,14 @@ class NodeConnection:
                         or next(iter(self._expired_requests.values()))["expires"] < time.monotonic()):
                     self._expired_requests.popitem(last=False)
 
+    def _is_current(self):
+        if self._closed:
+            return False
+        if not self.node_id:
+            return True
+        current = get_registry().get_node(self.node_id)
+        return current is not None and current.send == self.request
+
     async def _record_late_result(self, identity, result, receipt_id):
         try:
             from mino_nexus.casework.write_reconciliation import record_late_result
@@ -148,6 +164,10 @@ class NodeConnection:
     async def on_text(self, raw: str) -> None:
         try:
             env = P.loads(json.loads(raw))
+        except P.UnsupportedProtocolVersion:
+            SLog.w(TAG, f"[{self.node_id or '未注册'}] protocol_version_unsupported")
+            await self.close_transport(code=1008, reason="protocol_version_unsupported")
+            return
         except P.UnknownMessageType as exc:
             # 协议 §7：未知 type 记 warn 并忽略，不可关连接
             SLog.w(TAG, f"[{self.node_id}] 未知消息类型 {exc}，忽略（协议 §7）")
@@ -157,14 +177,12 @@ class NodeConnection:
             return
 
         if not self.node_id and env.type is not P.MsgType.REGISTER:
-            await self.ws.close(code=1008, reason="必须先注册节点")
-            self.close()
+            await self.close_transport(code=1008, reason="必须先注册节点")
             return
         if self.node_id and env.type is not P.MsgType.REGISTER:
             live = get_registry().get_node(self.node_id)
             if live is None or live.send != self.request:
-                await self.ws.close(code=1008, reason="节点会话已失效")
-                self.close()
+                await self.close_transport(code=1008, reason="节点会话已失效")
                 return
             # 任意已验证的上行帧都证明连接还活着。Scout 的心跳线程可能被设备
             # 探测拖慢，但 RESULT / 框架事件仍在流动，不能因此判节点离线。
@@ -194,10 +212,16 @@ class NodeConnection:
         reg = get_registry()
         if env.type is P.MsgType.REGISTER:
             if self.node_id:
-                await self.ws.close(code=1008, reason="重新注册必须建立新连接")
-                self.close()
+                await self.close_transport(code=1008, reason="重新注册必须建立新连接")
                 return
-            await self._on_register(env)
+            self._registering = True
+            try:
+                await self._on_register(env)
+            finally:
+                self._registering = False
+                if self.node_id and self._is_current():
+                    from mino_nexus.core.wait_signals import signals
+                    signals.publish(("node", self.node_id))
         elif env.type is P.MsgType.HEARTBEAT:
             if env.payload.node_id != self.node_id:
                 return
@@ -269,8 +293,7 @@ class NodeConnection:
                     code = "heartbeat_contract_invalid"
                 if self._scope_matches(binding):
                     SLog.w(TAG, f"[{binding['node_id']}] 心跳被拒绝: {code}")
-                    await self.ws.close(code=1008, reason=f"心跳合同无效: {code}")
-                    self.close()
+                    await self.close_transport(code=1008, reason=f"心跳合同无效: {code}")
                 return
             except asyncio.CancelledError:
                 raise
@@ -303,7 +326,7 @@ class NodeConnection:
             return registry.callback_scope(**binding, deadline=deadline,
                 revoked=lambda: self._closed or revoked.is_set())
         def invoke():
-            with bind_callback_scope(scope):
+            with bind_callback_scope(scope, connection=binding):
                 require_callback_current()
                 result = self._handle_inbound(env, binding["node_id"])
                 require_callback_current()
@@ -382,8 +405,7 @@ class NodeConnection:
         if req.account_isolation_version != 1:
             await self._reply(env, P.Registered(accepted=False, nexus_version=NEXUS_VERSION,
                 reason="请升级 Scout：当前客户端未支持账号隔离，旧插件配置不能继承"))
-            await self.ws.close(code=1008, reason="Scout 需要升级账号隔离支持")
-            self.close()
+            await self.close_transport(code=1008, reason="Scout 需要升级账号隔离支持")
             return
 
         from mino_nexus.core.platform_contract import validate_platform_announcement, PlatformContractError
@@ -392,8 +414,7 @@ class NodeConnection:
         except (PlatformContractError, TypeError, AttributeError):
             await self._reply(env, P.Registered(accepted=False, nexus_version=NEXUS_VERSION,
                 reason="平台或嵌套能力合同无效，请升级 Scout 至平台合同 v1"))
-            await self.ws.close(code=1008, reason="平台合同不兼容")
-            self.close()
+            await self.close_transport(code=1008, reason="平台合同不兼容")
             return
 
         from dataclasses import replace
@@ -407,15 +428,29 @@ class NodeConnection:
                 reason=str(exc),
             ))
             SLog.w(TAG, f"拒绝注册 node={req.node_id}：token 无效")
-            await self.ws.close(code=1008, reason="节点凭证或归属无效")
-            self.close()
+            await self.close_transport(code=1008, reason="节点凭证或归属无效")
             return
         owner_user_id = identity["user_id"]
         assigned = identity["node_id"]
         reg_req = replace(req, node_id=assigned, devices=[]) if assigned != req.node_id else req
         self.node_id = assigned
         warnings = list(identity["warnings"])
-        warnings.extend(await asyncio.to_thread(reg.register, reg_req, send=self.request, owner_user_id=owner_user_id))
+        loop = asyncio.get_running_loop()
+
+        def retire_previous(previous):
+            connection = getattr(previous.send, "__self__", None)
+            if isinstance(connection, NodeConnection) and connection is not self:
+                connection.close(replaced=True)
+                asyncio.create_task(connection.close_transport(code=1008, reason="节点会话已失效"))
+
+        session, registration_warnings = await asyncio.to_thread(
+            reg.register_connection, reg_req, send=self.request, owner_user_id=owner_user_id,
+            on_replaced=lambda previous: loop.call_soon_threadsafe(retire_previous, previous),
+            can_publish=lambda: not self._closed)
+        warnings.extend(registration_warnings)
+        if not self._is_current():
+            await self.close_transport(code=1008, reason="节点会话已失效")
+            return
 
         issued_node_id = ""
         if assigned != req.node_id:
@@ -431,7 +466,7 @@ class NodeConnection:
             node_id=issued_node_id,
             node_token=identity["node_token"],
             owner_user_id=owner_user_id,
-            node_connection_generation=reg.get_node(assigned).node_connection_generation,
+            node_connection_generation=session.node_connection_generation,
         ))
         # Report recovery is best-effort. A local report index failure must never
         # tear down the live node WebSocket and interrupt every in-flight run.
@@ -447,14 +482,14 @@ class NodeConnection:
             payload=payload, reply_to=req_env.msg_id,
         )
         if not self._closed:
-            await self.ws.send_text(json.dumps(P.dumps(env), ensure_ascii=False))
+            await self._writer.send(json.dumps(P.dumps(env), ensure_ascii=False), current=self._is_current)
 
     async def _reply(self, req_env: P.Envelope, payload: Any) -> None:
         env = P.Envelope(
             type=P.MsgType.REGISTERED, msg_id=_msg_id(), ts=_now_iso(),
             payload=payload, reply_to=req_env.msg_id,
         )
-        await self.ws.send_text(json.dumps(P.dumps(env), ensure_ascii=False))
+        await self._writer.send(json.dumps(P.dumps(env), ensure_ascii=False), current=self._is_current)
 
     def _disconnect(self) -> None:
         if self.node_id:
@@ -463,12 +498,22 @@ class NodeConnection:
                 from mino_nexus.loop.run_interrupt import interrupt_runs
                 interrupt_runs(runs, reason=f"节点 {self.node_id} 断开")
 
-    def close(self) -> None:
+    async def close_transport(self, *, code: int, reason: str) -> None:
+        self.close()
+        await self._writer.close(code=code, reason=reason)
+
+    def close(self, *, replaced: bool = False) -> None:
         if self._closed:
             return
         self._closed = True
+        self._writer.stop()
         self._pending_heartbeat = None
-        if self._heartbeat_task is not None:
+        try:
+            loop = asyncio.get_running_loop()
+            current = asyncio.current_task()
+        except RuntimeError:
+            loop, current = None, None
+        if self._heartbeat_task is not None and self._heartbeat_task is not current:
             self._heartbeat_task.cancel()
         for task in list(self._inbound_tasks):
             task.cancel()
@@ -476,9 +521,12 @@ class NodeConnection:
             if not fut.done():
                 fut.cancel()
         self._waiters.clear()
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
+        if self.node_id:
+            from mino_nexus.core.wait_signals import signals
+            signals.publish(("node", self.node_id))
+        if replaced:
+            return  # The registry already published the successor.
+        if loop is None:
             self._disconnect()
         else:
             self._disconnect_task = loop.create_task(asyncio.to_thread(self._disconnect))

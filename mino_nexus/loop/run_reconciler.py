@@ -12,6 +12,12 @@ from mino_nexus.platform.identity import execution_user
 from mino_nexus.resources import run_reconciliation as queue
 
 PULSE_SECONDS = 45.0
+_WAKE = threading.Event()
+
+
+def wake() -> None:
+    """Promptly scan committed work; SQLite, not this signal, owns pending tasks."""
+    _WAKE.set()
 
 
 def _progress(doc):
@@ -89,14 +95,17 @@ class RunReconciler:
                     queue.finish(work, error="worker_submit_failed")
                     raise
                 self._jobs[future] = (work, now + queue.CLAIM_SECONDS / 3)
+                future.add_done_callback(lambda _: wake())
 
     def _loop(self):
         while not self._stop.is_set():
+            _WAKE.clear()
             try:
                 self.tick()
             except Exception as exc:
                 SLog.w("RunReconciler", f"queue tick pending: {type(exc).__name__}")
-            self._stop.wait(.25)
+            if not self._stop.is_set():
+                _WAKE.wait(.25)
 
     def start(self):
         self._thread = threading.Thread(target=self._loop, name="run-reconciliation", daemon=True)
@@ -105,6 +114,7 @@ class RunReconciler:
 
     def close(self):
         self._stop.set()
+        wake()
         if self._thread is not None:
             self._thread.join(timeout=2)
         self._pool.shutdown(wait=False, cancel_futures=True)

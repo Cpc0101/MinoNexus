@@ -1,14 +1,16 @@
 """会话、轨迹、Agent 步骤的只读接口。路径仍挂在 /case-runner 下。"""
 from __future__ import annotations
 
+import asyncio
 from typing import Any, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
 from mino_nexus.core.http_util import ok
 from mino_nexus.loop.observe import agent_stream
 from mino_nexus.api.deps import current_session
+from mino_nexus.api.observation_transport import observation_response
 from mino_nexus.casework import run_store
 from mino_nexus.loop import scout_record_proxy
 
@@ -84,64 +86,67 @@ def list_sessions(
     return ok({"items": items, "total": total, "limit": limit, "offset": offset})
 
 
+async def _scout_response(request, session_id, owner, read, *, legacy=None, query_errors=False, missing_message=True):
+    async def load():
+        record = await asyncio.to_thread(scout_record_proxy.find_record, session_id, owner)
+        if record is None:
+            if legacy is not None:
+                return await asyncio.to_thread(legacy)
+            detail = {"reason_code": "record_not_found"}
+            if missing_message:
+                detail["message"] = "执行记录不存在"
+            raise HTTPException(404, detail=detail)
+        try:
+            data = await read(record)
+        except scout_record_proxy.RecordReadError as exc:
+            raise HTTPException(exc.status_code, detail=exc.detail) from exc
+        except ValueError as exc:
+            if not query_errors:
+                raise
+            raise HTTPException(422, detail=str(exc)) from exc
+        return data if isinstance(data, Response) else ok(data)
+
+    return await observation_response(request, load())
+
+
 @router.get("/sessions/{session_id:path}/record")
-def scout_record(session_id: str, _sess: dict = Depends(current_session)):
-    record = scout_record_proxy.find_record(session_id, str(_sess["user_id"]))
-    if record is None:
-        raise HTTPException(404, detail={"reason_code": "record_not_found", "message": "执行记录不存在"})
-    try:
-        return ok(scout_record_proxy.read_summary(record))
-    except scout_record_proxy.RecordReadError as exc:
-        raise HTTPException(exc.status_code, detail=exc.detail) from exc
+async def scout_record(request: Request, session_id: str, _sess: dict = Depends(current_session)):
+    return await _scout_response(request, session_id, str(_sess["user_id"]), scout_record_proxy.read_summary_async)
 
 
 @router.get("/sessions/{session_id:path}/artifacts/{artifact_id}")
-def scout_artifact(session_id: str, artifact_id: str, _sess: dict = Depends(current_session)):
-    record = scout_record_proxy.find_record(session_id, str(_sess["user_id"]))
-    if record is None:
-        raise HTTPException(404, detail={"reason_code": "record_not_found", "message": "执行记录不存在"})
-    try:
-        artifact = scout_record_proxy.read_artifact(record, artifact_id)
-    except scout_record_proxy.RecordReadError as exc:
-        raise HTTPException(exc.status_code, detail=exc.detail) from exc
-    return Response(artifact.content, media_type=artifact.mime_type, headers={
-        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-        "Content-Disposition": "attachment", "ETag": f'"{artifact.sha256}"',
-    })
+async def scout_artifact(request: Request, session_id: str, artifact_id: str, _sess: dict = Depends(current_session)):
+    async def download(record):
+        artifact = await scout_record_proxy.read_artifact_async(record, artifact_id)
+        return Response(artifact.content, media_type=artifact.mime_type, headers={
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "attachment", "ETag": f'"{artifact.sha256}"',
+        })
+
+    return await _scout_response(request, session_id, str(_sess["user_id"]), download)
 
 
 @router.get("/sessions/{session_id:path}/artifacts/{artifact_id}/chunk")
-def scout_artifact_chunk(session_id: str, artifact_id: str,
-                         offset: int = Query(0, ge=0), length: int = Query(32768, ge=1, le=65536),
-                         _sess: dict = Depends(current_session)):
-    record = scout_record_proxy.find_record(session_id, str(_sess["user_id"]))
-    if record is None:
-        raise HTTPException(404, detail={"reason_code": "record_not_found", "message": "执行记录不存在"})
-    try:
-        return ok(scout_record_proxy.read_artifact_chunk(record, artifact_id, offset=offset, length=length))
-    except scout_record_proxy.RecordReadError as exc:
-        raise HTTPException(exc.status_code, detail=exc.detail) from exc
+async def scout_artifact_chunk(request: Request, session_id: str, artifact_id: str,
+                               offset: int = Query(0, ge=0), length: int = Query(32768, ge=1, le=65536),
+                               _sess: dict = Depends(current_session)):
+    return await _scout_response(request, session_id, str(_sess["user_id"]), lambda record:
+        scout_record_proxy.read_artifact_chunk_async(record, artifact_id, offset=offset, length=length))
 
 
 @router.get("/sessions/{session_id:path}/network")
-def session_network(session_id: str, after_seq: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
-                    method: str = "", url_contains: str = Query("", max_length=2048),
-                    status_code: Optional[int] = Query(None, ge=0, le=599), phase: str = Query("", max_length=80),
-                    _sess: dict = Depends(current_session)):
-    record = scout_record_proxy.find_record(session_id, str(_sess["user_id"]))
-    if record is None:
-        raise HTTPException(404, detail={"reason_code": "record_not_found"})
-    try:
-        return ok(scout_record_proxy.read_network(record, after_seq=after_seq, limit=limit, method=method,
-                  url_contains=url_contains, status_code=status_code, phase=phase))
-    except scout_record_proxy.RecordReadError as exc:
-        raise HTTPException(exc.status_code, detail=exc.detail) from exc
-    except ValueError as exc:
-        raise HTTPException(422, detail=str(exc)) from exc
+async def session_network(request: Request, session_id: str, after_seq: int = Query(0, ge=0),
+                          limit: int = Query(50, ge=1, le=200), method: str = "",
+                          url_contains: str = Query("", max_length=2048), status_code: Optional[int] = Query(None, ge=0, le=599),
+                          phase: str = Query("", max_length=80), _sess: dict = Depends(current_session)):
+    return await _scout_response(request, session_id, str(_sess["user_id"]), lambda record:
+        scout_record_proxy.read_network_async(record, after_seq=after_seq, limit=limit, method=method,
+            url_contains=url_contains, status_code=status_code, phase=phase), query_errors=True, missing_message=False)
 
 
 @router.get("/sessions/{session_id:path}/events")
-def session_events(
+async def session_events(
+    request: Request,
     session_id: str,
     from_seq: int = 0,
     limit: int = 500,
@@ -149,14 +154,13 @@ def session_events(
     max_bytes: int = Query(524288, ge=4096, le=1048576),
     _sess: dict = Depends(current_session),
 ):
-    record = scout_record_proxy.find_record(session_id, str(_sess["user_id"]))
-    if record is not None:
-        try:
-            return ok(scout_record_proxy.read_events(record, after_seq=from_seq if after_seq is None else after_seq, limit=limit, max_bytes=max_bytes))
-        except scout_record_proxy.RecordReadError as exc:
-            raise HTTPException(exc.status_code, detail=exc.detail) from exc
-        except ValueError as exc:
-            raise HTTPException(422, detail=str(exc)) from exc
+    return await _scout_response(request, session_id, str(_sess["user_id"]), lambda record:
+        scout_record_proxy.read_events_async(record, after_seq=from_seq if after_seq is None else after_seq,
+            limit=limit, max_bytes=max_bytes),
+        legacy=lambda: _legacy_session_events(session_id, from_seq, limit), query_errors=True)
+
+
+def _legacy_session_events(session_id, from_seq, limit):
     from mino_nexus.records.eventlog.writer import get_meta, read_events
 
     meta = get_meta(session_id)

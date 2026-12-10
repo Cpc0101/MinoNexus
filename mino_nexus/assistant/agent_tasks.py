@@ -40,10 +40,10 @@ def _call_open(call, current):
     return 0 <= (current - began).total_seconds() <= IN_FLIGHT_CEILING_SECONDS
 
 
-def view(row, db=None):
+def view(row, db=None, *, include_presentation=True):
     state = deepcopy(row.state)
     from mino_nexus.assistant.assistant_reports import configuration, agent_board_url
-    config = configuration(row.owner_user_id)
+    config = configuration(row.owner_user_id, db=db)
     board_url = agent_board_url(row.task_id, base_url=config['effective_url'])
     current = datetime.now(timezone.utc)
     seen = datetime.fromisoformat(state["last_heartbeat_at"].replace("Z", "+00:00"))
@@ -61,7 +61,7 @@ def view(row, db=None):
     status = "unknown" if stale else state["status"]
     liveness = "stale" if stale else "ended" if state["status"] in TERMINAL else "active"
     from mino_nexus.assistant.agent_task_projection import project
-    presentation = project(db, row) if db is not None else {}
+    presentation = project(db, row) if db is not None and include_presentation else {}
     for question in state["questions"]:
         internal = internal_question(question.get("missing"))
         question["actionable"] = not internal and status not in TERMINAL
@@ -275,7 +275,7 @@ def listing(owner, project_id="", limit=50, offset=0, view_kind="tasks", detail=
         items = []
         for row in rows:
             if detail == 'summary':
-                item = view(row)
+                item = view(row, db, include_presentation=False)
                 item = {k: item[k] for k in ('task_id', 'project_id', 'title', 'status', 'reported_status',
                     'lifecycle_status', 'runtime_status', 'task_outcome',
                     'phase', 'intent', 'updated_at', 'liveness', 'requires_visible_startup')}
@@ -309,6 +309,18 @@ def events(owner, task_id, before_seq=0, limit=100, after_seq=None):
                 "has_more": len(rows) > limit, "high_watermark": row.next_seq - 1}
 
 
+def touch_heartbeat(owner, task_id, *, db):
+    row = _row(db, owner, task_id)
+    state = row.state
+    if state["status"] in TERMINAL:
+        return False
+    timestamp = now()
+    if timestamp > state["last_heartbeat_at"]:
+        row.state = {**state, "last_heartbeat_at": timestamp}
+        row.updated_at = max(str(row.updated_at or ""), timestamp)
+    return True
+
+
 def mutate(owner, task_id, operation, args):
     timestamp = now()
     with session_scope() as db:
@@ -318,7 +330,7 @@ def mutate(owner, task_id, operation, args):
         if operation == "heartbeat":
             if state["status"] not in TERMINAL:
                 state["last_heartbeat_at"] = timestamp
-                row.state, row.updated_at, row.revision = state, timestamp, row.revision + 1
+                row.state, row.updated_at = state, timestamp
             return view(row, db)
         event_id = text(args.get("event_id"), "event_id", 128)
         if operation == "event":
@@ -773,6 +785,34 @@ def tool_begin(owner, task_id, call_id, name, label, *, allow_paused=False):
         state["active_calls"][call_id] = {"tool": name, "started_at": timestamp, "return_status": state["status"]}
         state.update(status="paused" if state["status"] == "paused" else "waiting_tool", last_heartbeat_at=timestamp)
         row.state = state
+
+
+def retire_server_calls():
+    """Clear dead server-local call slots, recording uncertainty instead of success."""
+    timestamp = now()
+    with session_scope() as db:
+        db.execute(sql("BEGIN IMMEDIATE"))
+        rows = db.query(AgentTask).filter(
+            sql("json_type(state, '$.active_calls') = 'object' AND json_extract(state, '$.active_calls') != '{}'"),
+        )
+        retired = 0
+        for row in rows.yield_per(64):
+            state = deepcopy(row.state)
+            calls = state.get("active_calls") or {}
+            for call_id, call in calls.items():
+                _append(db, row, call_id + ":end", {
+                    "kind": "tool_finished", "call_id": call_id, "tool": call["tool"],
+                    "ok": False, "elapsed_ms": 0, "status_code": 503,
+                    "reason_code": "nexus_restarted_outcome_unknown", "outcome_unknown": True,
+                    "summary": "Nexus 已重启，工具结果未确认；先查原回执，不自动重放",
+                }, timestamp)
+                retired += 1
+            state["active_calls"] = {}
+            if state["status"] == "waiting_tool":
+                awaiting = any(q.get("blocks_task", True) and q["status"] != "resolved" for q in state["questions"])
+                state["status"] = "waiting_user" if awaiting else "running"
+            row.state = state
+        return retired
 
 
 def tool_end(owner, task_id, call_id, name, ok, elapsed_ms, status_code=0, reason_code="", *, progress=False):

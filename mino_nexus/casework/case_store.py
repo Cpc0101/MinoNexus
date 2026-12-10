@@ -1,6 +1,7 @@
 """项目用例库。真源表 project_cases。"""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -50,16 +51,19 @@ def _public(row) -> dict[str, Any]:
     return out
 
 
-def allocate_case_id(project_id: str) -> str:
+def allocate_case_id(project_id: str, *, db=None) -> str:
+    from mino_nexus.core.database import session_scope
     from mino_nexus.core.ids import prefixed
+    from mino_nexus.models.case import ProjectCase
 
     pid = str(project_id or "").strip()
     if not pid:
         raise ValueError("缺少 project_id")
-    for _ in range(32):
-        cid = prefixed("case", 8)
-        if get_case(pid, cid) is None:
-            return cid
+    with (nullcontext(db) if db is not None else session_scope()) as db:
+        for _ in range(32):
+            cid = prefixed("case", 8)
+            if db.query(ProjectCase.pk).filter_by(project_id=pid, case_id=cid).first() is None:
+                return cid
     raise ValueError("无法分配用例编号")
 
 

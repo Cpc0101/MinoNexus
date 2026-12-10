@@ -10,13 +10,11 @@ def timestamp():
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
-def _refresh(state, owner):
-    from mino_nexus.casework import run_store
+def _refresh(db, state, owner):
+    from mino_nexus.casework.run_store import get_persisted
     from mino_nexus.contract.workflow_receipts import reduce_receipts
-    from mino_nexus.platform.identity import execution_user
     state = deepcopy(state)
-    with execution_user(owner):
-        tasks = {tid: run_store.get(tid) for tid in state.get('task_contexts', {})}
+    tasks = {tid: get_persisted(db, tid, owner_user_id=owner) for tid in state.get('task_contexts', {})}
     _, state['execution_receipts'] = reduce_receipts(state, tasks, owner=owner)
     return state
 
@@ -65,7 +63,7 @@ def candidates(db, state, owner, *, unit, target, context=None, offset=0, limit=
         preview = hints(state, row.state, unit=unit, target=target, now=now, context=context)
         if not preview:
             continue
-        current = _refresh(row.state, owner)
+        current = _refresh(db, row.state, owner)
         refresh_dependencies(db, current, owner, now)
         items.extend(hints(state, current, unit=unit, target=target, now=now, context=context))
     import json
@@ -104,7 +102,7 @@ def reuse(db, state, owner, raw, now):
     if not source_row or ident == state['workflow_id'] or source_row.state.get('project_id') != state.get('project_id'):
         raise ValueError('calibration_reuse_source_missing')
     context = scope(raw['scope'])
-    current = _refresh(source_row.state, owner)
+    current = _refresh(db, source_row.state, owner)
     refresh_dependencies(db, current, owner, now)
     matches = hints(state, current, unit=raw['unit'], target=context, now=now, context=context)
     source = next((r for r in matches if r['calibration_id'] == raw['source_calibration_id']), None)

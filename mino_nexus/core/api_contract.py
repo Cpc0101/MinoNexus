@@ -1,7 +1,9 @@
 """API readiness consumes authenticated manifests, never host UI facts."""
 from __future__ import annotations
 
-FEATURES = ["http", "frozen_response", "assertions", "no_ui", "owner_profiles"]
+from mino_nexus.core.protocol import API_TESTING_FEATURES_V1_REQUIRED, supports_features
+
+FEATURES = list(API_TESTING_FEATURES_V1_REQUIRED)
 
 
 def runtime_error(node, sn):
@@ -21,6 +23,6 @@ def runtime_error(node, sn):
     row = matches[0]
     if (row.get("platform") != "api" or row.get("executor") != "api"
             or type(row.get("contract_version")) is not int or row["contract_version"] != 1
-            or row.get("features") != FEATURES):
+            or not supports_features(row.get("features"), API_TESTING_FEATURES_V1_REQUIRED)):
         return "api_testing_contract_required"
     return ""

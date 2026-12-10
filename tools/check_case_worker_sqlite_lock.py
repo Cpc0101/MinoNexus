@@ -30,10 +30,10 @@ def main():
         from mino_nexus.casework import run_store
         from mino_nexus.loop import case_exec
         from mino_nexus.platform.identity import execution_user
+        # Set the fixture timeout on each physical connection before warming the pool.
+        event.listen(database.engine, 'connect', lambda c, _: c.execute('PRAGMA busy_timeout=150'))
         database.ensure_db()
         assert database.DB_PATH.parent.resolve() == Path(root).resolve()
-        # Reduce only this disposable engine's wait, never the production default.
-        event.listen(database.engine, 'connect', lambda c, _: c.execute('PRAGMA busy_timeout=150'))
         attempts = []
         event.listen(database.engine, 'before_cursor_execute',
                      lambda c, cur, sql, p, ctx, many: attempts.append(sql) if sql == 'BEGIN IMMEDIATE' else None)

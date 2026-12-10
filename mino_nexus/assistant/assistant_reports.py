@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
 from urllib.parse import quote, urlencode
 
 from mino_nexus.core.database import session_scope
@@ -21,8 +22,8 @@ def agent_board_url(task_id: str, *, base_url: str) -> str:
     return f'{base}/testing/agents?{urlencode({"agentTask": task_id})}' if base and task_id else ''
 
 
-def configuration(uid: str) -> dict:
-    with session_scope() as db:
+def configuration(uid: str, *, db=None) -> dict:
+    with (nullcontext(db) if db is not None else session_scope()) as db:
         row = db.get(AssistantProfile, uid)
         saved = str((row.extra or {}).get('workbench_url') or '') if row else ''
     value = saved or os.environ.get('MINO_WORKBENCH_PUBLIC_URL', '')

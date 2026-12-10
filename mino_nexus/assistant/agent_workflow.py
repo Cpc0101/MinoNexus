@@ -1,8 +1,10 @@
 """Persist Agent progress in Nexus SQL; no device or case actions."""
+from copy import deepcopy
 from datetime import datetime, timezone
 import json
 
 from sqlalchemy import text as sql
+from mino_nexus.casework.run_store import get_persisted
 from mino_nexus.contract.agent_workflow import text, transition, unit_list, workflow_source
 from mino_nexus.core.database import session_scope
 from mino_nexus.models.agent_workflow import AgentWorkflow, WorkflowReport, WorkflowWake
@@ -28,11 +30,9 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
     if live_projection and (args.get('report_id') or args.get('cursor')):
         raise ValueError('workflow_execution_view_live_only')
     with session_scope() as db:
-        # The run store can hold its own lock while persisting callbacks.
-        # A live read must not reserve the SQLite writer before reading it.
+        # Live projections can read a WAL snapshot without reserving the writer.
         db.execute(sql("BEGIN" if live_projection else "BEGIN IMMEDIATE"))
         row = db.get(AgentWorkflow, (owner, workflow_id))
-        from copy import deepcopy
         old = deepcopy(row.state) if row else None
         def archive(state):
             for report in (state or {}).get('reports', []):
@@ -93,13 +93,11 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
         if old:
             from mino_nexus.assistant.workflow_sheet_writeback import sync_native_uncertainty
             sync_native_uncertainty(db, owner, old)
-            from copy import deepcopy
-            from mino_nexus.casework import run_store
             from mino_nexus.contract.workflow_receipts import reduce_receipts, require_task_scope
             from mino_nexus.platform.identity import execution_user
             old = deepcopy(old)
             with execution_user(owner):
-                tasks = {tid: run_store.get(tid) for tid in old.get("task_contexts", {})}
+                tasks = {tid: get_persisted(db, tid, owner_user_id=owner) for tid in old.get("task_contexts", {})}
                 dispositions, executions = reduce_receipts(old, tasks, owner=owner)
                 old["observed_dispositions"] = dispositions
                 old["execution_receipts"] = executions
@@ -127,13 +125,10 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
                     elif attempt and attempt["stage"] == "verification" and args.get("outcome") == "complete":
                         raise ValueError("formal_verification_requires_task_id")
         if old and operation == 'execution' and (args.get('execution') or {}).get('action') == 'preparation':
-            from mino_nexus.casework import run_store
             from mino_nexus.contract.case_receipts import project
             from mino_nexus.contract.execution_evidence import bound
-            from mino_nexus.platform.identity import execution_user
             tid = (args.get('execution') or {}).get('task_id', '')
-            with execution_user(owner):
-                preparation_task = run_store.get(tid)
+            preparation_task = get_persisted(db, tid, owner_user_id=owner)
             if not preparation_task or preparation_task.get('owner_user_id') != owner or preparation_task.get('project_id') != old.get('project_id'):
                 raise ValueError('testing_preparation_task_scope_mismatch')
             entries = project(preparation_task)['case_receipts']

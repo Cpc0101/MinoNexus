@@ -27,3 +27,4 @@ class AssistantNotification(Base):
     lease_until = Column(Integer, default=0)
     state = Column(String, default="pending")
     last_error = Column(String, default="")
+    plan_hash = Column(String, nullable=False, default="", server_default="")

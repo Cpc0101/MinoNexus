@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 
+import hashlib
+import json
 import threading
+import time
+from uuid import uuid4
 from typing import Any
 
 from mino_nexus.core.log import SLog
@@ -10,7 +14,9 @@ from mino_nexus.assistant import store as store
 from mino_nexus.casework import run_store
 
 TAG = "AssistantNotify"
-_SEND_LOCK = threading.Lock()
+_WAKE = threading.Event()
+_PAGE_SIZE = 8
+_TICK_BUDGET = 3.0
 _STATUS = {"pass": "通过", "fail": "失败", "blocked": "阻断", "declined": "拒绝", "cancelled": "取消", "skip": "跳过", "skipped": "跳过", "untestable": "不可测", "unverifiable": "不可验证", "unexecutable": "不可执行"}
 _RUN_STATUS = {"done": "完成", "failed": "失败", "cancelled": "已取消"}
 
@@ -98,7 +104,7 @@ def _notification_payloads(doc: dict[str, Any], task_id: str, *, base_url: str =
     planned = bool((doc.get('workflow_binding') or {}).get('plan_part_id'))
     if planned:
         overview = '分项 ' + str(doc['workflow_binding']['plan_part_id']) + ' 执行回执；是否完成全量以测试计划看板为准。\n' + overview
-    show_limited = len(abnormal) > 5 or planned
+    show_limited = len(abnormal) > 5 or len(cases) > 24 or planned
     if show_limited:
         overview += f"\n下方最多展示 5 条未通过执行，共 {len(abnormal)} 条；完整结果见测试报告。"
         selected = abnormal[:5]
@@ -179,121 +185,269 @@ def _channel_capabilities(sub: dict, instance: str) -> dict:
     return capabilities()
 
 
-def _claim_notification(sub: dict, target_id: str) -> tuple[str, int]:
-    import time, uuid
+def wake() -> None:
+    _WAKE.set()
+
+
+def on_run_finished(_run_doc: dict[str, Any]) -> None:
+    wake()
+
+
+def _candidate_ids():
+    from sqlalchemy import and_, func, or_
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.assistant import AssistantSubscription as S
+    from mino_nexus.models.assistant_delivery import AssistantNotification as N
+    from mino_nexus.models.run import AppRegressionRun as R
+
+    now = int(time.time())
+    with session_scope() as db:
+        due = func.coalesce(N.next_retry_at, S.created_at)
+        rows = (db.query(S.id).outerjoin(N, S.id == N.subscription_id)
+                .outerjoin(R, and_(S.target_id == R.run_id, S.user_id == R.owner_user_id))
+                .filter(S.status == "active", S.user_id != "", S.target_id != "",
+                        or_(S.kind == "workflow_event", and_(S.kind == "run_done",
+                            R.status.notin_(("running", "queued")), R.finished_at.isnot(None), R.finished_at != "")),
+                        or_(N.subscription_id.is_(None), and_(N.owner_user_id == S.user_id,
+                            N.target_id == S.target_id, N.state == "pending", func.coalesce(N.lease_until, 0) <= now, due <= now)))
+                .order_by(due, S.id).limit(_PAGE_SIZE).all())
+        return [int(row.id) for row in rows]
+
+
+def _claim(sub_id):
+    from sqlalchemy import func, text
     from sqlalchemy.dialects.sqlite import insert
     from mino_nexus.core.database import session_scope
+    from mino_nexus.models.assistant import AssistantSubscription as S
     from mino_nexus.models.assistant_delivery import AssistantNotification as N
-    from mino_nexus.platform.identity import require_user_id
-    now, owner, token = int(time.time()), require_user_id(), uuid.uuid4().hex
+    from mino_nexus.models.run import AppRegressionRun as R
+
     with session_scope() as db:
-        db.execute(insert(N).values(subscription_id=int(sub["id"]), owner_user_id=owner, target_id=target_id,
+        db.execute(text("BEGIN IMMEDIATE"))
+        sub = db.get(S, sub_id)
+        if sub is None or sub.status != "active" or not sub.user_id or not sub.target_id:
+            return None
+        if sub.kind == "run_done":
+            run = db.get(R, sub.target_id)
+            if run is None or run.owner_user_id != sub.user_id or run.status in {"running", "queued"} or not run.finished_at:
+                return None
+        elif sub.kind != "workflow_event":
+            return None
+        if sub.kind == "workflow_event":
+            duplicate = (db.query(S.id).filter_by(user_id=sub.user_id, kind=sub.kind, target_id=sub.target_id,
+                channel=sub.channel, node_id=sub.node_id, chat_id=sub.chat_id, sender_id=sub.sender_id)
+                .filter(S.id < sub.id).first())
+            if duplicate is not None:
+                sub.status = "revoked"
+                return None
+        now, token = int(time.time()), uuid4().hex
+        db.execute(insert(N).values(subscription_id=sub.id, owner_user_id=sub.user_id, target_id=sub.target_id,
             state="pending", delivered_segments=0, attempts=0, next_retry_at=0, lease_until=0, lease_token="")
             .on_conflict_do_nothing(index_elements=["subscription_id"]))
-        updated = db.query(N).filter(N.subscription_id == int(sub["id"]), N.owner_user_id == owner,
-            N.state == "pending", N.next_retry_at <= now, N.lease_until <= now).update(
-                {N.lease_token: token, N.lease_until: now + 120, N.attempts: N.attempts + 1}, synchronize_session=False)
-        if not updated:
-            return "", 0
-        row = db.get(N, int(sub["id"]))
-        return token, int(row.delivered_segments or 0)
+        changed = (db.query(N).filter(N.subscription_id == sub.id, N.owner_user_id == sub.user_id,
+                    N.target_id == sub.target_id, N.state == "pending", func.coalesce(N.next_retry_at, 0) <= now,
+                    func.coalesce(N.lease_until, 0) <= now)
+                   .update({N.lease_token: token, N.lease_until: now + 120, N.attempts: N.attempts + 1}, synchronize_session=False))
+        if not changed:
+            return None
+        delivery = db.get(N, sub_id)
+        return ({column.name: getattr(sub, column.name) for column in S.__table__.columns}, token,
+                int(delivery.delivered_segments or 0))
 
 
-def _progress(sub_id: int, token: str, *, delivered: int | None = None, state: str = "pending", error: str = "") -> bool:
-    import time
+def _state(sub, token, *, old, state, index, plan_hash="", reason=""):
+    from sqlalchemy import text
     from mino_nexus.core.database import session_scope
+    from mino_nexus.models.assistant import AssistantSubscription as S
     from mino_nexus.models.assistant_delivery import AssistantNotification as N
-    from mino_nexus.models.assistant import AssistantSubscription
     from mino_nexus.platform.identity import require_user_id
+
+    owner = require_user_id(sub["user_id"])
     with session_scope() as db:
-        row = db.get(N, sub_id)
-        if row is None or row.owner_user_id != require_user_id() or row.lease_token != token or row.lease_until < int(time.time()):
-            return False
+        db.execute(text("BEGIN IMMEDIATE"))
         now = int(time.time())
-        values = {N.state: state, N.last_error: error,
-                  N.lease_until: now + 120 if state == "pending" and not error else 0,
-                  N.next_retry_at: now + min(3600, 30 * 2 ** min(int(row.attempts or 1) - 1, 7)) if error else 0}
-        if delivered is not None:
-            values[N.delivered_segments] = delivered
-        updated = db.query(N).filter(N.subscription_id == sub_id, N.owner_user_id == require_user_id(),
-                                    N.lease_token == token, N.lease_until >= now).update(values, synchronize_session=False)
-        if not updated:
+        item, source = db.get(N, sub["id"]), db.get(S, sub["id"])
+        if (item is None or item.owner_user_id != owner or item.target_id != sub["target_id"]
+                or item.lease_token != token or item.lease_until <= now or item.state != old
+                or item.delivered_segments != index):
             return False
-        if state in ("done", "revoked"):
-            sub = db.get(AssistantSubscription, sub_id)
-            if sub is not None and sub.user_id == require_user_id():
-                sub.status = state
+        if state == "submitting":
+            if (source is None or source.status != "active" or source.user_id != owner or source.target_id != item.target_id
+                    or any(getattr(source, field) != sub[field] for field in ("node_id", "channel", "chat_id", "sender_id", "reply_ctx"))):
+                return False
+            if item.plan_hash and item.plan_hash != plan_hash:
+                item.state, item.last_error, item.lease_until, item.lease_token = "blocked", "delivery_plan_changed", 0, ""
+                source.status = "blocked"
+                return False
+            item.state, item.plan_hash = "submitting", plan_hash
+            return True
+        item.state, item.last_error = state, reason
+        if old == "submitting" and state in {"pending", "done"}:
+            item.delivered_segments += 1
+        item.lease_until, item.lease_token = 0, ""
+        item.next_retry_at = now + min(3600, 30 * 2 ** min(max(int(item.attempts or 1) - 1, 0), 7)) if reason else now
+        if (source is not None and source.user_id == owner and source.target_id == item.target_id and source.status == "active"
+                and state in {"done", "revoked", "uncertain", "blocked"}):
+            source.status = state
         return True
 
 
-def on_run_finished(run_doc: dict[str, Any]) -> None:
-    if not isinstance(run_doc, dict):
-        return
-    keys = list(dict.fromkeys(str(run_doc.get(k) or "") for k in ("task_id", "run_id")))
-    keys = [key for key in keys if key]
-    if not keys:
-        return
-    from mino_nexus.platform.identity import require_user_id
-    from mino_nexus.assistant.assistant_gateway import validated_source, send_to_chat
-    owner = require_user_id()
-    doc = run_store.get(keys[0]) or run_doc
-    if doc.get("owner_user_id") != owner:
-        return
-    from mino_nexus.assistant.assistant_reports import configuration
-    base_url = configuration(owner)["effective_url"]
-    with _SEND_LOCK:
-        for key in keys:
-            for sub in store.active_subscriptions_for("run_done", key):
-                if sub.get("user_id") != owner:
-                    continue
-                token, first = _claim_notification(sub, keys[0])
-                if not token:
-                    continue
-                sid, ctx = int(sub["id"]), sub.get("reply_ctx") or {}
-                try:
-                    instance = str(ctx.get("instance_id") or ctx.get("bot_uuid") or "")
-                    if validated_source({**sub, "instance_id": instance}) != owner:
-                        raise PermissionError("通知来源或绑定失效")
-                    capability = _channel_capabilities(sub, instance)
-                    outgoing = _notification_payloads(doc, keys[0], base_url=base_url,
-                        max_characters=capability["max_characters"], length_unit=capability["length_unit"])
-                    if ctx.get("chat_type") == "group":
-                        from mino_nexus.assistant.assistant_conversation import group_policy
-                        policy = group_policy({**ctx, "channel": sub.get("channel"), "chat_id": sub.get("chat_id")})
-                        if not policy.get("enabled") or not policy.get("allow_execute"):
-                            raise PermissionError("群策略已撤销")
-                        if not policy.get("disclose_results"):
-                            outgoing = [{"text": "本次测试任务已结束。详细结果请在私聊或 Workbench 查看。", "card": {"card_type": "notification", "status": "done", "header": {"title": "测试已结束"}, "blocks": [{"type": "summary", "text": "详细结果请在私聊或 Workbench 查看。"}], "actions": []}}]
-                    for index in range(first, len(outgoing)):
-                        store.require_im_binding(owner, str(sub.get("channel") or ""), str(sub.get("node_id") or ""), ctx)
-                        if not _progress(sid, token, delivered=index):
-                            return  # 被其他工作者取得租约，不能继续发送
-                        send_to_chat(channel=str(sub.get("channel") or ""), node_id=str(sub.get("node_id") or ""),
-                            chat_id=str(sub.get("chat_id") or ""), sender_id=str(sub.get("sender_id") or ""),
-                            reply_ctx=ctx, text=outgoing[index]["text"], delivery_id=f"notify-{sid}-{keys[0]}-{index}",
-                            card=outgoing[index]["card"] if capability["cards"] else None)
-                        if not _progress(sid, token, delivered=index + 1):
-                            return
-                    _progress(sid, token, state="done")
-                except PermissionError:
-                    _progress(sid, token, state="revoked", error="binding_revoked")
-                except Exception as exc:
-                    _progress(sid, token, state="uncertain" if "未知" in str(exc) else "pending", error=type(exc).__name__)
-                    SLog.w(TAG, f"通知已记录重试：{type(exc).__name__}")
-
-
-def retry_pending_notifications() -> None:
-    """启动后和定时恢复；包括完成事件发出前进程崩溃而尚未建立 delivery 的订阅。"""
+def retire_expired_notifications(*, startup=False):
+    from sqlalchemy import text
     from mino_nexus.core.database import session_scope
-    from mino_nexus.models.assistant import AssistantSubscription
-    from mino_nexus.platform.identity import execution_user
+    from mino_nexus.models.assistant import AssistantSubscription as S
+    from mino_nexus.models.assistant_delivery import AssistantNotification as N
+
     with session_scope() as db:
-        subs = [(row.user_id, row.target_id) for row in db.query(AssistantSubscription).filter(
-            AssistantSubscription.status == "active", AssistantSubscription.kind == "run_done").all()]
-    for owner, target in dict.fromkeys(subs):
-        if not owner:
+        db.execute(text("BEGIN IMMEDIATE"))
+        query = db.query(N).filter(N.state == "submitting")
+        if not startup:
+            query = query.filter(N.lease_until <= int(time.time()))
+        items = query.order_by(N.subscription_id).limit(_PAGE_SIZE).all()
+        for item in items:
+            item.state, item.last_error, item.lease_token, item.lease_until = "uncertain", "delivery_outcome_unknown", "", 0
+            source = db.get(S, item.subscription_id)
+            if (source is not None and source.user_id == item.owner_user_id and source.target_id == item.target_id
+                    and source.status == "active"):
+                source.status = "uncertain"
+        return len(items)
+
+
+def _delivery_plan(sub):
+    from urllib.parse import quote
+    from mino_nexus.assistant.assistant_conversation import group_policy
+    from mino_nexus.assistant.assistant_gateway import validated_source
+    from mino_nexus.assistant.assistant_reports import configuration
+    from mino_nexus.resources.node_registry import get_registry
+
+    ctx, owner = sub["reply_ctx"] or {}, sub["user_id"]
+    node = get_registry().get_node(sub["node_id"])
+    if node is None or not node.alive or node.send is None:
+        raise ConnectionError("im_node_unavailable")
+    instance = str(ctx.get("instance_id") or ctx.get("bot_uuid") or "")
+    if validated_source({**sub, "instance_id": instance}) != owner:
+        raise PermissionError("binding_revoked")
+    store.require_im_binding(owner, sub["channel"], sub["node_id"], ctx)
+    caps = _channel_capabilities(sub, instance)
+    base = configuration(owner)["effective_url"]
+    group = ctx.get("chat_type") == "group"
+    policy = group_policy({**ctx, "channel": sub["channel"], "chat_id": sub["chat_id"]}) if group else None
+    if group and (not policy.get("enabled") or not policy.get("allow_execute")):
+        raise PermissionError("group_policy_revoked")
+    if sub["kind"] == "run_done":
+        doc = run_store.get(sub["target_id"])
+        if not doc or doc.get("owner_user_id") != owner or not doc.get("finished_at") or run_store.task_is_live(doc):
+            raise ValueError("notification_source_unavailable")
+        if group and not policy.get("disclose_results"):
+            title = "本次测试任务已结束。详细结果请在私聊或 Workbench 查看。"
+            return [{"text": title, "card": None}]
+        pages = _notification_payloads(doc, sub["target_id"], base_url=base,
+                    max_characters=caps["max_characters"], length_unit=caps["length_unit"])
+        return [{"text": row["text"], "card": row["card"] if caps["cards"] else None} for row in pages]
+    event = ctx.get("_workflow_event") or {}
+    if not event.get("workflow_id") or not event.get("message"):
+        raise ValueError("notification_source_unavailable")
+    from mino_nexus.models.agent_workflow import AgentWorkflow
+    from mino_nexus.core.database import session_scope
+
+    with session_scope() as db:
+        workflow = db.get(AgentWorkflow, (owner, event["workflow_id"]))
+        config = (workflow.state.get("testing_notification") or {}) if workflow is not None else {}
+        destination = config.get("destination") or {}
+        if not config.get("enabled") or any(destination.get(key) != sub[key] for key in (
+                "node_id", "channel", "chat_id", "sender_id")):
+            raise PermissionError("workflow_notification_revoked")
+        project_id = str(workflow.state.get("project_id") or "")
+    message = event["message"]
+    if group and not policy.get("disclose_results"):
+        message = "测试计划状态已更新，详情请在私聊或 Workbench 查看。"
+    if base and not group and project_id:
+        message += "\n" + base.rstrip("/") + "/testing/projects/" + quote(project_id, safe="") + "?tab=tasks&taskView=workflow&workflow=" + quote(event["workflow_id"], safe="")
+    return [{"text": _clip(message, caps["max_characters"], caps["length_unit"]), "card": None}]
+
+
+def _deliver_one(sub, token, index, stop=None):
+    from mino_nexus.assistant.assistant_gateway import send_to_chat
+
+    try:
+        plan = _delivery_plan(sub)
+    except PermissionError:
+        _state(sub, token, old="pending", state="revoked", index=index, reason="binding_revoked")
+        return
+    except Exception as exc:
+        _state(sub, token, old="pending", state="pending", index=index, reason=type(exc).__name__)
+        return
+    digest = hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    if index >= len(plan) or not plan[index]["text"]:
+        _state(sub, token, old="pending", state="blocked", index=index, reason="delivery_plan_invalid")
+        return
+    if stop is not None and stop.is_set():
+        _state(sub, token, old="pending", state="pending", index=index)
+        return
+    if not _state(sub, token, old="pending", state="submitting", index=index, plan_hash=digest):
+        return
+    try:
+        store.require_im_binding(sub["user_id"], sub["channel"], sub["node_id"], sub["reply_ctx"])
+    except PermissionError:
+        _state(sub, token, old="submitting", state="revoked", index=index, reason="binding_revoked")
+        return
+    try:
+        receipt = send_to_chat(channel=sub["channel"], node_id=sub["node_id"], chat_id=sub["chat_id"],
+            sender_id=sub["sender_id"], reply_ctx=sub["reply_ctx"], text=plan[index]["text"],
+            delivery_id=f'notify-{sub["id"]}-{sub["target_id"]}-{index}', card=plan[index]["card"])
+        if (not isinstance(receipt, dict) or receipt.get("outcome_unknown") is True or receipt.get("sent") is False
+                or receipt.get("delivery_state") in ("pending", "unknown", "uncertain", "failed")):
+            raise ValueError("delivery_receipt_missing")
+    except Exception:
+        # Provider errors without an affirmative never-started receipt are ambiguous.
+        _state(sub, token, old="submitting", state="uncertain", index=index, reason="delivery_outcome_unknown")
+        return
+    _state(sub, token, old="submitting", state="done" if index + 1 == len(plan) else "pending", index=index)
+
+
+def retry_pending_notifications(stop=None) -> int:
+    from mino_nexus.platform.identity import execution_user
+
+    retire_expired_notifications()
+    deadline, processed = time.monotonic() + _TICK_BUDGET, 0
+    for sub_id in _candidate_ids():
+        if (stop is not None and stop.is_set()) or time.monotonic() >= deadline:
+            break
+        claim = _claim(sub_id)
+        if claim is None:
             continue
-        with execution_user(owner):
-            doc = run_store.get(target)
-            if doc and doc.get("owner_user_id") == owner and doc.get("finished_at") and not run_store.task_is_live(doc):
-                on_run_finished(doc)
+        sub, token, index = claim
+        with execution_user(sub["user_id"]):
+            _deliver_one(sub, token, index, stop)
+        processed += 1
+    return processed
+
+
+class NotificationWorker:
+    def __init__(self):
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True, name="assistant-notify")
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def close(self):
+        self.stop.set()
+        wake()
+        self.thread.join(1)
+        return not self.thread.is_alive()
+
+    def _loop(self):
+        recovering = True
+        while not self.stop.is_set():
+            _WAKE.clear()
+            try:
+                if recovering:
+                    recovering = retire_expired_notifications(startup=True) == _PAGE_SIZE
+                if retry_pending_notifications(self.stop):
+                    continue
+            except Exception as exc:
+                SLog.w(TAG, f"IM outbox cycle deferred: {type(exc).__name__}")
+            if not self.stop.is_set():
+                _WAKE.wait(2)

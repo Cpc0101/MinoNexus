@@ -409,7 +409,7 @@ def finish(snapshot, result=None, *, error_code="", db=None):
                     previous = _public(case)
                 else:
                     from mino_nexus.casework.case_store import allocate_case_id
-                    case = ProjectCase(case_id=allocate_case_id(source.project_id), project_id=source.project_id,
+                    case = ProjectCase(case_id=allocate_case_id(source.project_id, db=db), project_id=source.project_id,
                         sort_index=0, extra={}, steps=[], expected=[])
                     db.add(case)
                     db.flush()

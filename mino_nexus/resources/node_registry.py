@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 
 from mino_nexus.core import protocol as P
 from mino_nexus.core.callback_scope import callback_boundary
+from mino_nexus.core.keyed_locks import KeyedLocks
 from mino_nexus.resources.device_store import remember as remember_device, get_device
 from mino_nexus.core.log import SLog
 from mino_nexus.resources.node_store import get_node as stored_node, sanitize_id, upsert as persist_node
@@ -33,6 +34,10 @@ TAG = "NodeRegistry"
 # 协议 §1：Scout 每 15s 心跳，Nexus 45s 未收到视为掉线
 HEARTBEAT_TIMEOUT_SEC = 45.0
 _ONLINE_CHANNEL = frozenset({"connected", "online", "available"})
+
+
+def _record_v1(version):
+    return 1 if type(version) is int and version >= 1 else 0
 
 
 def heartbeat_liveness_window_sec(interval_sec: Any = None) -> float:
@@ -74,6 +79,8 @@ class NodeEventOutcome:
     reason: str = ""
     interrupted: list[str] = field(default_factory=list)
     inbound: dict[str, Any] | None = None
+    device_update: P.DeviceManifest | None = field(default=None, repr=False)
+    persist: Callable[[], None] | None = field(default=None, repr=False)
 
 
 def _channel_value(value: Any) -> str:
@@ -399,16 +406,13 @@ class NodeRegistry:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._nodes: dict[str, NodeSession] = {}
-        self._callback_locks: dict[str, threading.RLock] = {}
+        self._callback_locks = KeyedLocks()
+        self._device_locks = tuple(threading.Lock() for _ in range(64))
         # sn -> node_id 归属
         self._owner: dict[str, str] = {}
 
     def _callback_lock(self, node_id):
-        lock = self._callback_locks.get(node_id)
-        if lock is not None:
-            return lock
-        with self._lock:
-            return self._callback_locks.setdefault(node_id, threading.RLock())
+        return self._callback_locks.get(node_id)
 
     @contextmanager
     def callback_scope(self, *, node_id, send, owner_user_id, connection_generation,
@@ -443,21 +447,34 @@ class NodeRegistry:
         *,
         owner_user_id: str = "",
     ) -> list[str]:
+        _, warnings = self.register_connection(reg, send, owner_user_id=owner_user_id)
+        return warnings
+
+    def register_connection(
+        self, reg: P.Register, send: Callable[..., Any], *, owner_user_id: str = "",
+        on_replaced: Callable[[NodeSession], None] | None = None,
+        can_publish: Callable[[], bool] | None = None,
+    ) -> tuple[NodeSession, list[str]]:
+        """Return the published generation, never a later registry lookup."""
+        with self._callback_lock(reg.node_id):
+            return self._register_connection(reg, send, owner_user_id, on_replaced, can_publish)
+
+    def _register_connection(self, reg, send, owner_user_id, on_replaced, can_publish):
         """处理 REGISTER，返回要放进 REGISTERED.warnings 的提示。"""
         from mino_nexus.core.platform_contract import validate_platform_announcement
         validate_platform_announcement(reg)
         warnings: list[str] = []
-        with self._callback_lock(reg.node_id), self._lock:
+        stored = stored_node(reg.node_id) or {}
+        accepted_devices = [d for d in reg.devices if _device_identity_valid(d, reg.node_id, reg.host["os"])]
+        if len(accepted_devices) != len(reg.devices):
+            warnings.append("已拒绝与节点身份或宿主系统不匹配的设备槽")
+        incoming = {d.sn for d in accepted_devices}
+        with self._lock:
             prev = self._nodes.get(reg.node_id)
             if prev is not None:
                 SLog.i(TAG, f"节点 {reg.node_id} 重新注册（覆盖上一次会话）")
 
-            accepted_devices = [d for d in reg.devices if _device_identity_valid(d, reg.node_id, reg.host["os"])]
-            if len(accepted_devices) != len(reg.devices):
-                warnings.append("已拒绝与节点身份或宿主系统不匹配的设备槽")
-            incoming = {d.sn: d for d in accepted_devices}
-
-            devices = dict(incoming)
+            devices = {}
             if prev is not None:
                 for sn, old in prev.devices.items():
                     if sn in devices:
@@ -470,7 +487,6 @@ class NodeRegistry:
             studio_id = sanitize_id(getattr(reg, "studio_id", "") or "")
             hostname = str(getattr(reg, "hostname", "") or "").strip()
             owner = sanitize_id(owner_user_id)
-            stored = stored_node(reg.node_id) or {}
             if prev is not None:
                 studio_id = studio_id or prev.studio_id
                 hostname = hostname or prev.hostname
@@ -483,7 +499,7 @@ class NodeRegistry:
                 platform=reg.host["os"],
                 arch=reg.arch,
                 scout_version=reg.scout_version,
-                record_api_version=1 if reg.record_api_version == 1 else 0,
+                record_api_version=_record_v1(reg.record_api_version),
                 executors={e.id: e for e in reg.executors},
                 devices=devices,
                 send=send,
@@ -501,15 +517,19 @@ class NodeRegistry:
                 scout_process_generation=reg.scout_process_generation,
             )
             self._update_binding_epoch(session, reg)
+            if can_publish is not None and not can_publish():
+                raise ConnectionError("registration_connection_closed")
             self._nodes[reg.node_id] = session
             if session.plugins:
                 session.plugins_reported.set()
-            session.persist_snapshot()
-
-            for d in accepted_devices:
-                self._place_device(d.sn, reg.node_id, device=d, session=session)
-                if d.sn not in session.devices and "部分设备仍挂在其他节点，已忽略迟到的离线上报" not in warnings:
-                    warnings.append("部分设备仍挂在其他节点，已忽略迟到的离线上报")
+        if prev is not None and on_replaced is not None:
+            on_replaced(prev)
+        stale_incumbent = False
+        for device in accepted_devices:
+            stale_incumbent |= not self._place_device(session, device)
+        session.persist_snapshot()
+        if stale_incumbent:
+            warnings.append("部分设备仍挂在其他节点，已忽略迟到的离线上报")
 
         avail = session.available_executors()
         SLog.i(
@@ -519,7 +539,7 @@ class NodeRegistry:
         )
         if not avail:
             warnings.append("该节点没有任何可用 executor，无法承接任务")
-        return warnings
+        return session, warnings
 
 
 
@@ -550,126 +570,98 @@ class NodeRegistry:
             metadata={k: getattr(device, k) for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness")},
         )
 
-    def _place_device(
-        self,
-        sn: str,
-        node_id: str,
-        *,
-        device: P.DeviceManifest | None = None,
-        session: NodeSession | None = None,
-    ) -> None:
-        """实体设备跟随物理所在的节点；本节点 Web 虚拟槽跟随已认证节点。
+    def _place_device(self, node: NodeSession, device: P.DeviceManifest) -> bool:
+        """Serialize this SN's ownership projection without holding the registry lock over I/O."""
+        sn, node_id = device.sn, node.node_id
+        lock = self._device_locks[hash(sn) % len(self._device_locks)]
+        with lock:
+            return self._persist_placement(node, device, sn, node_id)
 
-        实体手机没有稳定的人-机绑定，也不该有账号归属：插在哪台电脑上就在哪
-        展示和执行，任何登录用户都可见。这里不用历史归属拒绝上报，也不写
-        owner；历史版本留下的归属会在落盘时清空。
-        """
-        node = session or self._nodes.get(node_id)
-        if node is None:
-            return
+    def _persist_placement(self, node, device, sn, node_id):
         node_web_slot = bool(
-            node.owner_user_id and device and device.sn == sn
-            and is_node_web_slot(sn, device.platform, node.node_id)
+            node.owner_user_id and is_node_web_slot(sn, device.platform, node_id)
         )
-        persisted = get_device(sn)
-        prev = self._owner.get(sn)
-        current = prev or str((persisted or {}).get("current_scout_id") or "")
-        if current and current != node_id and device is not None and not _channel_connected(device.channels):
-            # 设备移到 B 后，A 迟到的 device_lost/离线心跳不能抢回当前位置。
-            # 只有原节点还活着且仍握着一条连通通道时才算「迟到」；原节点已消失、
-            # 或那边也早已断开，就说明设备确实换位置了，必须接受本次上报。
-            previous = self._nodes.get(current)
-            previous_device = previous.devices.get(sn) if previous is not None else None
-            still_held = bool(
-                previous is not None
-                and previous.alive
-                and previous_device is not None
-                and _channel_connected(previous_device.channels)
-            )
-            if still_held:
-                node.devices.pop(sn, None)
-                SLog.d(TAG, f"设备 {sn} 仍在节点 {current} 上连通，忽略 {node_id} 的离线上报")
-                return
+        persisted = get_device(sn) or {}
+        with self._lock:
+            prev = self._owner.get(sn)
+            current = prev or str(persisted.get("current_scout_id") or "")
+            if current and current != node_id and not _channel_connected(device.channels):
+                previous = self._nodes.get(current)
+                previous_device = previous.devices.get(sn) if previous is not None else None
+                if (previous is not None and previous.alive and previous_device is not None
+                        and _channel_connected(previous_device.channels)):
+                    node.devices.pop(sn, None)
+                    return False
+        # The stripe keeps a later report for this SN from overtaking this commit.
+        self._record_device(node, device)
+        with self._lock:
+            if prev and prev != node_id:
+                other = self._nodes.get(prev)
+                if other is not None:
+                    other.devices.pop(sn, None)
+            self._owner[sn] = node_id
+            node.devices[sn] = device
         if prev and prev != node_id:
-            other = self._nodes.get(prev)
-            if other is not None and sn in other.devices:
-                other.devices.pop(sn, None)
             SLog.i(TAG, f"设备 {sn} 当前位置 {prev} → {node_id}")
-        self._owner[sn] = node_id
-        if device is not None:
-            previous_owner = str((persisted or {}).get("owner_user_id") or "")
-            self._record_device(node, device)
-            if node_web_slot:
-                if previous_owner != node.owner_user_id:
-                    SLog.i(TAG, f"Web 虚拟槽归属已随节点同步 sn={sn} node={node_id}")
-            elif is_physical_platform(device.platform) and previous_owner:
-                SLog.i(TAG, f"实体设备不归属账号，已清除历史归属 sn={sn}")
-            elif node.owner_user_id and previous_owner != node.owner_user_id:
-                SLog.i(
-                    TAG,
-                    f"设备 {sn} 归属随所在节点更新 {previous_owner or '未归属'} → {node.owner_user_id}",
-                )
-
-
+        previous_owner = str(persisted.get("owner_user_id") or "")
+        if is_physical_platform(device.platform) and previous_owner:
+            SLog.i(TAG, f"实体设备不归属账号，已清除历史归属 sn={sn}")
+        elif node.owner_user_id and previous_owner != node.owner_user_id:
+            SLog.i(TAG, f"{'Web 槽位' if node_web_slot else '设备'} {sn} 归属随所在节点更新")
+        return True
 
     def heartbeat(self, hb: P.Heartbeat, *, send=None) -> None:
-        with callback_boundary(), self._callback_lock(hb.node_id), self._lock:
-            from mino_nexus.core.callback_scope import require_callback_current
-            require_callback_current()
-            node = self._nodes.get(hb.node_id)
-            if node is None:
-                SLog.w(TAG, f"收到未注册节点的心跳: {hb.node_id}")
-                return
-            if send is not None and node.send != send:
-                return  # A retired connection cannot mutate its replacement.
-            if hb.node_connection_generation and hb.node_connection_generation != node.node_connection_generation:
-                return
-            from mino_nexus.core.platform_contract import validate_platform_announcement
-            validate_platform_announcement(hb, fallback_host=node.host)
-            if hb.host and hb.host.get("os") != node.host.get("os"):
-                raise ValueError("host_os_changed_requires_registration")
-            if type(hb.executor_snapshot_version) is not int or hb.executor_snapshot_version != 1 or hb.executors is None:
-                raise ValueError("executor_snapshot_version_required")
-            node.last_seen = time.time()
-            node.busy = hb.busy
-            node.record_api_version = 1 if hb.record_api_version == 1 else 0
-            node.active_runs = list(hb.active_runs or [])
-            node.device_workload = list(hb.device_workload or [])
-            node.executors = {executor.id: executor for executor in hb.executors}
-            host = getattr(hb, "host", None)
-            if isinstance(host, dict) and host:
-                node.host = dict(host)
-            node.tool_tasks_version = getattr(hb, "tool_tasks_version", 0) if getattr(hb, "tool_tasks_version", 0) in (1, 2) else 0
-            ready = getattr(hb, "plugins_ready", None)
-            node.plugins_ready = ready if type(ready) is bool else None
-            warning = getattr(hb, "plugin_warning", "")
-            node.plugin_warning = str(warning or "")[:200] if ready is False else ""
-            environment = getattr(hb, "runtime_environment", "")
-            node.runtime_environment = environment if environment in {"development", "production"} else ""
-            reported = getattr(hb, "plugins", None)
-            if reported is not None:
-                node.plugins = sanitize_plugins(reported)
-                node.plugins_reported.set()
-            caps = getattr(hb, "runtime_capabilities", None)
-            if caps is not None:
-                node.runtime_capabilities = list(caps)
-            self._update_binding_epoch(node, hb)
-            ver = str(getattr(hb, "scout_version", "") or "").strip()
-            if ver:
-                node.scout_version = ver
-            for d in hb.device_delta or []:
-                if not _device_identity_valid(d, hb.node_id, node.host.get("os", "")):
+        with callback_boundary(), self._callback_lock(hb.node_id):
+            with self._lock:
+                from mino_nexus.core.callback_scope import require_callback_current
+                require_callback_current()
+                node = self._nodes.get(hb.node_id)
+                if node is None:
+                    SLog.w(TAG, f"收到未注册节点的心跳: {hb.node_id}")
+                    return
+                if send is not None and node.send != send:
+                    return  # A retired connection cannot mutate its replacement.
+                if hb.node_connection_generation and hb.node_connection_generation != node.node_connection_generation:
+                    return
+                from mino_nexus.core.platform_contract import validate_platform_announcement
+                validate_platform_announcement(hb, fallback_host=node.host)
+                if hb.host and hb.host.get("os") != node.host.get("os"):
+                    raise ValueError("host_os_changed_requires_registration")
+                if type(hb.executor_snapshot_version) is not int or hb.executor_snapshot_version != 1 or hb.executors is None:
+                    raise ValueError("executor_snapshot_version_required")
+                node.last_seen = time.time()
+                node.busy = hb.busy
+                node.record_api_version = _record_v1(hb.record_api_version)
+                node.active_runs = list(hb.active_runs or [])
+                node.device_workload = list(hb.device_workload or [])
+                node.executors = {executor.id: executor for executor in hb.executors}
+                host = getattr(hb, "host", None)
+                if isinstance(host, dict) and host:
+                    node.host = dict(host)
+                node.tool_tasks_version = getattr(hb, "tool_tasks_version", 0) if getattr(hb, "tool_tasks_version", 0) in (1, 2) else 0
+                ready = getattr(hb, "plugins_ready", None)
+                node.plugins_ready = ready if type(ready) is bool else None
+                warning = getattr(hb, "plugin_warning", "")
+                node.plugin_warning = str(warning or "")[:200] if ready is False else ""
+                environment = getattr(hb, "runtime_environment", "")
+                node.runtime_environment = environment if environment in {"development", "production"} else ""
+                reported = getattr(hb, "plugins", None)
+                if reported is not None:
+                    node.plugins = sanitize_plugins(reported)
+                    node.plugins_reported.set()
+                caps = getattr(hb, "runtime_capabilities", None)
+                if caps is not None:
+                    node.runtime_capabilities = list(caps)
+                self._update_binding_epoch(node, hb)
+                ver = str(getattr(hb, "scout_version", "") or "").strip()
+                if ver:
+                    node.scout_version = ver
+            for device in hb.device_delta or []:
+                if not _device_identity_valid(device, hb.node_id, node.host.get("os", "")):
                     SLog.w(TAG, "拒绝心跳中与节点身份不匹配的设备槽")
                     continue
-                if d.sn in node.devices:
-                    node.devices[d.sn] = d
-                    self._place_device(d.sn, hb.node_id, device=node.devices[d.sn], session=node)
-                else:
-                    node.devices[d.sn] = d
-                    self._place_device(d.sn, hb.node_id, device=d, session=node)
-                    SLog.i(TAG, f"心跳里出现设备 {d.sn}，当前节点 {hb.node_id}")
-            if node is not None:
-                node.persist_snapshot()
+                self._place_device(node, device)
+            node.persist_snapshot()
 
     def _update_binding_epoch(self, node, announcement):
         from mino_nexus.core.capability_epoch import capability_revision
@@ -765,16 +757,32 @@ class NodeRegistry:
             platform=str(req.platform or ""),
         )
         handler = _NODE_EVENT_HANDLERS.get(event)
-        with callback_boundary(), self._callback_lock(nid), self._lock:
-            from mino_nexus.core.callback_scope import require_callback_current
-            require_callback_current()
-            node = self._nodes.get(nid)
-            if node is None:
-                return NodeEventOutcome(handled=False, reason="node_unknown")
-            outcome = handler(self, node, ctx) if handler is not None else NodeEventOutcome(
-                handled=False, reason=f"nexus 不认识事件 {event or cap}",
-            )
+        with callback_boundary(), self._callback_lock(nid):
+            with self._lock:
+                from mino_nexus.core.callback_scope import require_callback_current
+                require_callback_current()
+                node = self._nodes.get(nid)
+                if node is None:
+                    return NodeEventOutcome(handled=False, reason="node_unknown")
+                outcome = handler(self, node, ctx) if handler is not None else NodeEventOutcome(
+                    handled=False, reason=f"nexus 不认识事件 {event or cap}",
+                )
+            if outcome.device_update is not None:
+                self._place_device(node, outcome.device_update)
+            if outcome.persist is not None:
+                outcome.persist()
             node.persist_snapshot()
+        if event == "device_lost" and outcome.handled:
+            # The callback/registry locks must not be held while taking the run lock.
+            from mino_nexus.contract.runs import running_run_ids_for_sn
+
+            interrupted = running_run_ids_for_sn(ctx.sn)
+            with self._lock:
+                device = node.devices.get(ctx.sn)
+                still_lost = (self._nodes.get(nid) is node and self._owner.get(ctx.sn) == nid
+                              and device is not None and not _channel_connected(device.channels))
+            if still_lost:
+                outcome.interrupted = list(interrupted)
         SLog.i(TAG, f"EXECUTE {cap} node={nid} sn={ctx.sn} {ctx.detail}")
         return outcome
 
@@ -784,18 +792,21 @@ class NodeRegistry:
 
         返回断开时仍挂在该节点上的 run_id，调用方应立刻判失败，不要干等超时。
         """
-        with self._callback_lock(node_id), self._lock:
-            current = self._nodes.get(node_id)
-            if send is not None and current is not None and current.send != send:
-                return []
-            node = self._nodes.pop(node_id, None)
-            runs = list(node.active_runs) if node is not None else []
+        with self._callback_lock(node_id):
+            with self._lock:
+                current = self._nodes.get(node_id)
+                if send is not None and current is not None and current.send != send:
+                    return []
+                node = self._nodes.pop(node_id, None)
+                runs = list(node.active_runs) if node is not None else []
+                devices = tuple(node.devices) if node is not None else ()
             if node is not None:
                 node.persist_snapshot()
         if node is not None:
-            from mino_nexus.contract.runs import running_run_ids_for_sn
-            for dev_sn in list(node.devices.keys()):
-                runs.extend(running_run_ids_for_sn(dev_sn))
+            from mino_nexus.contract.runs import running_run_ids_for_sns
+            runs.extend(running_run_ids_for_sns(devices))
+            if self.get_node(node_id) is not None:
+                return []  # A fresh registration must not inherit old-socket interruption.
             runs = list(dict.fromkeys(runs))
             SLog.i(
                 TAG,
@@ -878,18 +889,16 @@ def _ev_device_lost(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEventCont
         return NodeEventOutcome(handled=False, reason=f"节点 {ctx.node_id} 名下没有设备 {ctx.sn}")
     for channel in device.channels:
         device.channels[channel] = "disconnected"
-    from mino_nexus.contract.runs import running_run_ids_for_sn
-
-    return NodeEventOutcome(interrupted=list(running_run_ids_for_sn(ctx.sn)))
+    return NodeEventOutcome()
 
 
 def _ev_device_found(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEventContext) -> NodeEventOutcome:
     if not ctx.sn:
         return NodeEventOutcome(handled=False, reason="device_found 缺少 sn")
-    if ctx.sn not in node.devices:
-        node.devices[ctx.sn] = P.DeviceManifest(sn=ctx.sn, platform=ctx.platform, channels={})
-    reg._place_device(ctx.sn, ctx.node_id, device=node.devices[ctx.sn], session=node)
-    return NodeEventOutcome()
+    device = node.devices.get(ctx.sn) or P.DeviceManifest(sn=ctx.sn, platform=ctx.platform, channels={})
+    if not _device_identity_valid(device, ctx.node_id, node.host.get("os", "")):
+        return NodeEventOutcome(handled=False, reason="device_identity_invalid")
+    return NodeEventOutcome(device_update=device)
 
 
 def _ev_channel_changed(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEventContext) -> NodeEventOutcome:
@@ -950,8 +959,8 @@ def _ev_plugin_progress(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEvent
     node.plugin_job = _public_plugin_job(raw)
     from mino_nexus.resources.node_tools import note_progress
 
-    note_progress(ctx.node_id, node.owner_user_id, node.plugin_job)
-    return NodeEventOutcome()
+    owner, progress = node.owner_user_id, dict(node.plugin_job)
+    return NodeEventOutcome(persist=lambda: note_progress(ctx.node_id, owner, progress))
 
 
 def _ev_im_message(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEventContext) -> NodeEventOutcome:

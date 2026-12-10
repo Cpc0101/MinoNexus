@@ -117,3 +117,41 @@ def wait_result(result, after_version):
     return {**result, 'items': [], 'changed': changed,
             'wait_timed_out': not changed and result['execution_pending'],
             'next_action': next_action}
+
+
+_TASK_POLL_FALLBACK_SEC = 1.5
+
+
+def _owned_summary(task_id, owner):
+    from mino_nexus.casework.run_store import get_persisted
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.platform.identity import require_user_id
+
+    with session_scope() as db:
+        doc = get_persisted(db, task_id, owner_user_id=require_user_id(owner))
+    return snapshot(doc, view="summary") if doc is not None else None
+
+
+async def wait(task_id: str, owner: str, after_version: str, timeout_sec: float):
+    import asyncio
+    import random
+    from mino_nexus.core.wait_signals import signals
+
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout_sec
+    with signals.subscribe(owner, ("run", owner, task_id)) as event:
+        while True:
+            # Arm before reading the committed row; a notification during the read stays set.
+            event.clear()
+            result = await asyncio.to_thread(_owned_summary, task_id, owner)
+            if result is None:
+                return None
+            remaining = end - loop.time()
+            if result["version"] != after_version or not result["execution_pending"] or remaining <= 0:
+                return wait_result(result, after_version)
+            try:
+                async with asyncio.timeout(min(remaining, _TASK_POLL_FALLBACK_SEC * random.uniform(0.85, 1.15))):
+                    await event.wait()
+            except TimeoutError:
+                # Uninstrumented/remote writers may not publish a notification.
+                pass

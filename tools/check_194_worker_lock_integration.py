@@ -15,9 +15,9 @@ def setup(root):
     import mino_nexus.startup
     from mino_nexus.core import database
     from sqlalchemy import event
+    event.listen(database.engine,'connect',lambda c,_:c.execute('PRAGMA busy_timeout=120'))
     database.ensure_db()
     assert database.DB_PATH.parent.resolve()==root.resolve()
-    event.listen(database.engine,'connect',lambda c,_:c.execute('PRAGMA busy_timeout=120'))
     return database
 
 

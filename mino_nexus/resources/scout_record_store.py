@@ -361,6 +361,15 @@ def register(*, node_id: str, payload: dict[str, Any], context: dict[str, Any]) 
                 raise ValueError("record_submission_conflict")
             return _view(previous)
         saved = {**deepcopy(context), "registered_at": _now()}
+        # Scout execution IDs and Nexus resource-claim IDs have different
+        # lifecycles. Seal their association at the original registration.
+        saved.pop("revalidation_resource_binding", None)
+        resource_request = saved.get("resource_request") or {}
+        if resource_request.get("attempt_id"):
+            saved["revalidation_resource_binding"] = {
+                "task_id": task, "session_id": sid, "attempt_id": attempt,
+                "resource_attempt_id": resource_request["attempt_id"],
+            }
         if saved.get("scoped_store"):
             saved["submission_fence"] = {"generation": 0, "outstanding": False}
         else:
@@ -480,6 +489,7 @@ def retire_attempt(session_id: str, *, reason_code: str, evidence: dict[str, Any
     evidence keeps refusing to treat it as a completed case.
     """
     with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(ScoutRecord, str(session_id or ""))
         if row is None:
             return None
@@ -624,18 +634,29 @@ def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) ->
         db.flush()
         db.expire(row)
         _schedule_reconciliation(db, row.task_id, wake=advanced)
-        return _view(row)
+        saved = _view(row)
+    if status in TERMINAL and saved["payload"].get("execution_kind") == "debug":
+        from mino_nexus.core.wait_signals import signals
+        signals.publish(("debug", saved["owner_user_id"], sid))
+    return saved
+
+
+def request_cancel_in_transaction(db, task_id: str, owner: str):
+    rows = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=owner).all()
+    for row in rows:
+        if not row.cancel_requested and (row.status not in TERMINAL
+                or ((row.payload or {}).get("execution_kind") == "debug"
+                    and (row.payload or {}).get("platform") == "web" and not stop_evidence_confirmed(_view(row)))):
+            row.cancel_requested = True
+            row.updated_at = _now()
+    return rows
 
 
 def request_cancel(task_id: str) -> list[dict[str, Any]]:
     owner = require_user_id()
     with session_scope() as db:
-        rows = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=owner).all()
-        for row in rows:
-            if row.status not in TERMINAL or ((row.payload or {}).get("execution_kind") == "debug"
-                    and (row.payload or {}).get("platform") == "web" and not stop_evidence_confirmed(_view(row))):
-                row.cancel_requested = True
-                row.updated_at = _now()
+        db.execute(text("BEGIN IMMEDIATE"))
+        rows = request_cancel_in_transaction(db, task_id, owner)
         db.flush()
         _schedule_reconciliation(db, task_id, wake=True)
         return [_view(row) for row in rows]

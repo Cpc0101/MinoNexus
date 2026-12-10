@@ -7,9 +7,15 @@ import os
 import re
 import secrets
 import time
+from contextlib import contextmanager
 from typing import Any, Optional
 
+from sqlalchemy import delete, literal_column, select, text
+from sqlalchemy.exc import IntegrityError
+
+from mino_nexus.core.database import session_scope
 from mino_nexus.core.log import SLog
+from mino_nexus.models.auth import AuthSession, AuthState, User
 
 TAG = "Auth"
 
@@ -67,84 +73,41 @@ def _verify_password(password: str, stored: str) -> bool:
         return False
 
 
-def _root() -> dict[str, Any]:
+@contextmanager
+def _auth_read():
     from mino_nexus.core.database import SessionLocal, ensure_db
-    from mino_nexus.models.auth import AuthSession, AuthState, User
 
     ensure_db()
-    db = SessionLocal()
-    try:
-        users = [dict(u.extra or {}) or {
-            "user_id": u.user_id, "username": u.username, "email": u.email or "", "name": u.name,
-            "role": u.role, "password_hash": u.password_hash,
-        } for u in db.query(User).all()]
-        sessions = [dict(s.extra or {}) or {
-            "token": s.token, "user_id": s.user_id, "expires_at": s.expires_at,
-        } for s in db.query(AuthSession).all()]
-        state = db.get(AuthState, "main")
-        extra = dict(state.payload or {}) if state and isinstance(state.payload, dict) else {}
-        return {
-            "users": users,
-            "sessions": sessions,
-            "codes": extra.get("codes") or [],
-            "agent_sessions": extra.get("agent_sessions") or {},
-        }
-    finally:
-        db.close()
+    with SessionLocal() as db:
+        yield db
 
 
-def _save(root: dict[str, Any]) -> None:
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.auth import AuthSession, AuthState, User
-
+@contextmanager
+def _auth_write():
+    # SQLite reads do not begin a writer transaction by default.
     with session_scope() as db:
-        keep_u = set()
-        for row in root.get("users") or []:
-            if not isinstance(row, dict):
-                continue
-            uid = str(row.get("user_id") or row.get("id") or "")
-            if not uid:
-                continue
-            keep_u.add(uid)
-            db.merge(User(
-                user_id=uid,
-                username=str(row.get("username") or ""),
-                email=_norm_email(row.get("email") or "") or None,
-                name=str(row.get("name") or ""),
-                role=str(row.get("role") or "user"),
-                password_hash=str(row.get("password_hash") or row.get("password") or ""),
-                extra=dict(row),
-            ))
-        for row in db.query(User).all():
-            if row.user_id not in keep_u:
-                db.delete(row)
-        keep_s = set()
-        for row in root.get("sessions") or []:
-            if not isinstance(row, dict) or not row.get("token"):
-                continue
-            tok = str(row["token"])
-            keep_s.add(tok)
-            db.merge(AuthSession(
-                token=tok,
-                user_id=str(row.get("user_id") or ""),
-                extra=dict(row),
-                expires_at=int(row.get("expires_at") or 0),
-            ))
-        for row in db.query(AuthSession).all():
-            if row.token not in keep_s:
-                db.delete(row)
-        db.merge(AuthState(id="main", payload={
-            "codes": root.get("codes") or [],
-            "agent_sessions": root.get("agent_sessions") or {},
-        }))
+        db.execute(text("BEGIN IMMEDIATE"))
+        yield db
 
 
-def _purge(root: dict[str, Any]) -> None:
-    now = _now()
-    root["sessions"] = [
-        s for s in (root.get("sessions") or [])
-        if isinstance(s, dict) and int(s.get("expires_at") or 0) > now
-    ]
+def _user_view(row: User) -> dict[str, Any]:
+    return dict(row.extra or {}) or {
+        "user_id": row.user_id, "username": row.username, "email": row.email or "",
+        "name": row.name, "role": row.role, "password_hash": row.password_hash,
+    }
+
+
+def _state(db):
+    row = db.get(AuthState, "main")
+    payload = dict(row.payload) if row is not None and isinstance(row.payload, dict) else {}
+    return row, payload
+
+
+def _write_state(db, row, payload):
+    if row is None:
+        db.add(AuthState(id="main", payload=payload))
+    else:
+        row.payload = payload
 
 
 def _norm_email(email: str) -> str:
@@ -176,7 +139,8 @@ def _hash_code(code: str, salt: str) -> str:
 
 
 def users() -> list[dict[str, Any]]:
-    return [u for u in (_root().get("users") or []) if isinstance(u, dict)]
+    with _auth_read() as db:
+        return [_user_view(row) for row in db.scalars(select(User)).all()]
 
 
 def _public_user(user: dict[str, Any]) -> dict[str, Any]:
@@ -220,53 +184,64 @@ def _find_user(ident: str) -> Optional[dict[str, Any]]:
 _SESSION_PURGE_AT = 0
 
 
+def _session_view(row, now):
+    if row is None or int(row.expires_at or 0) <= now:
+        return None
+    extra = row.extra if isinstance(row.extra, dict) else {}
+    if extra:
+        return dict(extra)
+    return {"token": row.token, "user_id": row.user_id, "expires_at": int(row.expires_at or 0)}
+
+
 def session_of(token: str) -> Optional[dict[str, Any]]:
     tok = str(token or "").strip()
     if not tok:
         return None
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.auth import AuthSession
 
     global _SESSION_PURGE_AT
     now = _now()
     with session_scope() as db:
         if now - _SESSION_PURGE_AT >= 120:
-            db.query(AuthSession).filter(AuthSession.expires_at <= now).delete(synchronize_session=False)
+            db.execute(delete(AuthSession).where(AuthSession.expires_at <= now))
             _SESSION_PURGE_AT = now
-        row = db.get(AuthSession, tok)
-        if row is None:
-            return None
-        if int(row.expires_at or 0) <= now:
-            return None
-        extra = row.extra if isinstance(row.extra, dict) else {}
-        if extra:
-            return dict(extra)
-        return {"token": row.token, "user_id": row.user_id, "expires_at": int(row.expires_at or 0)}
+        return _session_view(db.get(AuthSession, tok), now)
 
 
-def _issue_session(user: dict[str, Any]) -> dict[str, Any]:
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.auth import AuthSession
+def observer_session_owners(tokens: tuple[str, ...]) -> dict[str, str]:
+    """Read active session owners in bounded SQL batches, without retaining tokens."""
+    now = _now()
+    owners = {}
+    with _auth_read() as db:
+        for start in range(0, len(tokens), 200):
+            rows = db.execute(select(AuthSession.token, AuthSession.user_id, AuthSession.extra).where(
+                AuthSession.token.in_(tokens[start:start + 200]), AuthSession.expires_at > now))
+            for token, uid, extra in rows:
+                if uid and (not isinstance(extra, dict) or not extra or extra.get("user_id") == uid):
+                    owners[token] = uid
+    return owners
 
+
+def _issue_session(db, user: dict[str, Any]) -> dict[str, Any]:
     token = secrets.token_hex(24)
     pub = _public_user(user)
+    uid = pub["user_id"]
+    now = _now()
     sess = {
         "token": token,
-        "user_id": pub["user_id"],
+        "user_id": uid,
         "email": pub["email"],
         "name": pub["name"],
         "username": pub["username"],
         "role": pub["role"],
         "email_verified": pub.get("email_verified") is not False,
-        "expires_at": _now() + _SESSION_TTL,
+        "expires_at": now + _SESSION_TTL,
     }
-    uid = pub["user_id"]
-    with session_scope() as db:
-        db.query(AuthSession).filter(AuthSession.expires_at <= _now()).delete(synchronize_session=False)
-        mine = db.query(AuthSession).filter(AuthSession.user_id == uid).order_by(AuthSession.expires_at).all()
-        for old in mine[:max(0, len(mine) - _MAX_SESSIONS_PER_USER + 1)]:
-            db.delete(old)
-        db.add(AuthSession(token=token, user_id=uid, extra=sess, expires_at=sess["expires_at"]))
+    db.execute(delete(AuthSession).where(AuthSession.expires_at <= now))
+    # Sessions issued within the same second have equal expiry; retain the newest insertions.
+    newest = select(AuthSession.token).where(AuthSession.user_id == uid).order_by(
+        AuthSession.expires_at.desc(), literal_column("sessions.rowid").desc()).limit(_MAX_SESSIONS_PER_USER - 1)
+    db.execute(delete(AuthSession).where(AuthSession.user_id == uid, AuthSession.token.not_in(newest)))
+    db.add(AuthSession(token=token, user_id=uid, extra=sess, expires_at=sess["expires_at"]))
     return {**pub, "token": token, "ws_token": token, "expires_at": sess["expires_at"]}
 
 
@@ -278,9 +253,6 @@ def require_session(token: str = "") -> dict[str, Any]:
 
 
 def needs_setup() -> bool:
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.auth import User
-
     with session_scope() as db:
         for row in db.query(User).limit(32):
             if _norm_email(row.email or ""):
@@ -350,22 +322,13 @@ def bootstrap(token: str = "", client: str = "") -> dict[str, Any]:
     }
 
 
-def _purge_codes(root: dict[str, Any]) -> None:
-    now = _now()
-    root["codes"] = [
-        c for c in (root.get("codes") or [])
-        if isinstance(c, dict) and int(c.get("expires_at") or 0) > now
-    ]
+def _code_matches(row, email, purpose):
+    return (isinstance(row, dict) and _norm_email(row.get("email") or "") == email
+            and row.get("purpose") == purpose)
 
 
-def _codes_for(email: str, purpose: str) -> list[dict[str, Any]]:
-    em = _norm_email(email)
-    return [
-        c for c in (_root().get("codes") or [])
-        if isinstance(c, dict)
-        and _norm_email(c.get("email") or "") == em
-        and str(c.get("purpose") or "") == purpose
-    ]
+def _live_codes(codes, now):
+    return [row for row in codes if isinstance(row, dict) and int(row.get("expires_at") or 0) > now]
 
 
 def send_code(email: str, purpose: str = "register") -> dict[str, Any]:
@@ -383,31 +346,24 @@ def send_code(email: str, purpose: str = "register") -> dict[str, Any]:
         raise ValueError("这个邮箱已经注册")
     if not mail_configured():
         raise RuntimeError("还没有配置发信邮箱。到控制台 → 密钥 → 发信邮箱填 SMTP。")
-    now = _now()
-    recent = [c for c in _codes_for(em, purpose) if now - int(c.get("sent_at") or 0) < 3600]
-    last = max((int(c.get("sent_at") or 0) for c in recent), default=0)
-    if last and now - last < _SEND_COOLDOWN:
-        raise ValueError(f"请 {_SEND_COOLDOWN - (now - last)} 秒后再发")
-    if len(recent) >= _MAX_SEND_HOUR:
-        raise ValueError("这个邮箱一小时内发得太勤，稍后再试")
     code = f"{secrets.randbelow(1000000):06d}"
     salt = secrets.token_hex(8)
-    root = _root()
-    _purge_codes(root)
-    root["codes"] = [
-        c for c in (root.get("codes") or [])
-        if not (isinstance(c, dict) and _norm_email(c.get("email") or "") == em and c.get("purpose") == purpose)
-    ]
-    root["codes"].append({
-        "email": em,
-        "purpose": purpose,
-        "salt": salt,
-        "code_hash": _hash_code(code, salt),
-        "sent_at": now,
-        "expires_at": now + _CODE_TTL,
-        "attempts": 0,
-    })
-    _save(root)
+    with _auth_write() as db:
+        now = _now()
+        row, state = _state(db)
+        codes = state.get("codes") or []
+        recent = [c for c in codes if _code_matches(c, em, purpose) and now - int(c.get("sent_at") or 0) < 3600]
+        last = max((int(c.get("sent_at") or 0) for c in recent), default=0)
+        if last and now - last < _SEND_COOLDOWN:
+            raise ValueError(f"请 {_SEND_COOLDOWN - (now - last)} 秒后再发")
+        if len(recent) >= _MAX_SEND_HOUR:
+            raise ValueError("这个邮箱一小时内发得太勤，稍后再试")
+        state["codes"] = [c for c in _live_codes(codes, now) if not _code_matches(c, em, purpose)]
+        state["codes"].append({
+            "email": em, "purpose": purpose, "salt": salt, "code_hash": _hash_code(code, salt),
+            "sent_at": now, "expires_at": now + _CODE_TTL, "attempts": 0,
+        })
+        _write_state(db, row, state)
     send_mail(
         to=em,
         subject="Mino 邮箱验证码",
@@ -421,32 +377,44 @@ def _consume_code(email: str, purpose: str, code: str) -> None:
     raw = str(code or "").strip()
     if not re.fullmatch(r"\d{6}", raw):
         raise ValueError("请填写 6 位验证码")
-    root = _root()
-    _purge_codes(root)
-    idx = next(
-        (
-            i for i, c in enumerate(root.get("codes") or [])
-            if isinstance(c, dict)
-            and _norm_email(c.get("email") or "") == em
-            and c.get("purpose") == purpose
-        ),
-        -1,
-    )
-    if idx < 0:
-        raise ValueError("请先获取验证码")
-    row = root["codes"][idx]
-    if int(row.get("attempts") or 0) >= _MAX_ATTEMPTS:
-        root["codes"].pop(idx)
-        _save(root)
-        raise ValueError("验证码试错太多次，请重新获取")
-    expected = str(row.get("code_hash") or "")
-    got = _hash_code(raw, str(row.get("salt") or ""))
-    if not hmac.compare_digest(expected, got):
-        row["attempts"] = int(row.get("attempts") or 0) + 1
-        _save(root)
-        raise ValueError("验证码不对")
-    root["codes"].pop(idx)
-    _save(root)
+    error = ""
+    with _auth_write() as db:
+        row, state = _state(db)
+        codes = _live_codes(state.get("codes") or [], _now())
+        idx = next((i for i, item in enumerate(codes) if _code_matches(item, em, purpose)), -1)
+        if idx < 0:
+            raise ValueError("请先获取验证码")
+        entry = codes[idx]
+        if int(entry.get("attempts") or 0) >= _MAX_ATTEMPTS:
+            codes.pop(idx)
+            error = "验证码试错太多次，请重新获取"
+        elif not hmac.compare_digest(str(entry.get("code_hash") or ""), _hash_code(raw, str(entry.get("salt") or ""))):
+            codes[idx] = {**entry, "attempts": int(entry.get("attempts") or 0) + 1}
+            error = "验证码不对"
+        else:
+            codes.pop(idx)
+        state["codes"] = codes
+        _write_state(db, row, state)
+    if error:
+        raise ValueError(error)
+
+
+def _new_user(username, password, name, email, role, *, verified):
+    return {
+        "id": secrets.token_hex(8), "email": email, "username": username, "name": name,
+        "password_hash": _hash_password(password), "email_verified": verified, "role": role, "created_at": _now(),
+    }
+
+
+def _add_user(db, user):
+    db.add(User(user_id=user["id"], username=user["username"], email=user["email"] or None, name=user["name"],
+                role=user["role"], password_hash=user["password_hash"], extra=user))
+
+
+def _user_keys(db):
+    rows = [_user_view(row) for row in db.scalars(select(User)).all()]
+    return ({_norm_username(row.get("username") or "") for row in rows},
+            {_norm_email(row.get("email") or "") for row in rows})
 
 
 def register(email: str = "", password: str = "", name: str = "", username: str = "", code: str = "") -> dict[str, Any]:
@@ -461,37 +429,23 @@ def register(email: str = "", password: str = "", name: str = "", username: str 
         raise ValueError("密码至少 8 位")
     if len(display) > 32:
         raise ValueError("名称最多 32 个字符")
-    if any(_norm_email(u.get("email") or "") == em for u in users()):
-        raise ValueError("这个邮箱已经注册")
     uname = _norm_username(username) or _norm_username(em.split("@")[0])
     if not _valid_username(uname):
         uname = f"u{secrets.token_hex(3)}"
-    base = uname
-    n = 0
-    while any(_norm_username(u.get("username") or "") == uname for u in users()):
-        n += 1
-        uname = f"{base}{n}"
-    user = {
-        "id": secrets.token_hex(8),
-        "email": em,
-        "username": uname,
-        "name": display,
-        "password_hash": _hash_password(pwd),
-        "email_verified": False,
-        "role": "user",
-        "created_at": _now(),
-    }
-    from sqlalchemy.exc import IntegrityError
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.auth import User
-
+    user = _new_user(uname, pwd, display, em, "user", verified=False)
     try:
-        with session_scope() as db:
-            db.add(User(user_id=user["id"], email=em, username=uname, name=display,
-                        role="user", password_hash=user["password_hash"], extra=user))
+        with _auth_write() as db:
+            usernames, emails = _user_keys(db)
+            if em in emails:
+                raise ValueError("这个邮箱已经注册")
+            n = 0
+            while user["username"] in usernames:
+                n += 1
+                user["username"] = f"{uname}{n}"
+            _add_user(db, user)
+            return _issue_session(db, user)
     except IntegrityError as exc:
         raise ValueError("这个邮箱已经注册") from exc
-    return _issue_session(user)
 
 
 def login(email: str = "", password: str = "", username: str = "", client: str = "") -> dict[str, Any]:
@@ -501,9 +455,17 @@ def login(email: str = "", password: str = "", username: str = "", client: str =
     hit = _find_user(ident)
     if not hit or not _verify_password(pwd, str(hit.get("password_hash") or "")):
         raise PermissionError("账号或密码不对")
-    if str(client or "").strip().lower() == "console" and not is_admin_role(hit.get("role") or ""):
-        raise PermissionError("仅管理员可登录控制台")
-    return _issue_session(hit)
+    uid = _public_user(hit)["user_id"]
+    with _auth_write() as db:
+        row = db.get(User, uid)
+        if row is None:
+            raise PermissionError("账号或密码不对")
+        user = _user_view(row)
+        if user.get("password_hash") != hit.get("password_hash") or _public_user(user)["user_id"] != uid:
+            raise PermissionError("账号或密码不对")
+        if str(client or "").strip().lower() == "console" and not is_admin_role(user.get("role") or ""):
+            raise PermissionError("仅管理员可登录控制台")
+        return _issue_session(db, user)
 
 
 def create_local_user(
@@ -530,50 +492,42 @@ def create_local_user(
         raise ValueError("密码至少 8 位")
     if len(display) > 32:
         raise ValueError("名称最多 32 个字符")
-    if any(_norm_username(u.get("username") or "") == uname for u in users()):
-        raise ValueError("这个账号已经存在")
-    if em and any(_norm_email(u.get("email") or "") == em for u in users()):
-        raise ValueError("这个邮箱已经占用")
-    root = _root()
-    user = {
-        "id": secrets.token_hex(8),
-        "email": em,
-        "username": uname,
-        "name": display,
-        "password_hash": _hash_password(pwd),
-        "email_verified": bool(em),
-        "role": role,
-        "created_at": _now(),
-    }
-    root["users"] = [*(root.get("users") or []), user]
-    _save(root)
+    user = _new_user(uname, pwd, display, em, role, verified=bool(em))
+    with _auth_write() as db:
+        usernames, emails = _user_keys(db)
+        if uname in usernames:
+            raise ValueError("这个账号已经存在")
+        if em and em in emails:
+            raise ValueError("这个邮箱已经占用")
+        _add_user(db, user)
     return _public_user(user)
 
 
 def ensure_seed_users() -> None:
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.auth import User
-
     with session_scope() as db:
-        if db.query(User).limit(1).first() is not None:
+        if db.scalar(select(User.user_id).limit(1)) is not None:
             return
     password = str(os.environ.get("MINO_BOOTSTRAP_PASSWORD") or "Mino@local")
-    created = create_local_user(
-        username="admin",
-        password=password,
-        name="管理员",
-        role="admin",
-    )
-    SLog.i(TAG, f"已写入初始账号 {created.get('username')}（改密码：环境变量 MINO_BOOTSTRAP_PASSWORD）")
+    if len(password) < 8:
+        raise ValueError("密码至少 8 位")
+    user = _new_user("admin", password, "管理员", "", "admin", verified=False)
+    with _auth_write() as db:
+        if db.scalar(select(User.user_id).limit(1)) is not None:
+            return
+        _add_user(db, user)
+    SLog.i(TAG, f"已写入初始账号 {user['username']}（改密码：环境变量 MINO_BOOTSTRAP_PASSWORD）")
 
 
 def public_user_by_id(user_id: str) -> Optional[dict[str, Any]]:
     uid = str(user_id or "").strip()
     if not uid:
         return None
-    for user in users():
-        if str(user.get("id") or user.get("user_id") or "") == uid:
-            return _public_user(user)
+    with _auth_read() as db:
+        row = db.get(User, uid)
+        if row is not None:
+            public = _public_user(_user_view(row))
+            if public["user_id"] == uid:
+                return public
     return None
 
 
@@ -600,71 +554,62 @@ def delete_account(user_id: str, *, actor_id: str = "") -> None:
         raise ValueError("缺少账号")
     if actor_id and uid == str(actor_id):
         raise ValueError("不能删当前登录的账号")
-    rows = users()
-    if len(rows) <= 1:
-        raise ValueError("至少保留一个账号")
-    if not any(str(u.get("id") or u.get("user_id") or "") == uid for u in rows):
-        raise ValueError("没有这个账号")
-    root = _root()
-    root["users"] = [
-        u for u in (root.get("users") or [])
-        if not (isinstance(u, dict) and str(u.get("id") or u.get("user_id") or "") == uid)
-    ]
-    root["sessions"] = [
-        s for s in (root.get("sessions") or [])
-        if not (isinstance(s, dict) and str(s.get("user_id") or "") == uid)
-    ]
-    _save(root)
+    with _auth_write() as db:
+        if len(db.scalars(select(User.user_id).limit(2)).all()) <= 1:
+            raise ValueError("至少保留一个账号")
+        user = db.get(User, uid)
+        if user is None:
+            raise ValueError("没有这个账号")
+        db.execute(delete(AuthSession).where(AuthSession.user_id == uid))
+        db.delete(user)
 
 
 def logout(token: str = "") -> None:
     tok = str(token or "").strip()
     if not tok:
         return
-    root = _root()
-    root["sessions"] = [
-        s for s in (root.get("sessions") or [])
-        if not (isinstance(s, dict) and hmac.compare_digest(str(s.get("token") or ""), tok))
-    ]
-    _save(root)
+    with session_scope() as db:
+        db.execute(delete(AuthSession).where(AuthSession.token == tok))
 
 
 def list_agent_sessions(token: str) -> list[dict[str, Any]]:
     sess = require_session(token)
-    root = _root()
-    rows = (root.get("agent_sessions") or {}).get(sess["user_id"]) or []
-    return [r for r in rows if isinstance(r, dict)]
+    with _auth_read() as db:
+        _, state = _state(db)
+        rows = (state.get("agent_sessions") or {}).get(sess["user_id"]) or []
+        return [r for r in rows if isinstance(r, dict)]
 
 
 def save_agent_sessions(token: str, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    sess = require_session(token)
+    tok = str(token or "").strip()
+    if not tok:
+        raise PermissionError("请先登录")
     rows = [s for s in (sessions or []) if isinstance(s, dict)]
-    root = _root()
-    store = root.get("agent_sessions")
-    if not isinstance(store, dict):
-        store = {}
-        root["agent_sessions"] = store
-    store[sess["user_id"]] = rows
-    _save(root)
+    with _auth_write() as db:
+        sess = _session_view(db.get(AuthSession, tok), _now())
+        if not sess:
+            raise PermissionError("请先登录")
+        row, state = _state(db)
+        store = state.get("agent_sessions")
+        store = dict(store) if isinstance(store, dict) else {}
+        store[sess["user_id"]] = rows
+        state["agent_sessions"] = store
+        _write_state(db, row, state)
     return rows
 
 
 def api_session_for(user_id: str) -> Optional[dict[str, Any]]:
     """助手 token / MCP token 对应的会话视图：只读用户资料，不落库、不占用户的登录会话名额。"""
-    uid = str(user_id or "").strip()
-    if not uid:
+    pub = public_user_by_id(user_id)
+    if pub is None:
         return None
-    for user in users():
-        if str(user.get("id") or user.get("user_id") or "") == uid:
-            pub = _public_user(user)
-            return {
-                "token": "",
-                "user_id": pub["user_id"],
-                "email": pub["email"],
-                "name": pub["name"],
-                "username": pub["username"],
-                "role": pub["role"],
-                "email_verified": pub["email_verified"],
-                "expires_at": _now() + 60,
-            }
-    return None
+    return {
+        "token": "",
+        "user_id": pub["user_id"],
+        "email": pub["email"],
+        "name": pub["name"],
+        "username": pub["username"],
+        "role": pub["role"],
+        "email_verified": pub["email_verified"],
+        "expires_at": _now() + 60,
+    }

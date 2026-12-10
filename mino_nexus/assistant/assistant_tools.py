@@ -424,27 +424,20 @@ def resolve_args(spec: dict[str, Any], args: dict[str, Any], *, user_id: str = "
     return out, "", [], notes
 
 
+async def _asgi_request_async(method: str, url: str, rest: dict[str, Any], headers: dict[str, str],
+                              timeout: float = 60) -> "httpx.Response":
+    transport = httpx.ASGITransport(app=_app())
+    async with httpx.AsyncClient(transport=transport, base_url="http://nexus", timeout=timeout) as client:
+        if method == "GET":
+            return await client.request(method, url, params=rest, headers=headers)
+        return await client.request(method, url, json=rest, headers=headers)
+
+
 def _asgi_request(method: str, url: str, rest: dict[str, Any], headers: dict[str, str], timeout: float = 60) -> "httpx.Response":
-    """进程内调用现有路由。ASGITransport 只能配异步客户端，所以在自己的事件循环里跑；
-    调用方线程里已经有事件循环（例如 MCP 的异步处理函数）时换一个线程再跑。"""
-    import asyncio
-    import concurrent.futures
+    """In-process transport always uses Nexus's event loop, including for Scout sockets."""
+    from mino_nexus.core.async_util import run_sync
 
-    async def _once() -> "httpx.Response":
-        transport = httpx.ASGITransport(app=_app())
-        async with httpx.AsyncClient(transport=transport, base_url="http://nexus", timeout=timeout) as client:
-            if method == "GET":
-                return await client.request(method, url, params=rest, headers=headers)
-            return await client.request(method, url, json=rest, headers=headers)
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(_once())
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        import contextvars
-        context = contextvars.copy_context()
-        return pool.submit(context.run, lambda: asyncio.run(_once())).result()
+    return run_sync(_asgi_request_async(method, url, rest, headers, timeout), timeout=timeout)
 
 
 def run_tool(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, profile: dict[str, Any] | None = None, surface: str = "im", target: dict[str, Any] | None = None) -> ToolOutcome:
@@ -472,7 +465,70 @@ def run_tool(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, profil
                             spec, args, owner=user_id)
 
 
-def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, profile: dict[str, Any] | None = None, surface: str = "im", target: dict[str, Any] | None = None) -> ToolOutcome:
+def _begin_tool(exchange):
+    try:
+        return next(exchange)
+    except StopIteration as completed:
+        return completed.value
+
+
+def _finish_tool(exchange, response=None, *, error=None):
+    try:
+        if error is not None:
+            exchange.throw(error)
+        else:
+            exchange.send(response)
+    except StopIteration as completed:
+        return completed.value
+    raise RuntimeError("tool_exchange_multiple_requests")
+
+
+def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, profile: dict[str, Any] | None = None,
+                    surface: str = "im", target: dict[str, Any] | None = None) -> ToolOutcome:
+    exchange = _tool_exchange(spec, args, user_id=user_id, profile=profile, surface=surface, target=target)
+    prepared = _begin_tool(exchange)
+    if isinstance(prepared, ToolOutcome):
+        return prepared
+    try:
+        response = _asgi_request(*prepared[:4], timeout=prepared[4])
+    except Exception as exc:
+        return _finish_tool(exchange, error=exc)
+    return _finish_tool(exchange, response)
+
+
+async def run_wait_tool(spec, args, *, user_id):
+    """Suspend only the read transport; reuse the ordinary tool preparation and result."""
+    import asyncio
+    from mino_nexus.assistant.agent_task_runtime import tracked_tool_async
+    from mino_nexus.platform.identity import execution_user
+
+    routes = {"task.wait": "GET /case-runner/tasks/{task_id}/wait",
+              "debug.case.wait": "POST /case-runner/debug/{session_id}/wait"}
+    tool_id = spec.get("id")
+    if tool_id not in routes or spec.get("risk") != "read" or spec.get("route") != routes[tool_id]:
+        raise ValueError("async_wait_tool_invalid")
+    ident = args.get("task_id" if tool_id == "task.wait" else "session_id")
+    if ident is not None and (not isinstance(ident, str) or ident in {".", ".."} or re.search(r"[\\/?#%\x00-\x1f\x7f]", ident)):
+        return ToolOutcome(ok=False, status=422, summary="wait_identifier_invalid", tool_id=tool_id, args=args)
+
+    async def invoke():
+        exchange = _tool_exchange(spec, args, user_id=user_id, surface="mcp")
+        prepared = await asyncio.to_thread(_begin_tool, exchange)
+        if isinstance(prepared, ToolOutcome):
+            return prepared
+        try:
+            async with asyncio.timeout(prepared[4]):
+                response = await _asgi_request_async(*prepared[:4], timeout=prepared[4])
+        except Exception as exc:
+            return await asyncio.to_thread(_finish_tool, exchange, error=exc)
+        return await asyncio.to_thread(_finish_tool, exchange, response)
+
+    with execution_user(user_id):
+        return await tracked_tool_async(invoke, spec, args, owner=user_id)
+
+
+def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, profile: dict[str, Any] | None = None,
+                   surface: str = "im", target: dict[str, Any] | None = None):
     from mino_nexus.assistant import assistant_receipts as receipts
     from mino_nexus.assistant.assistant_targets import channel_candidates, compatible_devices, device_brief
     from mino_nexus.resources.project_store import require_app
@@ -505,7 +561,7 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
     if spec.get("id") == "plugin.install" and surface != "mcp":
         return ToolOutcome(ok=False, summary="插件安装/更新仅支持 MCP 入口；请在 Workbench 下载中心操作。", tool_id=str(spec.get("id") or ""))
     if spec.get("id") == "im.send" and surface == "mcp" and not args.get("client_request_id"):
-        # MCP 的稳定请求标识就是 JSON-RPC id：同一请求重试不重复发，新请求自然得到新 key。
+        # Carry the same MCP request namespace into the delivery ledger.
         scope = str(context.get("assistant_mutation_scope") or "")
         if scope:
             args["client_request_id"] = scope[:160]
@@ -665,7 +721,7 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
     token = ensure_assistant_token(user_id)
     started = time.time()
     headers = {"Authorization": f"Bearer {token}", "X-Mino-Client": "assistant"}
-    receipt_key, receipt_token = "", ""
+    receipt_key, receipt_token, request_digest = "", "", ""
     if spec.get("risk") == "write":
         import hashlib
         from mino_nexus.platform.llm.dispatch_log import ctx
@@ -673,11 +729,21 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
         scope = str(ctx().get("assistant_mutation_scope") or "")
         if not scope:
             return ToolOutcome(ok=False, summary="写操作缺少稳定请求标识，已拒绝执行", tool_id=str(spec.get("id") or ""))
-        digest = hashlib.sha256(json.dumps({"owner": user_id, "scope": scope, "tool": spec.get("id"), "args": args}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        identity = {"owner": user_id, "scope": scope, "tool": spec.get("id")}
+        invocation_digest = hashlib.sha256(json.dumps({**identity, "args": args}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        if context.get("assistant_mcp_bound_write"):
+            request_digest = invocation_digest
+            digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        else:
+            digest = invocation_digest  # Preserve receipts created by legacy/stateless clients.
         receipt_key = "tool:" + digest
-        receipt_token = receipts.acquire(receipt_key, kind="tool", lease_seconds=3600)
+        receipt_token = receipts.acquire(receipt_key, kind="tool", lease_seconds=3600, request_digest=request_digest)
         if not receipt_token:
             previous = receipts.get(receipt_key) or {}
+            if request_digest and previous and previous.get("request_digest") != request_digest:
+                return ToolOutcome(ok=False, status=409, summary="这个 MCP 请求标识已绑定另一组参数，未执行",
+                    tool_id=str(spec.get("id") or ""), args=args,
+                    data={"reason_code": "mcp_request_identity_conflict", "operation_started": False})
             if previous.get("state") == "done":
                 saved = previous.get('data') or {}
                 summary = '已处理该写操作，返回原任务标识'
@@ -702,10 +768,10 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
         receipts.mark_side_effect(str(ctx().get("assistant_inbound_key") or ""), str(ctx().get("assistant_inbound_token") or ""))
         receipts.mark_side_effect(receipt_key, receipt_token)
     try:
-        response = _asgi_request(method, url, rest, headers, timeout=float(spec.get("timeout_sec") or 60))
+        response = yield (method, url, rest, headers, float(spec.get("timeout_sec") or 60))
     except Exception as exc:
         if receipt_key:
-            receipts.finish(receipt_key, receipt_token, "uncertain")
+            receipts.finish(receipt_key, receipt_token, "uncertain", request_digest=request_digest)
         return ToolOutcome(ok=False, status=503, summary="操作结果暂时无法确认，请先查询任务状态。", tool_id=str(spec.get("id") or ""), args=args)
     elapsed = int((time.time() - started) * 1000)
     try:
@@ -782,7 +848,8 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
             ) if isinstance(receipt_data.get(k), (str, bool))})
         if isinstance(picked, str) and re.fullmatch(r"[\w.:-]{1,160}", picked):
             identifiers = {"task_id": picked}
-        receipts.finish(receipt_key, receipt_token, "done" if ok else "rejected" if response.status_code < 500 else "uncertain", identifiers)
+        receipts.finish(receipt_key, receipt_token, "done" if ok else "rejected" if response.status_code < 500 else "uncertain",
+                        identifiers, request_digest=request_digest)
     return ToolOutcome(
         ok=ok,
         status=response.status_code,

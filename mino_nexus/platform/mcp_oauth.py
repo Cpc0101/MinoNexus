@@ -1,12 +1,13 @@
 """MCP 远程 HTTP 的 OAuth 2.1 授权服务器。
 
 Nexus 同时是资源服务器和授权服务器。访问令牌的主人就是 Workbench 用户，
-工具、模型密钥和审计沿用这个 user_id。刷新令牌每次使用都轮换；
-被替换过的刷新令牌再次出现时，整组授权作废。
+工具、模型密钥和审计沿用这个 user_id。刷新令牌只轮换一次；短窗口内同源
+并发返回已提交的新令牌，窗口以外的复用吊销整组授权。
 """
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import hashlib
 import ipaddress
 import json
@@ -14,6 +15,7 @@ import os
 import re
 import secrets
 import socket
+from threading import Lock
 import time
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -21,20 +23,28 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 
 from mino_nexus.core.database import session_scope
+from mino_nexus.core.token_usage import TokenUsage
 
 SCOPE = "mcp"
 ACCESS_PREFIX = "mino_oat_"
 REFRESH_PREFIX = "mino_ort_"
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 24 * 3600
+REFRESH_REPLAY_SECONDS = 20
 CODE_TTL = 60
 REQUEST_TTL = 600
 CLIENT_PREFIX = "mino_client_"
 _VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 _CHALLENGE = re.compile(r"[A-Za-z0-9\-_]{43,128}")
-_HITS: dict[str, list[float]] = {}
-_CIMD: dict[str, tuple[float, dict[str, Any]]] = {}
+_HIT_POLICY = {"register": (20, 3600), "authorize": (30, 60), "token": (60, 60)}
+_HIT_KEYS_PER_OPERATION = 4096
+_HITS: dict[str, OrderedDict[str, list[float]]] = {op: OrderedDict() for op in _HIT_POLICY}
+_HITS_LOCK = Lock()
+_CIMD: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_CIMD_LOCK = Lock()
 _CIMD_TTL = 600.0
+_CIMD_MAX = 256
+_token_usage = TokenUsage()
 
 
 class OAuthPage(Exception):
@@ -150,13 +160,23 @@ def same_resource(got: str, expected: str) -> bool:
     return bool(left) and left == right
 
 
-def _limit(bucket: str, limit: int, window: float) -> None:
-    now = time.monotonic()
-    rows = [item for item in _HITS.get(bucket, []) if now - item < window]
-    if len(rows) >= limit:
-        raise OAuthPage("too_many_requests", "请求过多，稍后再试", 429)
-    rows.append(now)
-    _HITS[bucket] = rows[-limit:]
+def _limit(operation: str, remote: str) -> None:
+    limit, window = _HIT_POLICY[operation]
+    with _HITS_LOCK:
+        now = time.monotonic()
+        cutoff = now - window
+        buckets = _HITS[operation]
+        while buckets and next(iter(buckets.values()))[-1] <= cutoff:
+            buckets.popitem(last=False)
+        previous = buckets.get(remote)
+        if previous is None and len(buckets) >= _HIT_KEYS_PER_OPERATION:
+            raise OAuthPage("too_many_requests", "请求过多，稍后再试", 429)
+        rows = [item for item in previous or () if item > cutoff]
+        if len(rows) >= limit:
+            raise OAuthPage("too_many_requests", "请求过多，稍后再试", 429)
+        rows.append(now)
+        buckets[remote] = rows
+        buckets.move_to_end(remote)
 
 
 def _clean_name(value: str) -> str:
@@ -210,10 +230,18 @@ def _global_host(hostname: str) -> None:
         raise OAuthPage("invalid_client", "客户端登记地址不可用")
 
 
+def _copy_cimd(document):
+    redirects = document.get("redirect_uris")
+    return {**document, "redirect_uris": list(redirects) if isinstance(redirects, list) else None}
+
+
 def _fetch_cimd(url: str) -> dict[str, Any]:
-    cached = _CIMD.get(url)
-    if cached and cached[0] > time.monotonic():
-        return dict(cached[1])
+    with _CIMD_LOCK:
+        cached = _CIMD.get(url)
+        if cached and cached[0] > time.monotonic():
+            _CIMD.move_to_end(url)
+            return _copy_cimd(cached[1])
+        _CIMD.pop(url, None)
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname or not parts.path or parts.path == "/" or parts.fragment or parts.username:
         raise OAuthPage("invalid_client", "客户端编号必须是带路径的 https 地址")
@@ -234,8 +262,23 @@ def _fetch_cimd(url: str) -> dict[str, Any]:
     method = str(document.get("token_endpoint_auth_method") or "none")
     if method != "none":
         raise OAuthPage("invalid_client", "目前只接受不带客户端密钥的登记")
-    _CIMD[url] = (time.monotonic() + _CIMD_TTL, document)
-    return dict(document)
+    redirects = document.get("redirect_uris")
+    selected = {"client_id": url, "client_name": str(document.get("client_name") or ""),
+                "token_endpoint_auth_method": method,
+                "redirect_uris": [item for item in redirects if isinstance(item, str) and item]
+                    if isinstance(redirects, list) else None}
+    with _CIMD_LOCK:
+        now = time.monotonic()
+        cached = _CIMD.get(url)
+        if cached and cached[0] > now:
+            _CIMD.move_to_end(url)
+            return _copy_cimd(cached[1])
+        for expired in [key for key, (expiry, _) in _CIMD.items() if expiry <= now]:
+            del _CIMD[expired]
+        _CIMD[url] = (now + _CIMD_TTL, selected)
+        while len(_CIMD) > _CIMD_MAX:
+            _CIMD.popitem(last=False)
+    return _copy_cimd(selected)
 
 
 def _client_record(client_id: str) -> dict[str, Any]:
@@ -330,7 +373,7 @@ def _purge() -> None:
 
 
 def register_client(body: dict[str, Any], remote: str) -> dict[str, Any]:
-    _limit(f"register:{remote}", 20, 3600)
+    _limit("register", remote)
     _purge()
     if not isinstance(body, dict):
         raise OAuthPage("invalid_client_metadata", "登记内容无效")
@@ -378,7 +421,7 @@ def register_client(body: dict[str, Any], remote: str) -> dict[str, Any]:
 
 
 def begin_authorization(params: dict[str, str], resource_expected: str, remote: str) -> str:
-    _limit(f"authorize:{remote}", 30, 60)
+    _limit("authorize", remote)
     _purge()
     client_id = str(params.get("client_id") or "")
     state = str(params.get("state") or "")
@@ -467,14 +510,19 @@ def _pkce(verifier: str, challenge: str) -> bool:
     return secrets.compare_digest(computed, challenge)
 
 
-def _add_tokens(db, user_id: str, client_id: str, client_name: str, resource: str, family_id: str = "", family_created: int = 0) -> dict[str, Any]:
+def _token_response(access, refresh, expires_in=ACCESS_TTL):
+    return {"access_token": access, "token_type": "Bearer", "expires_in": expires_in,
+            "refresh_token": refresh, "scope": SCOPE}
+
+
+def _add_tokens(db, user_id: str, client_id: str, client_name: str, resource: str,
+                family_id: str = "", family_created: int = 0, *, pair=None, issued_at=None) -> dict[str, Any]:
     from mino_nexus.models.mcp_oauth import OauthToken
 
-    now = _now()
+    now = _now() if issued_at is None else issued_at
     family_id = family_id or secrets.token_urlsafe(18)
     family_created = family_created or now
-    access = ACCESS_PREFIX + secrets.token_urlsafe(32)
-    refresh = REFRESH_PREFIX + secrets.token_urlsafe(32)
+    access, refresh = pair or (ACCESS_PREFIX + secrets.token_urlsafe(32), REFRESH_PREFIX + secrets.token_urlsafe(32))
     db.add(OauthToken(
         family_id=family_id, user_id=user_id, client_id=client_id, client_name=client_name,
         kind="access", token_hash=_hash(access), prefix=access[:16], resource=resource, scope=SCOPE,
@@ -485,13 +533,7 @@ def _add_tokens(db, user_id: str, client_id: str, client_name: str, resource: st
         kind="refresh", token_hash=_hash(refresh), prefix=refresh[:16], resource=resource, scope=SCOPE,
         expires_at=now + REFRESH_TTL, family_created=family_created, created_at=now,
     ))
-    return {
-        "access_token": access,
-        "token_type": "Bearer",
-        "expires_in": ACCESS_TTL,
-        "refresh_token": refresh,
-        "scope": SCOPE,
-    }
+    return _token_response(access, refresh)
 
 
 def decide(txn: str, user_id: str, allow: bool) -> str:
@@ -538,7 +580,7 @@ def _revoke_family(db, family_id: str) -> None:
 
 
 def exchange(form: dict[str, str], resource_expected: str, remote: str) -> dict[str, Any]:
-    _limit(f"token:{remote}", 60, 60)
+    _limit("token", remote)
     grant = str(form.get("grant_type") or "")
     client = _client_record(str(form.get("client_id") or ""))
     _check_secret(client, str(form.get("client_secret") or ""))
@@ -583,56 +625,108 @@ def _exchange_code(form: dict[str, str], client: dict[str, Any], resource: str) 
 
 
 def _exchange_refresh(form: dict[str, str], client: dict[str, Any], resource: str) -> dict[str, Any]:
-    from mino_nexus.models.mcp_oauth import OauthToken
+    from sqlalchemy import select, text
+    from mino_nexus.core.mcp_secret import field_authenticator
+    from mino_nexus.models.mcp_oauth import OauthRefreshRotation, OauthToken
 
     presented = str(form.get("refresh_token") or "")
     scope = str(form.get("scope") or SCOPE).strip()
     if scope != SCOPE:
         raise OAuthPage("invalid_scope", "不能扩大权限")
-    if not presented.startswith(REFRESH_PREFIX):
+    if not presented.startswith(REFRESH_PREFIX) or len(presented) > 128:
         raise OAuthPage("invalid_grant", "刷新令牌无效")
+    try:
+        sign = field_authenticator()
+    except (OSError, RuntimeError, ValueError):
+        raise OAuthPage("temporarily_unavailable", "令牌服务暂不可用", 503) from None
     digest = _hash(presented)
-    failure = ""
+    failure = "刷新令牌无效或已轮换"
     tokens: dict[str, Any] = {}
     with session_scope() as db:
-        updated = db.query(OauthToken).filter(
-            OauthToken.token_hash == digest,
-            OauthToken.kind == "refresh",
-            OauthToken.replaced.is_(False),
-            OauthToken.revoked.is_(False),
-            OauthToken.expires_at > _now(),
-        ).update({"replaced": True}, synchronize_session=False)
-        row = db.query(OauthToken).filter(OauthToken.token_hash == digest).one_or_none()
-        if updated != 1 or row is None:
-            if row is not None and row.replaced and not row.revoked:
-                _revoke_family(db, row.family_id)
-            failure = "刷新令牌无效或已轮换"
-        elif row.client_id != client["client_id"] or row.resource != resource:
-            _revoke_family(db, row.family_id)
-            failure = "刷新令牌与这个客户端不一致"
-        else:
-            tokens = _add_tokens(
-                db, row.user_id, row.client_id, row.client_name, resource,
-                row.family_id, int(row.family_created or row.created_at or _now()),
-            )
-    if failure:
+        db.execute(text("BEGIN IMMEDIATE"))
+        now = _now()  # Measure the window after acquiring the writer, not before waiting.
+        row = db.query(OauthToken).filter_by(token_hash=digest, kind="refresh").one_or_none()
+        if row is not None and not row.revoked:
+            if row.client_id != client["client_id"] or row.resource != resource:
+                if row.replaced or row.expires_at > now:
+                    _revoke_family(db, row.family_id)
+                failure = "刷新令牌与这个客户端不一致"
+            elif row.replaced:
+                receipt = db.get(OauthRefreshRotation, digest)
+                if (receipt is None or not receipt.rotated_at <= now < receipt.expires_at
+                        or row.expires_at <= now):
+                    _revoke_family(db, row.family_id)
+                else:
+                    tokens = _refresh_replay(db, sign, presented, row, receipt, now)
+                    failure = "刷新令牌的后继状态已变化，请使用客户端当前的授权"
+            elif row.expires_at > now:
+                nonce = secrets.token_urlsafe(18)
+                pair = _rotation_pair(sign, presented, row, nonce)
+                row.replaced = True
+                tokens = _add_tokens(db, row.user_id, row.client_id, row.client_name, resource,
+                    row.family_id, int(row.family_created or row.created_at or now), pair=pair, issued_at=now)
+                db.add(OauthRefreshRotation(predecessor_hash=digest, nonce=nonce, rotated_at=now,
+                    expires_at=min(now + REFRESH_REPLAY_SECONDS, row.expires_at),
+                    access_hash=_hash(pair[0]), refresh_hash=_hash(pair[1])))
+                expired = select(OauthRefreshRotation.predecessor_hash).where(
+                    OauthRefreshRotation.expires_at <= now).limit(128)
+                db.query(OauthRefreshRotation).filter(OauthRefreshRotation.predecessor_hash.in_(expired)).delete(
+                    synchronize_session=False)
+    if not tokens:
         raise OAuthPage("invalid_grant", failure)
     return tokens
 
 
-def resolve_access_token(token: str, resource_expected: str) -> str:
-    """令牌有效时返回 user_id。前缀不符返回空串，调用方继续识别其他凭证。过期或被吊销抛 OAuthPage。"""
+def _rotation_pair(sign, presented, row, nonce):
+    bound = (presented, row.user_id, row.family_id, row.client_id, row.resource, nonce)
+
+    def derive(kind):
+        return base64.urlsafe_b64encode(sign("oauth-refresh-successor-v1", kind, *bound)).rstrip(b"=").decode("ascii")
+
+    return ACCESS_PREFIX + derive("access"), REFRESH_PREFIX + derive("refresh")
+
+
+def _refresh_replay(db, sign, presented, predecessor, receipt, now):
+    from mino_nexus.models.mcp_oauth import OauthToken
+
+    pair = _rotation_pair(sign, presented, predecessor, receipt.nonce)
+    if not (secrets.compare_digest(_hash(pair[0]), receipt.access_hash)
+            and secrets.compare_digest(_hash(pair[1]), receipt.refresh_hash)):
+        return {}  # Key mismatch must not mint or disclose a different successor.
+    successors = db.query(OauthToken).filter(OauthToken.token_hash.in_((receipt.access_hash, receipt.refresh_hash)),
+        OauthToken.family_id == predecessor.family_id, OauthToken.user_id == predecessor.user_id,
+        OauthToken.client_id == predecessor.client_id, OauthToken.resource == predecessor.resource,
+        OauthToken.revoked.is_(False), OauthToken.replaced.is_(False), OauthToken.expires_at > now).all()
+    active = {row.token_hash: row for row in successors}
+    access, refresh = active.get(receipt.access_hash), active.get(receipt.refresh_hash)
+    if access is None or access.kind != "access" or refresh is None or refresh.kind != "refresh":
+        return {}
+    return _token_response(*pair, expires_in=access.expires_at - now)
+
+
+def resolve_access_token_identity(token: str, resource_expected: str) -> tuple[str, str]:
+    """Return the authenticated owner and stable OAuth family across rotations."""
     raw = str(token or "")
     if not raw.startswith(ACCESS_PREFIX):
-        return ""
+        return "", ""
     from mino_nexus.models.mcp_oauth import OauthToken
 
     with session_scope() as db:
         row = db.query(OauthToken).filter(OauthToken.token_hash == _hash(raw), OauthToken.kind == "access").one_or_none()
         if row is None or row.revoked or int(row.expires_at or 0) <= _now() or not same_resource(row.resource, resource_expected):
             raise OAuthPage("invalid_token", "访问令牌无效或已过期", 401)
-        row.last_used_at = _now()
-        return row.user_id
+        _token_usage.observe(row.token_hash, row.last_used_at, _now())
+        return row.user_id, row.family_id
+
+
+def resolve_access_token(token: str, resource_expected: str) -> str:
+    return resolve_access_token_identity(token, resource_expected)[0]
+
+
+def flush_token_usage():
+    from mino_nexus.models.mcp_oauth import OauthToken
+
+    _token_usage.flush(OauthToken.__table__)
 
 
 def list_grants(user_id: str) -> list[dict[str, Any]]:
@@ -664,11 +758,7 @@ def revoke_grant(user_id: str, family_id: str) -> bool:
     from mino_nexus.models.mcp_oauth import OauthToken
 
     with session_scope() as db:
-        rows = db.query(OauthToken).filter(
+        changed = db.query(OauthToken).filter(
             OauthToken.user_id == user_id, OauthToken.family_id == str(family_id or ""),
-        ).all()
-        if not rows:
-            return False
-        for row in rows:
-            row.revoked = True
-        return True
+        ).update({"revoked": True}, synchronize_session=False)
+        return bool(changed)

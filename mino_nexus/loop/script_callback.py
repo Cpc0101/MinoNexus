@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from mino_nexus.core import protocol as P
 from mino_nexus.core.log import SLog
@@ -53,6 +53,7 @@ class ScriptAdmission:
     step_seq: int = 0
     step_open: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
+    local_lease: Callable[..., None] | None = None
 
 
 def register(admission: ScriptAdmission) -> None:
@@ -493,6 +494,8 @@ def _note(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _lease(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
+    if params.get("op") == "revalidate":
+        return _revalidate_lease(admission, params)
     case_id = str(params.get("case_id") or "").strip()
     if case_id and case_id != admission.case_id:
         raise PermissionError("case_id 与这次运行不一致")
@@ -500,6 +503,8 @@ def _lease(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]
     record = for_node(admission.session_id, admission.node_id)
     if record and (record["cancel_requested"] or record["status"] not in {"queued", "running"}):
         raise ValueError("task_cancel_requested" if record["cancel_requested"] else "attempt_completed")
+    if admission.local_lease is not None:
+        admission.local_lease(verify_epochs=record is None)
     if record:
         from mino_nexus.loop.scout_record_tasks import refresh_resources
         if not refresh_resources(record):
@@ -510,6 +515,35 @@ def _lease(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]
         "sn": admission.sn,
         "node_id": admission.node_id,
     }
+
+
+def _revalidate_lease(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
+    from mino_nexus.casework.execution_resources import revalidate
+    from mino_nexus.core.callback_scope import current_connection
+    from mino_nexus.platform.identity import execution_user
+
+    binding = current_connection()
+    if (not binding or not all(binding.get(key) for key in ("owner_user_id", "node_id",
+            "connection_generation", "process_generation")) or binding["node_id"] != admission.node_id):
+        raise PermissionError("lease_revalidation_connection_required")
+    identity = {
+        "task_id": admission.run_id, "session_id": admission.session_id,
+        "case_id": admission.case_id, "node_id": binding["node_id"],
+        "node_connection_generation": binding["connection_generation"],
+    }
+    attempt_id = params.get("attempt_id")
+    if (any(params.get(key) != value for key, value in identity.items())
+            or (params.get("run_id") and params["run_id"] != admission.run_id)
+            or not isinstance(attempt_id, str) or not attempt_id or len(attempt_id) > 128
+            or ("owner_user_id" in params and params["owner_user_id"] != binding["owner_user_id"])):
+        raise PermissionError("lease_revalidation_scope_mismatch")
+    with execution_user(admission.owner_user_id):
+        epoch_digest = revalidate(owner=admission.owner_user_id, sn=admission.sn,
+            task_id=admission.run_id, session_id=admission.session_id, attempt_id=attempt_id,
+            case_id=admission.case_id, node_id=admission.node_id, process_generation=binding["process_generation"])
+    return {"contract": "script.lease.revalidation.v1", **identity, "attempt_id": attempt_id,
+            "owner_user_id": binding["owner_user_id"], "sn": admission.sn, "occupied": True,
+            "resource_epoch_digest": epoch_digest}
 
 
 _HIERARCHY_KEYS = ("resource_id", "text", "content_desc", "class", "role", "clickable", "editable")

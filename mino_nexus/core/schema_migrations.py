@@ -9,7 +9,7 @@ from __future__ import annotations
 from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 22
 
 NAV_ENTRY_TABLES = (
     "nav_page_entries",
@@ -33,13 +33,14 @@ OAUTH_TABLES = (
     "oauth_requests",
     "oauth_codes",
     "oauth_tokens",
+    "oauth_refresh_rotations",
 )
 
 ACCOUNT_DATA_TABLES = ("pool_account_data", "pool_account_data_requests")
 WEB_AUTH_TABLES = ("web_auth_snapshots",)
 ASSET_TABLES = ("asset_storages", "asset_blobs", "test_assets", "asset_preparations")
 DEFECT_TABLES = ("defect_creation_claims",)
-RECONCILIATION_TABLES = ("run_reconciliation",)
+RECONCILIATION_TABLES = ("run_reconciliation", "allure_report_work")
 
 QUALITY_TABLES = ('product_features', 'project_requirements', 'requirement_revisions',
     'document_revisions', 'requirement_documents', 'case_revisions', 'case_source_snapshots',
@@ -105,6 +106,19 @@ def apply_additive_migrations(engine: Engine, metadata) -> None:
             if name in present:
                 conn.exec_driver_sql(f'DROP TABLE "{name}"')
         if version < SCHEMA_VERSION:
+            if "assistant_notification_delivery" in present:
+                columns = {column["name"] for column in inspect(conn).get_columns("assistant_notification_delivery")}
+                if "plan_hash" not in columns:
+                    conn.exec_driver_sql("ALTER TABLE assistant_notification_delivery ADD COLUMN plan_hash VARCHAR NOT NULL DEFAULT ''")
+                    # The old pending state did not distinguish an expired claim from an interrupted send.
+                    conn.exec_driver_sql("UPDATE assistant_notification_delivery SET state='uncertain', "
+                                         "last_error='legacy_delivery_outcome_unknown', lease_until=0, lease_token='' "
+                                         "WHERE state='pending' AND coalesce(attempts, 0)>0")
+                    if "assistant_subscriptions" in present:
+                        conn.exec_driver_sql("UPDATE assistant_subscriptions SET status='uncertain' WHERE status='active' AND EXISTS "
+                                             "(SELECT 1 FROM assistant_notification_delivery d WHERE d.subscription_id=assistant_subscriptions.id "
+                                             "AND d.owner_user_id=assistant_subscriptions.user_id AND d.target_id=assistant_subscriptions.target_id "
+                                             "AND d.state='uncertain')")
             if "pool_accounts" in present:
                 columns = {column["name"] for column in inspect(conn).get_columns("pool_accounts")}
                 if "app_ids" not in columns:
@@ -133,7 +147,7 @@ def apply_additive_migrations(engine: Engine, metadata) -> None:
             version = SCHEMA_VERSION
         # Same-generation databases may lack additive tables; newer generations
         # are rejected above rather than downgraded or stripped of new data.
-        for name in ASSET_TABLES + DEFECT_TABLES + QUALITY_TABLES + RECONCILIATION_TABLES:
+        for name in ASSET_TABLES + DEFECT_TABLES + QUALITY_TABLES + RECONCILIATION_TABLES + ("oauth_refresh_rotations",):
             metadata.tables[name].create(bind=conn, checkfirst=True)
         missing = [name for name in ADDITIVE_TABLES if name not in inspect(conn).get_table_names()]
         if missing:

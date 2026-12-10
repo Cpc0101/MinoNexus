@@ -55,6 +55,7 @@ def operation(sql):
 class Observation:
     def __init__(self, seconds, *, cap=512, active_cap=128, sink=None, clock=time.monotonic):
         self.clock = clock
+        self.pid = os.getpid()
         self.epoch = uuid4().hex
         self.deadline = clock() + seconds
         self.cap = cap
@@ -70,7 +71,7 @@ class Observation:
         self.closed = False
         self.worker = None
 
-    def enabled(self):return not self.closed and self.clock() < self.deadline
+    def enabled(self):return self.pid == os.getpid() and not self.closed and self.clock() < self.deadline
 
     def emit(self, event, connection, generation, *, writer=None, duration_ms=None, error=None, acquisition=None):
         if not self.enabled():return
@@ -109,6 +110,7 @@ class Observation:
         finally:self.lock.release()
 
     def writer_end(self, token):
+        if self.pid != os.getpid():return
         if not self.lock.acquire(blocking=False):
             self.dropped += 1
             return

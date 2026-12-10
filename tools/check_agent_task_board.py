@@ -484,15 +484,14 @@ def main():
                 row.state = {**row.state, 'active_calls': {}}
             tasks.create('routing-owner', 'heartbeat', 'Heartbeat recovery fixture')
             heartbeat_calls = {'attempts': 0, 'ok': 0}
-            real_mutate = tasks.mutate
+            real_heartbeat = tasks.touch_heartbeat
 
-            def flaky(owner, task_id, operation, args):
-                if operation == 'heartbeat':
-                    heartbeat_calls['attempts'] += 1
-                    if heartbeat_calls['attempts'] == 1:
-                        raise RuntimeError('transient heartbeat write failure')
-                    heartbeat_calls['ok'] += 1
-                return real_mutate(owner, task_id, operation, args)
+            def flaky(owner, task_id, *, db):
+                heartbeat_calls['attempts'] += 1
+                if heartbeat_calls['attempts'] == 1:
+                    raise RuntimeError('transient heartbeat write failure')
+                heartbeat_calls['ok'] += 1
+                return real_heartbeat(owner, task_id, db=db)
 
             import logging
             from mino_nexus.assistant.agent_task_runtime import bound
@@ -500,7 +499,7 @@ def main():
             previous_level = logger.level
             logger.setLevel(logging.CRITICAL)
             try:
-                with patch.object(tasks, 'mutate', flaky), patch(
+                with patch.object(tasks, 'touch_heartbeat', flaky), patch(
                         'mino_nexus.assistant.agent_task_runtime.HEARTBEAT_INTERVAL_SEC', 0.05):
                     with bound('routing-owner', 'heartbeat', heartbeat=True):
                         time.sleep(0.8)

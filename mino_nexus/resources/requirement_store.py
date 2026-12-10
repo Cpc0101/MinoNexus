@@ -1,4 +1,5 @@
 """Project requirement catalog; App.env contains a compatibility projection."""
+from contextlib import nullcontext
 from copy import deepcopy
 from sqlalchemy import text
 from mino_nexus.contract.quality import digest, now
@@ -71,9 +72,11 @@ def get(db, project_id, requirement_id):
     return row
 
 
-def listing(project_id):
-    with session_scope() as db:
-        db.execute(text('BEGIN IMMEDIATE'))
+def listing(project_id, *, db=None):
+    with (nullcontext(db) if db is not None else session_scope()) as active:
+        if db is None:
+            active.execute(text('BEGIN IMMEDIATE'))
+        db = active
         materialize(db, project_id)
         result = []
         for row in db.query(ProjectRequirement).filter_by(project_id=project_id).order_by(ProjectRequirement.created_at, ProjectRequirement.requirement_id):

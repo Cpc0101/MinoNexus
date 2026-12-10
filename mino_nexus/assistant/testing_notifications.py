@@ -1,11 +1,16 @@
 """Important workflow events use the existing owner-bound durable IM delivery."""
 from copy import deepcopy
+
+from sqlalchemy import and_, or_
 from mino_nexus.core.database import session_scope
 from mino_nexus.models.agent_workflow import AgentWorkflow
 from mino_nexus.contract.quality import digest
 from mino_nexus.platform.identity import execution_user
 from mino_nexus.assistant import store
-from mino_nexus.assistant.assistant_notify import _SEND_LOCK, _claim_notification, _progress, _channel_capabilities
+from mino_nexus.assistant.assistant_notify import wake
+
+_CURSOR = ("", "")
+_PAGE = 12
 
 
 def events(view):
@@ -28,57 +33,27 @@ def events(view):
 
 
 def tick():
+    """Materialize a bounded keyset page; this producer never sends an IM."""
     from mino_nexus.assistant.agent_workflow import operate
-    from mino_nexus.assistant.assistant_gateway import validated_source, send_to_chat
-    from mino_nexus.assistant.assistant_reports import configuration
+
+    global _CURSOR
+    cursor_owner, cursor_workflow = _CURSOR
     with session_scope() as db:
-        flows = [(r.owner_user_id, r.workflow_id, deepcopy(r.state['testing_notification'])) for r in db.query(AgentWorkflow).filter(
-            AgentWorkflow.state['testing_notification']['enabled'].as_boolean() == True).all()]
-    with _SEND_LOCK:
-        for owner, wid, config in flows:
-            with execution_user(owner):
-                view = operate(owner, wid, 'get', {})
-                dest = config['destination']
-                base = configuration(owner)['effective_url'].rstrip('/')
-                for key, message in events(view):
-                    event_id = 'workflow-' + digest([wid, key])
-                    ctx = {**dest['reply_ctx'], '_workflow_event': {'workflow_id': wid, 'message': message}}
-                    store.add_subscription({**dest, 'user_id': owner, 'kind': 'workflow_event', 'target_id': event_id, 'reply_ctx': ctx})
-                # Pending subscriptions retain their original bounded message after a crash.
-                from mino_nexus.models.assistant import AssistantSubscription
-                with session_scope() as db:
-                    pending = [{c.name: deepcopy(getattr(r, c.name)) for c in r.__table__.columns} for r in db.query(AssistantSubscription).filter_by(user_id=owner, kind='workflow_event', status='active')]
-                for sub in pending:
-                    if (sub.get('reply_ctx', {}).get('_workflow_event') or {}).get('workflow_id') != wid:
-                        continue
-                    token, first = _claim_notification(sub, sub['target_id'])
-                    if not token:
-                        continue
-                    sid, ctx = int(sub['id']), sub['reply_ctx']
-                    try:
-                        instance = str(ctx.get('instance_id') or ctx.get('bot_uuid') or '')
-                        if validated_source({**sub, 'instance_id': instance}) != owner:
-                            raise PermissionError('binding_revoked')
-                        capability = _channel_capabilities(sub, instance)
-                        message = ctx['_workflow_event']['message']
-                        if ctx.get('chat_type') == 'group':
-                            from mino_nexus.assistant.assistant_conversation import group_policy
-                            policy = group_policy({**ctx, 'channel': sub['channel'], 'chat_id': sub['chat_id']})
-                            if not policy.get('enabled') or not policy.get('allow_execute'):
-                                raise PermissionError('binding_revoked')
-                            if not policy.get('disclose_results'):
-                                message = '测试计划状态已更新，详情请在私聊或 Workbench 查看。'
-                        if base and ctx.get('chat_type') != 'group':
-                            from urllib.parse import quote
-                            message += '\n' + base + '/testing/projects/' + quote(view.get('project_id', ''), safe='') + '?tab=tasks&taskView=workflow&workflow=' + quote(wid, safe='')
-                        from mino_nexus.assistant.assistant_notify import _clip
-                        message = _clip(message, capability['max_characters'], capability['length_unit'])
-                        if first == 0:
-                            store.require_im_binding(owner, sub['channel'], sub['node_id'], ctx)
-                            send_to_chat(channel=sub['channel'], node_id=sub['node_id'], chat_id=sub['chat_id'], sender_id=sub['sender_id'],
-                                reply_ctx=ctx, text=message, delivery_id='notify-' + str(sid) + '-' + sub['target_id'] + '-0')
-                        _progress(sid, token, delivered=1, state='done')
-                    except PermissionError:
-                        _progress(sid, token, state='revoked', error='binding_revoked')
-                    except Exception as exc:
-                        _progress(sid, token, state='uncertain' if '未知' in str(exc) else 'pending', error=type(exc).__name__)
+        query = (db.query(AgentWorkflow).filter(AgentWorkflow.state['testing_notification']['enabled'].as_boolean() == True)
+                 .filter(or_(AgentWorkflow.owner_user_id > cursor_owner,
+                     and_(AgentWorkflow.owner_user_id == cursor_owner, AgentWorkflow.workflow_id > cursor_workflow)))
+                 .order_by(AgentWorkflow.owner_user_id, AgentWorkflow.workflow_id).limit(_PAGE))
+        flows = [(row.owner_user_id, row.workflow_id, deepcopy(row.state['testing_notification'])) for row in query]
+    for owner, wid, config in flows:
+        _CURSOR = owner, wid
+        with execution_user(owner):
+            view = operate(owner, wid, 'get', {})
+            destination = config['destination']
+            for key, message in events(view):
+                event_id = 'workflow-' + digest([wid, key])
+                ctx = {**destination['reply_ctx'], '_workflow_event': {'workflow_id': wid, 'message': message}}
+                store.add_subscription({**destination, 'user_id': owner, 'kind': 'workflow_event',
+                                        'target_id': event_id, 'reply_ctx': ctx})
+                wake()
+    if len(flows) < _PAGE:
+        _CURSOR = ("", "")

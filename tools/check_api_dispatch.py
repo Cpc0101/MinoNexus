@@ -1,4 +1,4 @@
-"""Formal Nexus dispatch to a real Scout API or Chromium worker; Feishu is simulated."""
+"""Formal Nexus dispatch to a local Scout API or Chromium fixture plus native delivery receipts."""
 from __future__ import annotations
 from dataclasses import asdict
 from copy import deepcopy
@@ -21,7 +21,17 @@ class ScoutPeer:
     def __init__(self, web=False):
         scout = Path(__file__).resolve().parents[2] / 'MinoScout'
         self.errors = tempfile.TemporaryFile(mode='w+')
-        self.child = subprocess.Popen([sys.executable, str(scout / 'scripts/check_api_target.py'), '--serve',
+        # Child logging must not share stdout with the fixture's JSON frames.
+        bootstrap = """import logging, os, runpy, sys
+original = logging.StreamHandler.__init__
+def stderr_handler(handler, stream=None):
+    original(handler, sys.stderr if stream is sys.stdout else stream)
+logging.StreamHandler.__init__ = stderr_handler
+script = sys.argv.pop(1)
+sys.argv[0] = script
+sys.path.insert(0, os.path.dirname(script))
+runpy.run_path(script, run_name='__main__')"""
+        self.child = subprocess.Popen([sys.executable, '-B', '-c', bootstrap, str(scout / 'scripts/check_api_target.py'), '--serve',
             *(['--web'] if web else [])], cwd=scout,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, text=True, bufsize=1)
         self.out_lock, self.state_lock = threading.Lock(), threading.Lock()
@@ -113,26 +123,26 @@ def main():
         from mino_nexus.contract.workflow_results import source_index
         from mino_nexus.contract.execution_evidence import passed
         from mino_nexus.loop.case_runner import run_cases
+        from mino_nexus.loop.run_reconciler import RunReconciler
         from mino_nexus.assistant.agent_workflow import operate
-        from mino_nexus.assistant.workflow_sheet_writeback import apply, recover
         from sqlalchemy import text as sql
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from mino_nexus.api.rAssistant import SheetWritebackBody, current_session, router
         from mino_nexus.api.rMcp import _handle_owned
-        from mino_nexus.assistant import agent_tasks
-        from mino_nexus.resources.node_plugin_call import PluginCallError
+        from mino_nexus.api.rQuality import router as quality_router
         ensure_db(); assert DB_PATH.resolve().is_relative_to(root)
         web = '--web' in sys.argv
         platform = 'web' if web else 'api'
         executor_id = 'playwright' if web else 'api'
         peer = ScoutPeer(web=web)
-        task_id = ''
+        scheduler = RunReconciler().start()
         try:
             actual = peer.ready; owner = actual['owner']; now = '2026-11-29T00:00:00+00:00'
             sn = actual['devices'][0]['sn']
             http_app = FastAPI()
             http_app.include_router(router)
+            http_app.include_router(quality_router)
             http_app.dependency_overrides[current_session] = lambda: {'user_id': owner}
             client = TestClient(http_app)
             workflow_url = '/assistant/workflows/fixture-workflow'
@@ -262,14 +272,19 @@ def main():
                     concurrent_writer.execute(sql('BEGIN IMMEDIATE'))
                     blocked = view('work_package')
                 blocked_ms = round((time.monotonic() - first_started) * 1000)
-                assert blocked['case_id'] == 'C1' and blocked['next_action']['reason_code'] == 'script_binding_missing', blocked
+                assert state['execution_policy']['execution_strategy'] == 'case_first'
+                assert blocked['case_id'] == 'C1' and blocked['next_action']['action'] == 'blocked', blocked
+                assert blocked['next_action']['reason_code'] == 'script_binding_missing', blocked
+                assert 'run' not in blocked['next_action']
                 assert blocked['source_case']['position']['row'] == 3 and blocked['source_case']['text'] == source
                 assert blocked['resources']['script_binding'] == 'missing'
                 assert blocked['required_action']['action'] == 'inspect_existing_repo'
                 assert blocked['resources']['script_existence'] == 'unknown_not_inspected'
                 assert blocked['resources']['repository']['url'] == actual['repo']
                 assert blocked['recovery']['branches']['exists']['workflow_id'] == 'fixture-workflow'
-                assert blocked['recovery']['branches']['missing']['mode_change']['tool'] == 'agent_task_reconfigure'
+                branches = blocked['recovery']['branches']
+                assert branches['missing']['mode_change']['tool'] == 'agent_task_reconfigure'
+                assert branches['unknown']['authoring_allowed'] is False
                 assert blocked['resources']['partial_reuse_available']
                 assert blocked['resources']['declared_datasets'][0]['dataset_ref'] == 'fixture'
                 packet_response = client.get(workflow_url, params={'section': 'work_package', 'quality_context_id': 'fixture-context',
@@ -318,7 +333,7 @@ def main():
                 waiting = call_mcp('agent_workflow_get', {**scoped_args, 'section': 'execution'}, request_id='fresh-wait')
                 assert waiting['next_action']['action'] == 'wait_formal' and waiting['next_action']['task_id'] == task_id
                 assert waiting['writeback_candidates'] == []
-                rerun_args = {**scoped_args, 'section': 'execution', 'rerun_case_ids': ['C1'],
+                rerun_args = {**scoped_args, 'case_order': 'locked', 'section': 'execution', 'rerun_case_ids': ['C1'],
                               'rerun_request_id': 'operator-api-retest'}
                 rerun_wait = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-in-flight')
                 assert rerun_wait['next_action']['action'] == 'wait_formal'
@@ -371,7 +386,7 @@ def main():
                     original_workflow = db.get(AgentWorkflow, (owner, 'fixture-workflow'))
                     frozen_state, frozen_revision = deepcopy(original_workflow.state), original_workflow.revision
                 retest = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-after-settlement')['next_action']
-                assert retest['action'] == 'run_full_manifest' and retest['run']['case_matrix'] == matrix
+                assert retest['action'] == 'run_full_manifest' and retest['run']['case_matrix'] == matrix, retest
                 assert retest['run']['quality_baseline_id'] == 'fixture-quality'
                 assert retest['run']['client_request_id'] == retest['client_request_id']
                 assert retest['client_request_id'] != action['client_request_id']
@@ -406,90 +421,64 @@ def main():
                 assert len([cap for cap, _ in peer.calls if cap == 'script.submit']) == rerun_submit_count
                 assert call_mcp('agent_workflow_get', rerun_args, request_id='rerun-reviewed-repeat') == rerun_reviewed
 
-                class SheetFixture:
-                    def __init__(self):
-                        self.calls = []
-                        self.delayed = None
-                        self.cells = {'A3': {'value': 'C1'}, 'I3': {'value': None}, 'I1': {'value': '自测结果'}}
-
-                    def call(self, **req):
-                        assert req['node_id'] == 'fake-feishu'
-                        command, options = req['params']['command'], req['params']['options']
-                        assert options['spreadsheet-token'] == 'workbook'
-                        self.calls.append(command[-1])
-                        if command[-1] == '+cells-get':
-                            return {'ok': True, 'data': {'data': {'ranges': [
-                                {'range': f'tab!{ref}', 'cells': [[deepcopy(self.cells[ref.split(':')[0]])]]}
-                                for ref in options['range'].split(',')]}}}
-                        assert command[-1] == '+batch-update' and options['yes'] is True
-                        value, color = options['operations']
-                        assert value['input']['range'] == 'I3' and color['input']['range'] == 'A3'
-                        self.delayed = (value['input']['cells'][0][0], color['input']['font_color'])
-                        raise PluginCallError('simulated timeout before remote update becomes observable')
-
-                    def complete_delayed_write(self):
-                        note, color = self.delayed
-                        self.cells['I3'] = note
-                        self.cells['A3']['cell_styles'] = {'font_color': color}
-
-                sheet = SheetFixture()
-                body = SheetWritebackBody(app_id='api-app', environment='test', surface=channel['id'],
-                    sheet_id='tab', spreadsheet_token='workbook', result_column='I', result_header='自测结果')
                 write_started = time.monotonic()
-                candidate = call_mcp('agent_workflow_get', {**scoped_args, 'section': 'execution',
-                                     'writeback_case_id': 'C1'}, request_id='fresh-result')['writeback_candidates'][0]
-                job = agent_tasks.create(owner, 'fixture-agent-task', 'Isolated writeback', project_id='api-project',
-                                         intent='execute_only', activity_plan=['verification', 'report'])
-                agent_tasks.mutate(owner, 'fixture-agent-task', 'event', {'event_id': 'announce',
-                    'summary': 'Published ' + job['board_url'], 'startup_delivered': True, 'phase': 'verification'})
-                agent_tasks.link(owner, 'fixture-agent-task', 'workflow', 'fixture-workflow')
-
+                candidate = rerun_reviewed['writeback_candidates'][0]
                 assert candidate['row'] == 3 and candidate['verdict'] == 'passed'
                 assert candidate['result_binding'] == {'result_column': 'I', 'result_header': '自测结果'}
-                with patch('mino_nexus.resources.node_plugin_call.call_plugin', sheet.call):
-                    try:
-                        apply(owner, 'fixture-workflow', 'C0', body)
-                    except ValueError as e:
-                        assert str(e) == 'sheet_writeback_formal_verdict_required'
-                    else:
-                        raise AssertionError('unjudged case was allowed to write')
-                    sheet.cells['A3']['value'] = 'MOVED'
-                    moved = apply(owner, 'fixture-workflow', 'C1', body)
-                    assert moved['reason_code'] == 'sheet_row_or_header_changed' and '+batch-update' not in sheet.calls
-                    sheet.cells['A3']['value'] = 'C1'
-                    sheet.cells['I3']['value'] = 'human result'
-                    filled = apply(owner, 'fixture-workflow', 'C1', body)
-                    assert filled['reason_code'] == 'sheet_result_cell_contains_unmanaged_value'
-                    sheet.cells['I3']['value'] = None
-                    write_url = workflow_url + '/sheet-writeback/C1'
-                    unknown = call_mcp('case_sheet_writeback', {**body.model_dump(), 'workflow_id': 'fixture-workflow',
-                                       'case_id': 'C1', 'agent_task_id': 'fixture-agent-task'}, request_id='write-lost')
-                    assert unknown['status'] == 'unknown', unknown
-                    observed = view(writeback_case_id='C1')['writeback_candidates'][0]['writeback']
-                    assert observed['writeback_id'] == unknown['writeback_id'] and observed['status'] == 'unknown'
+                body = SheetWritebackBody(app_id='api-app', environment='test', surface=channel['id'],
+                    sheet_id='tab', spreadsheet_token='workbook', result_column='I', result_header='自测结果')
+                native_url = '/project/api-project/quality/external'
+                original_id = 'fixture-native-lost'
+                original = {**{k: candidate[k] for k in ('case_id', 'provider', 'source_ref', 'receipt_set_hash', 'verdict')},
+                    'workflow_id': 'fixture-workflow', 'request_id': original_id, 'operation': 'update',
+                    'status': 'unknown', 'write_reference': 'fixture:write:C1', 'expected_hash': digest('fixture result')}
+
+                def deliver(args, expected=200, reason=None):
+                    response = client.post(native_url + '/writes', json=args)
+                    assert response.status_code == expected, response.text
+                    if expected == 200:
+                        return response.json()['data']
+                    assert response.json()['detail'] == reason, response.text
+
+                with patch('mino_nexus.resources.node_plugin_call.call_plugin',
+                           side_effect=AssertionError('Nexus must not contact a native provider')) as plugin:
+                    legacy = client.post(workflow_url + '/sheet-writeback/C1', json=body.model_dump())
+                    assert legacy.status_code == 410 and legacy.json()['detail']['reason_code'] == 'integration_agent_native'
+                    deliver({**original, 'request_id': 'unjudged', 'case_id': 'C0'}, 422,
+                            'native_write_current_formal_verdict_required')
+                    deliver({**original, 'request_id': 'wrong-source', 'source_ref': 'fixture:wrong-sheet'}, 422,
+                            'native_write_current_formal_verdict_required')
+                    unknown = deliver(original)
+                    assert unknown['status'] == 'unknown' and unknown['retryable'] is False, unknown
+                    assert deliver(original) == unknown
+                    deliver({**original, 'request_id': 'second-write'}, 422, 'native_write_original_reconciliation_required')
                     rerun_unknown = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-write-unknown')
                     assert rerun_unknown['pending'] == 1 and rerun_unknown['next_action']['action'] == 'reconcile_writeback'
-                    assert rerun_unknown['required_action']['arguments']['writeback_id'] == unknown['writeback_id']
-                    stored = call_mcp('case_sheet_reconcile', {'workflow_id': 'fixture-workflow', 'case_id': 'C1'},
-                                      request_id='fresh-reconcile')['items']
-                    assert len(stored) == 1 and stored[0]['writeback_id'] == unknown['writeback_id']
-                    unresolved = recover(owner, 'fixture-workflow', 'C1', stored[0]['writeback_id'])
-                    assert unresolved['status'] == 'unknown' and sheet.calls.count('+batch-update') == 1
-                    assert apply(owner, 'fixture-workflow', 'C1', body)['status'] == 'unknown'
-                    sheet.complete_delayed_write()
-                    confirmed_response = client.get(write_url, params={'writeback_id': stored[0]['writeback_id']})
-                    assert confirmed_response.status_code == 200, confirmed_response.text
-                    confirmed = confirmed_response.json()['data']
-                    assert confirmed['status'] == 'confirmed', confirmed
-                    assert view(writeback_case_id='C1')['writeback_candidates'][0]['writeback']['status'] == 'confirmed'
-                    assert sheet.cells['A3']['cell_styles']['font_color'] == '#008000'
-                    assert apply(owner, 'fixture-workflow', 'C1', body)['status'] == 'confirmed'
-                    assert sheet.calls.count('+batch-update') == 1
+                    recovery = rerun_unknown['required_action']
+                    assert recovery['tool'] == 'integration_entries'
+                    assert recovery['receipt_context']['reconciles_request_id'] == original_id
+                    observed = rerun_unknown['writeback_candidates'][0]['writeback']
+                    assert observed == {'writeback_id': original_id, 'status': 'unknown', 'native': True}
+                    resolution = {**original, 'request_id': 'fixture-native-readback', 'reconciles_request_id': original_id,
+                                  'status': 'verified', 'readback_reference': 'fixture:read:C1',
+                                  'actual_hash': original['expected_hash']}
+                    deliver({**resolution, 'request_id': 'hash-mismatch', 'actual_hash': 'f' * 64}, 422,
+                            'native_write_readback_required')
+                    deliver({**resolution, 'request_id': 'identity-mismatch', 'write_reference': 'fixture:write:other'}, 409,
+                            'native_write_original_identity_conflict')
+                    verified = deliver(resolution)
+                    assert verified['status'] == 'verified' and deliver(resolution) == verified
+                    readback = client.get(native_url + '/receipts/' + original_id)
+                    assert readback.status_code == 200, readback.text
+                    durable = readback.json()['data']
+                    assert durable['status'] == 'unknown' and durable['receipt'] == unknown
+                    assert durable['reconciliations'] == [verified] and durable['retryable'] is False
                     completed_rerun = call_mcp('agent_workflow_get', rerun_args, request_id='rerun-durable-completion')
                     assert completed_rerun['pending'] == 0 and completed_rerun['next_action']['action'] == 'report'
                     assert completed_rerun['writeback_candidates'][0]['writeback']['status'] == 'confirmed'
                     assert call_mcp('agent_workflow_get', rerun_args, request_id='rerun-completed-repeat') == completed_rerun
                     assert len([cap for cap, _ in peer.calls if cap == 'script.submit']) == rerun_submit_count
+                    plugin.assert_not_called()
                 write_ms = round((time.monotonic() - write_started) * 1000)
                 assert not list(root.rglob('.git')) and not list(root.rglob('source.zip'))
                 result = {'ok': True, 'platform': platform, 'target_requests': 2, 'matrix_instances': 2, 'fixture_metrics_ms': {
@@ -502,17 +491,21 @@ def main():
                     'live_projection_does_not_reserve_sqlite_writer',
                     'explicit_rerun_mcp_array_roundtrip_no_dispatch_stable_request',
                     'rerun_review_writeback_reconcile_durable_non_looping_completion',
-                    'simulated_sheet_timeout_recovered_no_resend', 'unjudged_no_write', 'moved_row_no_write',
-                    'manual_cell_preserved', 'durable_receipt_visible_to_fresh_reader',
+                    'legacy_write_retired', 'native_unknown_requires_original_readback', 'unjudged_no_write',
+                    'wrong_source_no_write', 'mismatched_hash_or_identity_cannot_reconcile',
+                    'durable_receipt_visible_to_fresh_reader',
                     'nexus_no_script_checkout_or_report_bytes']}
         finally:
             peer.allow_submit.set()
             peer.allow_second_submit.set()
-            controller = next((t for t in threading.enumerate() if t.name == f'case-run-{task_id}'), None)
-            if controller is not None:
-                controller.join(timeout=20)
-            peer.close()
-            assert controller is None or not controller.is_alive(), 'Nexus did not finish run cleanup'
+            scheduler.close()
+            try:
+                deadline = time.monotonic() + 20
+                while scheduler.active_count and time.monotonic() < deadline:
+                    time.sleep(.05)
+                assert not scheduler.active_count, 'Nexus did not finish the claimed work'
+            finally:
+                peer.close()
         print(json.dumps(result))
 
 

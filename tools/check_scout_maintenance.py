@@ -40,7 +40,7 @@ def main():
                 else:raise AssertionError('Invalid recovery deadline admitted')
             body=rRuntime.ScoutUpdateBody(operation_id='maintenance-model-01',build_id='fixed',release_tag='v1',resume_expired_deadline=1000)
             with patch.object(rRuntime,'_node_row_for_session'),patch.object(updates,'request',return_value={}) as request:
-                asyncio.run(rRuntime.update_scout('testnode',body,{'user_id':'test-owner'}))
+                rRuntime.update_scout('testnode',body,{'user_id':'test-owner'})
                 assert request.call_args.kwargs=={'resume_expired_deadline':1000}
                 assert request.call_args.args[1]=='test-owner'
                 assert 'resume_expired_deadline' not in request.call_args.args[3]

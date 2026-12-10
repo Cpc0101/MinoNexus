@@ -93,7 +93,7 @@ def release_turn(run_id, group, unit):
             if not entry or not _release_in_transaction(db, doc, entry, unit=unit):
                 return
             row.status, row.payload = doc["status"], doc
-        run_store._LIVE[run_id] = doc
+        run_store._cache_committed_locked(run_id, doc)
         run_store.notify_resource_change()
 
 
@@ -209,7 +209,7 @@ def wait_turn(doc, group, case, request, target):
                     row.status, row.payload = current["status"], current
                     changed = True
             if changed:
-                run_store._LIVE[run_id] = current
+                run_store._cache_committed_locked(run_id, current)
                 run_store._RESOURCE_CHANGED.notify_all()
             if claim:
                 request.clear()

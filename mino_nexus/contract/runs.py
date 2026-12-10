@@ -35,6 +35,11 @@ def running_run_ids_for_sn(sn: str, *, limit: int = 400) -> list[str]:
     return fn(sn, limit=limit)
 
 
+def running_run_ids_for_sns(sns: tuple[str, ...]) -> list[str]:
+    fn = _impl.get("running_run_ids_for_sns")
+    return fn(sns) if fn is not None else []
+
+
 def busy_task_for_sn(sn: str) -> str:
     ids = running_run_ids_for_sn(sn, limit=80)
     return ids[0] if ids else ""

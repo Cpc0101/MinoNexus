@@ -7,6 +7,7 @@ releases_dir=${3:-/var/www/mino-workbench-releases}
 root=${4:-/var/www/mino-workbench}
 source_commit=${5:?expected full release source commit required}
 validator="$(dirname "${BASH_SOURCE[0]}")/validate-workbench-release.py"
+asset_retention="$(dirname "${BASH_SOURCE[0]}")/retain-workbench-assets.py"
 
 case "$version" in
   ''|*[!0-9A-Za-z.+-]*) echo "Invalid Workbench version: $version" >&2; exit 1 ;;
@@ -69,7 +70,9 @@ fi
 
 if [ -L "$root" ]; then
   previous_target=$(readlink "$root")
+  python3 "$asset_retention" "$root" "$root-compat"
 elif [ -d "$root" ]; then
+  python3 "$asset_retention" "$root" "$root-compat"
   previous_legacy="$releases_dir/.legacy-$stamp"
   mv -- "$root" "$previous_legacy"
   switched=1

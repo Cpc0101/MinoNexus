@@ -16,13 +16,9 @@ def persist_run_finish(run_doc: dict[str, Any]) -> None:
     try:
         run_store.put(run_doc)
         if not run_store.task_is_live(run_doc) and run_doc.get("execution_kind") != "debug":
-            from mino_nexus.loop.allure_reports import enqueue
-            enqueue(str(run_doc["run_id"]), str(run_doc.get("owner_user_id") or ""))
-        try:
-            from mino_nexus.assistant.assistant_notify import on_run_finished
-
-            on_run_finished(run_doc)
-        except Exception as exc:
-            SLog.w(TAG, f"assistant notify failed run={run_doc.get('run_id')}: {type(exc).__name__}: {exc}")
+            from mino_nexus.loop.allure_reports import wake as wake_report
+            wake_report()
+        from mino_nexus.assistant.assistant_notify import wake
+        wake()
     except Exception as exc:
         SLog.w(TAG, f"persist_run_finish failed run={run_doc.get('run_id')}: {exc}")

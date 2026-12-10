@@ -1,10 +1,11 @@
 """Durable coordinator boundary: absence of a receipt is never a no-send proof."""
+from contextlib import ExitStack
 from copy import deepcopy
 from uuid import uuid4
 
 from sqlalchemy import text
 
-from mino_nexus.core.database import session_scope
+from mino_nexus.core.database import override_sqlite_busy_timeout, session_scope
 from mino_nexus.models.run import AppRegressionRun
 from mino_nexus.platform.identity import require_user_id
 
@@ -30,14 +31,17 @@ def current(doc):
 
 def transition(run_id, expected, *, dispatch=False, units=None, nonblocking=False):
     from mino_nexus.casework import run_store
-    if not run_store._LOCK.acquire(blocking=not nonblocking):
-        return None
-    try:
+    with ExitStack() as lock_scope:
+        if not nonblocking:
+            lock_scope.enter_context(run_store._LOCK)
         with session_scope() as db:
             if nonblocking:
-                # NullPool connection only: recovery never waits holding the
-                # shared run lock. Normal request timeouts remain untouched.
-                db.connection().exec_driver_sql('PRAGMA busy_timeout=0')
+                # A recovery probe waits for neither the writer nor the run lock.
+                # Admission to the pool occurs before taking the shared run lock.
+                override_sqlite_busy_timeout(db.connection(), 0)
+                if not run_store._LOCK.acquire(blocking=False):
+                    return None
+                lock_scope.callback(run_store._LOCK.release)
             db.execute(text('BEGIN IMMEDIATE'))
             row = db.get(AppRegressionRun, run_id)
             if row is None or row.owner_user_id != require_user_id() or row.status not in {'running', 'queued'}:
@@ -76,10 +80,8 @@ def transition(run_id, expected, *, dispatch=False, units=None, nonblocking=Fals
                             updated['units'] = sorted(set(updated['units']) | set(all_units))
             doc[KEY] = updated
             row.payload = doc
-        run_store._LIVE[run_id] = doc
+        run_store._cache_committed_locked(run_id, doc)
         return updated
-    finally:
-        run_store._LOCK.release()
 
 
 def allow_dispatch(run_id, checkpoint, *, units=None):

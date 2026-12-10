@@ -17,7 +17,7 @@ from mino_nexus.models.assistant import (
 )
 from mino_nexus.models.atlas import AtlasAlias
 from mino_nexus.models.auth import AuthSession, AuthState, User
-from mino_nexus.models.mcp_oauth import OauthClient, OauthCode, OauthRequest, OauthToken
+from mino_nexus.models.mcp_oauth import OauthClient, OauthCode, OauthRefreshRotation, OauthRequest, OauthToken
 from mino_nexus.models.case import ProjectCase
 from mino_nexus.models.case_script import CaseScript
 from mino_nexus.models.case_platform_script import CasePlatformScript
@@ -48,6 +48,7 @@ from mino_nexus.models.model_usage import ModelUsage
 from mino_nexus.models.prompt_evidence import PromptEvidence
 from mino_nexus.models.assistant_conversation import AssistantRequest, AssistantFocus, AssistantPreference, AssistantGroupPolicy, AssistantMessageReference
 from mino_nexus.models.assistant_delivery import AssistantReceipt, AssistantNotification
+from mino_nexus.models.allure_report_work import AllureReportWork
 from mino_nexus.models.doc_library import DocChunk, DocSource
 from mino_nexus.models.knowledge import KnowledgeEntry
 from mino_nexus.models.nav_fsm import NavFsm, NavFsmEdge, NavFsmState

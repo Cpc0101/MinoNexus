@@ -212,6 +212,7 @@ def dispatch_script_case(
                         execution_contract=case.get("execution_contract") or {}, phase_budgets=(doc.get("execution_policy") or {}).get("phase_budgets") or {},
                     )))
                     body = P.dump_script_run(payload)
+                    from mino_nexus.casework.execution_resources import local_lease_guard, require_dispatch_lease
                     admission = ScriptAdmission(
                         run_id=run_id,
                         session_id=stream_id,
@@ -226,9 +227,9 @@ def dispatch_script_case(
                         case=case,
                         ctx=ctx,
                         writer=writer,
+                        local_lease=local_lease_guard(),
                     )
                     register(admission)
-                    started = "yes"
                     budget = max(30.0, float(compute_case_wall_budget_sec(case) or 30))
                     request = P.Execute(
                         run_id=run_id,
@@ -245,6 +246,8 @@ def dispatch_script_case(
                             app_id, project_id=project_id,
                         ), "package": package, "surface": ctx.env_surface},
                     )
+                    require_dispatch_lease(run_id, sn)
+                    started = "yes"
                     result = run_sync(node.send(P.MsgType.EXECUTE, request, timeout=budget), timeout=budget + 1.0)
                     steps = list(admission.steps)
                     if result is None:
@@ -336,15 +339,10 @@ def _web_runtime_capability_error(node: Any, platform: str, requested: list[str]
     ):
         return "web_runtime_capability_required"
     features = row.get("features")
-    if (
-        not isinstance(features, list)
-        or len(features) > 20
-        or any(not isinstance(item, str) or not item for item in features)
-        or len(features) != len(set(features))
-    ):
+    if not P.supports_features(features, ()):
         return "web_runtime_capability_required"
-    supported = set(features)
-    if supported != set(P.WEB_CAPABILITIES) or not set(requested).issubset(supported):
+    if (not P.supports_features(features, P.WEB_CAPABILITIES_V1_REQUIRED)
+            or not set(requested).issubset(P.WEB_CAPABILITIES_V1_REQUIRED)):
         return "web_runtime_capability_unsupported"
     return ""
 

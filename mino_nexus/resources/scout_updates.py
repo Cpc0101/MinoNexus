@@ -273,7 +273,7 @@ async def _send(live, action, opid, params=None):
     return (getattr(result, "extra", {}) or {}).get("update")
 
 
-async def tick(opid):
+def _prepare_tick(opid):
     from mino_nexus.resources.node_registry import get_registry
     with session_scope() as db:
         snapshot = db.get(ScoutUpdate, opid)
@@ -303,12 +303,10 @@ async def tick(opid):
             action = "submit"
         else:
             action = "status"
-    try:
-        receipt = await _send(live, action, opid, op_params if action == "submit" else None)
-    except Exception:
-        return  # last confirmed state survives disconnect; hold remains
-    if not isinstance(receipt, dict) or receipt.get("operation_id") != opid:
-        return
+    return live, action, op_params
+
+
+def _persist_tick(opid, action, receipt):
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(ScoutUpdate, opid)
@@ -347,11 +345,28 @@ async def tick(opid):
                 row.slot = None
 
 
+async def tick(opid):
+    prepared = await asyncio.to_thread(_prepare_tick, opid)
+    if prepared is None:
+        return
+    live, action, op_params = prepared
+    try:
+        receipt = await _send(live, action, opid, op_params if action == "submit" else None)
+    except Exception:
+        return  # last confirmed state survives disconnect; hold remains
+    if isinstance(receipt, dict) and receipt.get("operation_id") == opid:
+        await asyncio.to_thread(_persist_tick, opid, action, receipt)
+
+
+def _active_operations():
+    with session_scope() as db:
+        return [r.operation_id for r in db.query(ScoutUpdate.operation_id).filter(ScoutUpdate.slot.is_not(None))]
+
+
 async def worker():
     while True:
         try:
-            with session_scope() as db:
-                ids = [r.operation_id for r in db.query(ScoutUpdate).filter(ScoutUpdate.slot.is_not(None))]
+            ids = await asyncio.to_thread(_active_operations)
             # Independent nodes must not be serialized behind an offline node.
             for offset in range(0, len(ids), 8):
                 await asyncio.gather(*(tick(opid) for opid in ids[offset:offset + 8]))

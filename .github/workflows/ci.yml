@@ -42,9 +42,15 @@ jobs:
           python -B tools/check_dynamic_account_requeue.py
           python -B tools/check_dynamic_queue_restart.py
           python -B tools/check_durable_run_reconciliation.py
+          python -B tools/check_restart_recovery.py
           python -B tools/check_194_worker_lock_integration.py
           python -B tools/check_case_worker_sqlite_lock.py
           python -B tools/check_sqlite_writer_observation.py
+          python -B tools/check_sqlite_pool.py
+          python -B tools/check_resident_limits.py
+          python -B tools/check_heartbeat_dispatch.py
+          python -B tools/check_im_notification_dispatch.py
+          python -B tools/check_allure_report_work.py
           python -B tools/check_scout_receipt_verification.py
           python -B tools/check_legacy_receipt_reconciliation.py
           python -B tools/check_admission_concurrency.py
@@ -71,26 +77,35 @@ jobs:
         run: |
           python -B tools/check_mcp_discovery_readiness.py
           python -B tools/check_mcp_boundaries.py
+          python -B tools/check_mcp_identity_concurrency.py
           python -B tools/check_scout_maintenance.py
           python -B tools/check_scout_update_diagnostic_lock.py
           python -B tools/check_progressive_mcp.py
           python -B tools/check_mcp_worker_isolation.py
+          python -B tools/check_async_waits.py
           python -B tools/check_p0_recovery.py
           python -B tools/check_nexus_callback_lifecycle.py
+          python -B tools/check_node_transport_boundaries.py
       - name: Check Agent task board contracts
         run: |
           python -B tools/check_agent_task_board.py
+          python -B tools/check_task_recovery.py
           python -B tools/check_exec_startup_contract.py
           python -B tools/check_testing_plan.py
           python -B tools/check_hi3d_recovery_contracts.py
       - name: Check requirement progress contracts
         run: python -B tools/check_requirement_board.py
-      - name: Check Web authentication contracts
-        run: python -B tools/check_web_auth_contracts.py
+      - name: Check authentication contracts
+        run: |
+          python -B tools/check_web_auth_contracts.py
+          python -B tools/check_auth_store_concurrency.py
       - name: Check Web execution stability contracts
         run: python -B tools/check_web_execution_stability.py
       - name: Check callback connection fences and terminal projection
-        run: python -B tools/check_nexus_record_sync.py
+        run: |
+          python -B tools/check_nexus_record_sync.py
+          python -B tools/check_observation_transport.py
+          python -B tools/check_observer_broadcast.py
       - name: Check debug resource recovery
         run: |
           python -B tools/check_debug_resource_recovery.py

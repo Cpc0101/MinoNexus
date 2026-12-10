@@ -1,6 +1,7 @@
 """节点列表、归属过滤、Scout 安装凭证与节点指令（EXECUTE node.stop 等）。"""
 from __future__ import annotations
 
+import asyncio
 import inspect
 import threading
 from typing import Any, Literal
@@ -341,9 +342,8 @@ def get_installation_status(install_id: str, sess: dict = Depends(current_sessio
 async def _close_node_connection(node_id: str, *, reason: str = "节点凭证已吊销") -> None:
     live = get_registry().get_node(node_id)
     connection = getattr(live.send, "__self__", None) if live else None
-    if connection is not None and hasattr(connection, "ws"):
-        connection.close()
-        await connection.ws.close(code=1008, reason=reason)
+    if connection is not None and hasattr(connection, "close_transport"):
+        await connection.close_transport(code=1008, reason=reason)
 
 
 @router.post("/nodes/{node_id}/revoke-token")
@@ -360,6 +360,19 @@ async def revoke_node_token(node_id: str, sess: dict = Depends(current_session))
 @router.delete("/nodes/{node_id}")
 async def delete_node(node_id: str, sess: dict = Depends(current_session)):
     """解绑当前账号自己的 Scout；跨账号节点一律按不存在处理。"""
+    nid = sanitize_id(node_id)
+    row = await asyncio.to_thread(_delete_node, nid, sess)
+    await _close_node_connection(nid, reason="Scout 已由账号解绑")
+    await asyncio.to_thread(get_registry().disconnect, nid)
+    return ok({
+        "node_id": nid,
+        "hostname": str(row.get("hostname") or ""),
+        "unbound": True,
+        "commands": uninstall_commands(),
+    }, msg="deleted")
+
+
+def _delete_node(nid, sess):
     from datetime import datetime, timezone
     from sqlalchemy import text
     from mino_nexus.core.database import session_scope
@@ -368,7 +381,6 @@ async def delete_node(node_id: str, sess: dict = Depends(current_session)):
     from mino_nexus.models.node_tool_task import NodeToolTask
     from mino_nexus.models.token import InstallToken, NodeCredential
 
-    nid = sanitize_id(node_id)
     row = stored_node(nid) if nid else None
     if row is None or not node_visible(row, sess):
         raise HTTPException(status_code=404, detail="没有这个节点")
@@ -404,14 +416,7 @@ async def delete_node(node_id: str, sess: dict = Depends(current_session)):
             db.delete(credential)
         db.delete(node)
 
-    await _close_node_connection(nid, reason="Scout 已由账号解绑")
-    get_registry().disconnect(nid)
-    return ok({
-        "node_id": nid,
-        "hostname": str(row.get("hostname") or ""),
-        "unbound": True,
-        "commands": uninstall_commands(),
-    }, msg="deleted")
+    return row
 
 
 @router.patch("/nodes/{node_id}")
@@ -989,7 +994,7 @@ def scout_update_status(node_id: str, operation_id: str = "", sess: dict = Depen
 
 
 @router.post("/nodes/{node_id}/update")
-async def update_scout(node_id: str, body: ScoutUpdateBody, sess: dict = Depends(current_session)):
+def update_scout(node_id: str, body: ScoutUpdateBody, sess: dict = Depends(current_session)):
     _node_row_for_session(node_id, studio_id="", sess=sess)
     from mino_nexus.resources.scout_updates import request
     if body.build_id.lower() == "latest" or body.release_tag.lower() == "latest":

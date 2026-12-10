@@ -53,10 +53,11 @@ def main():
             records.acknowledge_legacy_deferral(sid, 2)
             from sqlalchemy import text
             from sqlalchemy.exc import OperationalError
+            from mino_nexus.core.database import override_sqlite_busy_timeout
             @contextmanager
             def impatient_scope():
                 with session_scope() as db:
-                    db.execute(text('PRAGMA busy_timeout=1'))
+                    override_sqlite_busy_timeout(db.connection(), 1)
                     yield db
             with session_scope() as blocker:
                 blocker.execute(text('BEGIN IMMEDIATE'))

@@ -4,10 +4,11 @@ from __future__ import annotations
 import asyncio
 import json
 import platform
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import Query, WebSocket, WebSocketDisconnect
 
+from mino_nexus.api.ws.observer_dispatch import ObserverDispatcher, SHARED_DEVICE
 from mino_nexus.platform import auth_store
 from mino_nexus.core.log import SLog
 from mino_nexus.core.mdns import mdns_status, public_urls
@@ -17,27 +18,35 @@ from mino_nexus.api.ws.node import NEXUS_VERSION
 
 TAG = "Observers"
 
-_CLIENTS: dict[WebSocket, tuple[str, str]] = {}
-_LOOP: Optional[asyncio.AbstractEventLoop] = None
+_DISPATCHER: ObserverDispatcher | None = None
 
 
 def set_loop(loop: asyncio.AbstractEventLoop) -> None:
-    global _LOOP
-    _LOOP = loop
+    global _DISPATCHER
+    _DISPATCHER = ObserverDispatcher(loop, _event_owner, auth_store.observer_session_owners)
+
+
+async def stop() -> None:
+    global _DISPATCHER
+    dispatcher, _DISPATCHER = _DISPATCHER, None
+    if dispatcher is not None:
+        await dispatcher.stop()
+
+
+async def revoke(*, token: str = "", owner: str = "") -> None:
+    dispatcher = _DISPATCHER
+    if dispatcher is not None:
+        await dispatcher.revoke(token=token.strip(), owner=owner)
 
 
 def broadcast_sync(payload: dict[str, Any]) -> None:
-    """从执行线程把 agent_step / testing_task 推给 Studio。"""
     from mino_nexus.platform.identity import current_user_id
-    payload = dict(payload)
-    payload["_execution_owner"] = current_user_id()
-    loop = _LOOP
-    if loop is None or not loop.is_running():
-        return
-    try:
-        asyncio.run_coroutine_threadsafe(_broadcast(payload), loop)
-    except Exception as exc:
-        SLog.d(TAG, f"broadcast_sync failed: {exc}")
+    dispatcher = _DISPATCHER
+    if dispatcher is not None:
+        try:
+            dispatcher.offer(payload, current_user_id())
+        except Exception as exc:
+            SLog.d(TAG, f"broadcast_sync failed: {type(exc).__name__}")
 
 
 from mino_nexus.contract.events import register_event_sink
@@ -45,46 +54,23 @@ from mino_nexus.contract.events import register_event_sink
 register_event_sink(broadcast_sync)
 
 
-def _event_owner(payload: dict[str, Any]) -> str:
+def _event_owner(route: tuple[str, str, str, str]) -> str | object:
     from mino_nexus.casework import run_store
-    from mino_nexus.resources.access_scope import (
-        device_owner_id,
-        is_physical_device,
-        node_owner_id,
-    )
-    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-    rid = str(data.get("task_id") or data.get("run_id") or "").split("::", 1)[0]
+    from mino_nexus.resources.access_scope import device_owner_id, is_physical_device, node_owner_id
+
+    rid, node_id, sn, publisher = route
     if rid:
         doc = run_store.get(rid)
-        return str((doc or {}).get("owner_user_id") or "")
-    # 实体手机的实时事件不归账号：所有已登录用户的界面都能看到它。
-    if data.get("sn") and is_physical_device(str(data["sn"])):
-        return "*"
-    if data.get("node_id"):
-        return node_owner_id(str(data["node_id"]))
-    if data.get("sn"):
-        return device_owner_id(str(data["sn"]))
-    return str(payload.get("_execution_owner") or "")
-
-
-async def _broadcast(payload: dict[str, Any]) -> None:
-    owner = await asyncio.to_thread(_event_owner, payload)
-    if not owner:
-        return  # 无法确定归属的执行事件不能广播。
-    public = {k: v for k, v in payload.items() if k != "_execution_owner"}
-    text = json.dumps(public, ensure_ascii=False, default=str)
-    for ws, (token, uid) in list(_CLIENTS.items()):
-        try:
-            sess = await asyncio.to_thread(auth_store.session_of, token)
-            if not sess or sess.get("user_id") != uid:
-                _CLIENTS.pop(ws, None)
-                await ws.close(code=1008, reason="登录已失效")
-                continue
-            # "*" 用于不归任何账号的实体手机事件，发给所有已登录会话。
-            if owner == "*" or owner == uid:
-                await ws.send_text(text)
-        except Exception:
-            _CLIENTS.pop(ws, None)
+        owner = str((doc or {}).get("owner_user_id") or "")
+        return owner if not publisher or owner == publisher else ""
+    # Physical devices, unlike their execution history, are shared by authenticated users.
+    if sn and is_physical_device(sn):
+        return SHARED_DEVICE
+    if node_id:
+        return node_owner_id(node_id)
+    if sn:
+        return device_owner_id(sn)
+    return publisher
 
 
 def _reply(req_id: str, action: str, data: Any = None, *, code: int = 200, msg: str = "") -> dict[str, Any]:
@@ -148,34 +134,47 @@ def register_routes(app: Any) -> None:
             await websocket.close(code=1008, reason="请先登录")
             return
         uid = str(sess["user_id"])
-        _CLIENTS[websocket] = (token, uid)
+        dispatcher = _DISPATCHER
+        if dispatcher is None:
+            await websocket.close(code=1013, reason="实时通道暂不可用")
+            return
+        client = dispatcher.attach(websocket, token, uid)
+        writer = client.writer
         SLog.i(TAG, f"UI 连入 logged_in={bool(sess)}")
         try:
             while True:
                 raw = await websocket.receive_text()
+                sess = await asyncio.to_thread(auth_store.session_of, token)
+                if not dispatcher.contains(client):
+                    break
+                if not sess or str(sess.get("user_id") or "") != uid:
+                    closing = dispatcher.close(client, code=1008, reason="登录已失效")
+                    if closing is not None:
+                        await asyncio.shield(closing)
+                    break
                 try:
                     msg = json.loads(raw)
                 except json.JSONDecodeError:
-                    await websocket.send_text(json.dumps({"code": 400, "msg": "无效 JSON"}, ensure_ascii=False))
+                    await writer.send(json.dumps({"code": 400, "msg": "无效 JSON"}, ensure_ascii=False))
                     continue
                 if not isinstance(msg, dict):
                     continue
                 req_id = str(msg.get("req_id") or "")
                 action = str(msg.get("action") or msg.get("type") or "")
-                sess = await asyncio.to_thread(auth_store.session_of, token)
-                if not sess or str(sess.get("user_id") or "") != uid:
-                    await websocket.close(code=1008, reason="登录已失效")
-                    break
                 from mino_nexus.platform.identity import execution_user
                 with execution_user(uid):
                     result = await asyncio.to_thread(handle_action, action, msg, sess)
-                await websocket.send_text(json.dumps(
+                await writer.send(json.dumps(
                     _reply(req_id, action, result.get("data"), code=int(result.get("code") or 200), msg=str(result.get("msg") or "")),
                     ensure_ascii=False,
                 ))
         except WebSocketDisconnect:
             SLog.i(TAG, "UI 断开")
         except Exception as exc:
-            SLog.e(TAG, f"UI 连接异常: {type(exc).__name__}: {exc}")
+            if dispatcher.contains(client):
+                SLog.e(TAG, f"UI 连接异常: {type(exc).__name__}")
+                closing = dispatcher.close(client, code=1013, reason="实时消息发送暂不可用")
+                if closing is not None:
+                    await asyncio.shield(closing)
         finally:
-            _CLIENTS.pop(websocket, None)
+            dispatcher.detach(client)

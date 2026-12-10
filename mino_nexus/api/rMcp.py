@@ -11,14 +11,18 @@ import logging
 import hashlib
 import os
 import math
+import re
 from typing import Any
 
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, Response
 
 from mino_nexus.core.http_util import bearer
+from mino_nexus.core import mcp_sessions
 from mino_nexus.contract.retry import retry_hint
 from mino_nexus.core.bounded_workers import BoundedWorkers, WorkerDeadline, WorkerOverloaded
+from mino_nexus.core.wait_signals import WaitCapacity, WaitSignals
+from mino_nexus.api.observation_transport import ObservationDisconnected, until_disconnected
 from mino_nexus.assistant import store as assistant_store
 from mino_nexus.assistant.assistant_tools import all_tools, run_tool, tool_by_function_name
 
@@ -29,6 +33,8 @@ def function_name(tool_id: str) -> str:
 router = APIRouter(tags=["MCP"])
 
 PROTOCOL = "2025-03-26"
+_IDEMPOTENCY_META = "io.mino/idempotency-key"
+_IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{16,128}")
 
 _AUTH_WORKERS = BoundedWorkers("mcp-auth", max(4, int(os.environ.get("MINO_MCP_AUTH_WORKERS", "12") or 12)))
 _CONTROL_WORKERS = BoundedWorkers("mcp-control", max(4, int(os.environ.get("MINO_MCP_CONTROL_WORKERS", "8") or 8)))
@@ -43,6 +49,8 @@ _EVIDENCE_TOOLS = frozenset({
     "debug_case_status", "session_record", "session_events", "session_artifact", "session_screenshot",
 })
 _CANCEL_TOOLS = frozenset({"debug_case_cancel", "debug_case_close"})
+_ASYNC_WAIT_TOOLS = frozenset({"task_wait", "debug_case_wait"})
+_WAIT_ADMISSION = WaitSignals()
 
 
 def _dispatch_budget(msg):
@@ -90,11 +98,17 @@ def _worker_error(rid, exc):
     return result
 
 
-async def _dispatch_message(uid, msg, token_scope, *, probe=False):
+async def _dispatch_message(uid, msg, token_scope, *, probe=False, receive=None):
+    if not probe and _is_async_wait(msg):
+        try:
+            with _WAIT_ADMISSION.subscribe(uid):
+                operation = _handle_wait(uid, msg, token_scope)
+                return await until_disconnected(receive, operation) if receive is not None else await operation
+        except WaitCapacity:
+            return _worker_error(msg.get("id"), WorkerOverloaded("mcp-wait"))
     pool, timeout = _dispatch_budget(msg)
     # Labels are fixed categories, never caller-supplied arguments or tokens.
-    label = ("control" if pool is _CONTROL_WORKERS else "evidence" if pool is _EVIDENCE_WORKERS
-             else "cancel" if pool is _CANCEL_WORKERS else "tool")
+    label = pool.name.removeprefix("mcp-")
     try:
         if probe:
             return await pool.run(_handle, uid, msg, timeout=timeout, label=label)
@@ -119,8 +133,11 @@ def _context_usage(args, body):
             "external_agent_tokens": None}
 
 
-def _rpc_error(rid: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
+def _rpc_error(rid: Any, code: int, message: str, *, rejected: str = "") -> dict[str, Any]:
+    error = {"code": code, "message": message}
+    if rejected:
+        error["data"] = {"reason_code": rejected, "operation_started": False}
+    return {"jsonrpc": "2.0", "id": rid, "error": error}
 
 
 def _annotations(spec: dict[str, Any]) -> dict[str, Any]:
@@ -212,7 +229,7 @@ def _tools_payload() -> list[dict[str, Any]]:
 
 
 def _discovery_call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
-    from mino_nexus.assistant.tool_discovery import entry_tools, invocation, search
+    from mino_nexus.assistant.tool_discovery import invocation, search
     try:
         catalog = _catalog_payload()
         if name == "tool_search":
@@ -232,28 +249,33 @@ def _discovery_call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]
             return {"isError": "code" in data, "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
         target, arguments = invocation(catalog, args)
     except ValueError as exc:
-        code = str(exc)
-        err_body: dict[str, Any] = {
-            "code": code, "retryable": False,
-            "operation_executed": False,
-            "legal_arguments": entry_tools()[0]["inputSchema"] if name == "tool_search" else entry_tools()[1]["inputSchema"],
-            "example": {"name": "debug_case_wait"} if name == "tool_search" else {"name": "task_snapshot", "arguments": {"task_id": "<original-task-id>"}},
-            "hint": "按返回的合法范围修正参数；本次未执行，不是产品 FAIL 或永久 BLOCKED。",
-        }
-        if code == "tool_schema_changed" and isinstance(args.get("name"), str):
-            from mino_nexus.assistant.tool_discovery import SEARCH_BYTES, schema_hash
-            wanted = args["name"].replace(".", "_")
-            row = next((r for r in _catalog_payload() if r["name"] == wanted), None)
-            if row is not None:
-                refreshed = {"name": row["name"], "schema_hash": schema_hash(row), "inputSchema": row["inputSchema"]}
-                if len(json.dumps(refreshed, ensure_ascii=False).encode()) <= SEARCH_BYTES:
-                    err_body["refreshed_schema_hash"] = refreshed["schema_hash"]
-                    err_body["refreshed_input_schema"] = refreshed["inputSchema"]
-                    err_body["hint"] = "工具 schema 已更新，已附最新 schema_hash 与 inputSchema；核对参数后直接用新 schema_hash 重试，无需重搜。"
-        return {"isError": True, "content": [{"type": "text", "text": json.dumps(err_body, ensure_ascii=False)}]}
+        return _discovery_error(name, args, exc)
     # Resolve before tracked_mcp so the target's original binding and write gates apply.
     return _call(uid, target, arguments)
 
+
+def _discovery_error(name, args, exc):
+    from mino_nexus.assistant.tool_discovery import entry_tools
+
+    code = str(exc)
+    err_body: dict[str, Any] = {
+        "code": code, "retryable": False,
+        "operation_executed": False,
+        "legal_arguments": entry_tools()[0]["inputSchema"] if name == "tool_search" else entry_tools()[1]["inputSchema"],
+        "example": {"name": "debug_case_wait"} if name == "tool_search" else {"name": "task_snapshot", "arguments": {"task_id": "<original-task-id>"}},
+        "hint": "按返回的合法范围修正参数；本次未执行，不是产品 FAIL 或永久 BLOCKED。",
+    }
+    if code == "tool_schema_changed" and isinstance(args.get("name"), str):
+        from mino_nexus.assistant.tool_discovery import SEARCH_BYTES, schema_hash
+        wanted = args["name"].replace(".", "_")
+        row = next((r for r in _catalog_payload() if r["name"] == wanted), None)
+        if row is not None:
+            refreshed = {"name": row["name"], "schema_hash": schema_hash(row), "inputSchema": row["inputSchema"]}
+            if len(json.dumps(refreshed, ensure_ascii=False).encode()) <= SEARCH_BYTES:
+                err_body["refreshed_schema_hash"] = refreshed["schema_hash"]
+                err_body["refreshed_input_schema"] = refreshed["inputSchema"]
+                err_body["hint"] = "工具 schema 已更新，已附最新 schema_hash 与 inputSchema；核对参数后直接用新 schema_hash 重试，无需重搜。"
+    return {"isError": True, "content": [{"type": "text", "text": json.dumps(err_body, ensure_ascii=False)}]}
 
 def _call_forward(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     """转发工具的执行与回包。错误码与工具表那批保持一致，方便客户端统一处理。"""
@@ -351,7 +373,7 @@ def _rate_hint(body, data):
                 wait_hint={'seconds': delay, 'action': 'wait_then_retry_if_safe'})
 
 
-from mino_nexus.assistant.agent_task_runtime import tracked_mcp
+from mino_nexus.assistant.agent_task_runtime import tracked_mcp, tracked_mcp_wait
 
 
 @tracked_mcp
@@ -373,12 +395,35 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     profile = assistant_store.get_profile(uid)
     started = time.time()
     out = run_tool(spec, args if isinstance(args, dict) else {}, user_id=uid, profile=profile, surface="mcp")
+    return _format_call(uid, name, args, spec, out, started)
+
+
+@tracked_mcp_wait
+async def _call_wait(uid, name, args):
+    import time
+    from mino_nexus.assistant.assistant_tools import run_wait_tool
+
+    spec = await asyncio.to_thread(tool_by_function_name, name)
+    if (spec is None or str(spec.get("id", "")).replace(".", "_") not in _ASYNC_WAIT_TOOLS
+            or spec.get("risk") != "read" or "mcp" not in (spec.get("surfaces") or ["mcp"])):
+        return {"isError": True, "content": [{"type": "text", "text": f"没有这个工具：{name}"}]}
+    started = time.time()
+    out = await run_wait_tool(spec, args, user_id=uid)
+    return await asyncio.to_thread(_format_call, uid, name, args, spec, out, started)
+
+
+def _format_call(uid, name, args, spec, out, started):
+    import time
+
     code = "" if out.ok else _error_code(out.status)
     body = {"ok": out.ok, "summary": out.summary, "data": out.data}
     if code:
         body["code"] = code
         body["retryable"] = code in {"conflict", "rate_limited"} or (code == "result_uncertain" and spec.get("risk") == "read")
         body["hint"] = _error_hint(code)
+    if isinstance(out.data, dict) and out.data.get("reason_code") == "mcp_request_identity_conflict":
+        body.update(code="mcp_request_identity_conflict", retryable=False, operation_started=False,
+                    hint="此标识已绑定原参数；核对原操作回执，不要改参数后重试")
     if out.status == 422:
         body['parameter_contract'] = _compact_schema(spec.get('params_schema') or {})
         body['business_verdict'] = 'not_evaluated'
@@ -471,13 +516,83 @@ def _handle(uid: str, msg: dict[str, Any]) -> dict[str, Any] | None:
     return _rpc_error(rid, -32601, f"不支持的方法 {method}")
 
 
+def _owned_call_scope(msg, token_scope):
+    strict = token_scope.startswith("session:")
+    rid = msg.get("id")
+    mutation_scope = f"mcp:{token_scope}:{rid}"
+    if strict:
+        # JSON-RPC string and numeric identifiers are distinct.
+        mutation_scope = f"mcp:{token_scope}:{hashlib.sha256(json.dumps(rid).encode()).hexdigest()}"
+    params = msg.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    if (msg.get("method") == "tools/call" and type(rid) in (str, int)
+            and isinstance(meta, dict) and _IDEMPOTENCY_META in meta):
+        key = meta[_IDEMPOTENCY_META]
+        if not isinstance(key, str) or not _IDEMPOTENCY_KEY.fullmatch(key):
+            return _rpc_error(rid, -32602, "MCP 写入幂等标识格式无效", rejected="mcp_idempotency_key_invalid")
+        mutation_scope = "mcp:request:" + hashlib.sha256(key.encode()).hexdigest()
+        strict = True
+    return mutation_scope, strict
+
+
 def _handle_owned(uid: str, msg: dict, token_scope: str):
     from mino_nexus.platform.identity import execution_user
     from mino_nexus.platform.llm import dispatch_log
+
+    scope = _owned_call_scope(msg, token_scope)
+    if isinstance(scope, dict):
+        return scope
+    mutation_scope, strict = scope
     with execution_user(uid):
-        token = dispatch_log.bind(assistant_mutation_scope=f"mcp:{token_scope}:{msg.get('id')}")
+        token = dispatch_log.bind(assistant_mutation_scope=mutation_scope, assistant_mcp_bound_write=strict)
         try:
             return _handle(uid, msg)
+        finally:
+            dispatch_log.reset(token)
+
+
+def _is_async_wait(msg):
+    if msg.get("jsonrpc") != "2.0" or msg.get("method") != "tools/call" or type(msg.get("id")) not in (str, int):
+        return False
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return False
+    name, arguments = params.get("name"), params.get("arguments", {})
+    if not isinstance(name, str) or not isinstance(arguments, dict):
+        return False
+    candidate = arguments.get("name") if name == "tool_invoke" else name
+    return isinstance(candidate, str) and function_name(candidate) in _ASYNC_WAIT_TOOLS
+
+
+def _resolve_wait_invocation(args):
+    from mino_nexus.assistant.tool_discovery import invocation
+
+    try:
+        return invocation(_catalog_payload(), args)
+    except ValueError as exc:
+        return _discovery_error("tool_invoke", args, exc)
+
+
+async def _handle_wait(uid, msg, token_scope):
+    from mino_nexus.platform.identity import execution_user
+    from mino_nexus.platform.llm import dispatch_log
+
+    scope = _owned_call_scope(msg, token_scope)
+    if isinstance(scope, dict):
+        return scope
+    mutation_scope, strict = scope
+    params = msg["params"]
+    name, arguments = params["name"], params.get("arguments", {})
+    rid = msg["id"]
+    with execution_user(uid):
+        token = dispatch_log.bind(assistant_mutation_scope=mutation_scope, assistant_mcp_bound_write=strict)
+        try:
+            if name == "tool_invoke":
+                resolved = await asyncio.to_thread(_resolve_wait_invocation, arguments)
+                if isinstance(resolved, dict):
+                    return {"jsonrpc": "2.0", "id": rid, "result": resolved}
+                name, arguments = resolved
+            return {"jsonrpc": "2.0", "id": rid, "result": await _call_wait(uid, name, arguments)}
         finally:
             dispatch_log.reset(token)
 
@@ -494,13 +609,19 @@ def _unauthorized(request: Request, invalid: bool) -> JSONResponse:
         challenge += ', error="invalid_token", error_description="The access token is invalid or expired"'
         detail = "令牌无效或已过期"
     return JSONResponse(
-        {"detail": detail},
+        {"detail": detail, "reason_code": "auth_required", "operation_started": False},
         status_code=401,
         headers={"WWW-Authenticate": challenge, "Cache-Control": "no-store"},
     )
 
 
-async def _authenticate(request: Request, authorization: str) -> tuple[str, bool] | JSONResponse:
+def _session_unavailable() -> JSONResponse:
+    return JSONResponse({"detail": "MCP 会话服务暂不可用", "reason_code": "mcp_session_unavailable",
+                         "operation_started": False, "retryable": True}, status_code=503,
+                        headers={"Retry-After": "2", "Cache-Control": "no-store"})
+
+
+async def _authenticate(request: Request, authorization: str) -> tuple[str, bool, str] | JSONResponse:
     try:
         return await _authenticate_token(request, authorization)
     except (WorkerDeadline, WorkerOverloaded) as exc:
@@ -511,26 +632,26 @@ async def _authenticate(request: Request, authorization: str) -> tuple[str, bool
                             headers={"Retry-After": "2", "Cache-Control": "no-store"})
 
 
-async def _authenticate_token(request: Request, authorization: str) -> tuple[str, bool] | JSONResponse:
+async def _authenticate_token(request: Request, authorization: str) -> tuple[str, bool, str] | JSONResponse:
     from mino_nexus.platform import mcp_oauth
 
     raw = bearer(authorization)
     if not raw:
         return _unauthorized(request, False)
     if raw.startswith("mino_probe_") and await _AUTH_WORKERS.run(assistant_store.resolve_probe_token, raw, timeout=10, label="probe-auth"):
-        return "system:probe", True
+        return "system:probe", True, ""
     if raw.startswith("mino_oat_"):
         try:
-            uid = await _AUTH_WORKERS.run(
-                mcp_oauth.resolve_access_token, raw, mcp_oauth.canonical_resource(str(request.base_url)),
+            uid, family = await _AUTH_WORKERS.run(
+                mcp_oauth.resolve_access_token_identity, raw, mcp_oauth.canonical_resource(str(request.base_url)),
                 timeout=10, label="oauth-auth",
             )
         except mcp_oauth.OAuthPage:
             return _unauthorized(request, True)
-        return (uid, False) if uid else _unauthorized(request, True)
+        return (uid, False, "oauth:" + family) if uid and family else _unauthorized(request, True)
     if raw.startswith("mino_mcp_"):
         uid = await _AUTH_WORKERS.run(assistant_store.resolve_mcp_token, raw, timeout=10, label="token-auth")
-        return (uid, False) if uid else _unauthorized(request, True)
+        return (uid, False, "manual:" + hashlib.sha256(raw.encode()).hexdigest()) if uid else _unauthorized(request, True)
     return _unauthorized(request, True)
 
 
@@ -544,18 +665,32 @@ async def mcp_post(request: Request, authorization: str = Header(default="")):
     auth = await _authenticate(request, authorization)
     if isinstance(auth, JSONResponse):
         return auth
-    uid, probe = auth
+    uid, probe, grant = auth
     requested_version = request.headers.get("mcp-protocol-version")
     if requested_version and requested_version != PROTOCOL:
-        return JSONResponse({"detail": f"仅支持 MCP {PROTOCOL}"}, status_code=400)
+        return JSONResponse({"detail": f"仅支持 MCP {PROTOCOL}",
+                             "reason_code": "mcp_protocol_version_unsupported",
+                             "operation_started": False}, status_code=400)
+    session = request.headers.get(mcp_sessions.HEADER)
+    if session is not None:
+        try:
+            valid_session = not probe and await asyncio.to_thread(mcp_sessions.matches, session, uid, grant)
+        except (OSError, RuntimeError, ValueError):
+            return _session_unavailable()
+        if not valid_session:
+            return JSONResponse({"detail": "MCP 会话已失效，请重新 initialize",
+                                 "reason_code": "mcp_session_invalid", "operation_started": False}, status_code=404)
+    scope = ("session:" + hashlib.sha256(session.encode()).hexdigest()) if session else (
+        hashlib.sha256(bearer(authorization).encode()).hexdigest())
     try:
         body = await request.json()
     except Exception:
-        return JSONResponse(_rpc_error(None, -32700, "不是合法 JSON"), status_code=400)
+        return JSONResponse(_rpc_error(None, -32700, "不是合法 JSON", rejected="mcp_parse_error"), status_code=400)
     if isinstance(body, list) and not body:
-        return JSONResponse(_rpc_error(None, -32600, "请求批次不能为空"), status_code=400)
+        return JSONResponse(_rpc_error(None, -32600, "请求批次不能为空", rejected="mcp_invalid_request"), status_code=400)
     items = body if isinstance(body, list) else [body]
     out = []
+    initialized = False
     for msg in items:
         if not isinstance(msg, dict):
             out.append(_rpc_error(None, -32600, "无效请求"))
@@ -566,13 +701,26 @@ async def mcp_post(request: Request, authorization: str = Header(default="")):
             else:
                 out.append(await _dispatch_message(uid, msg, "", probe=True))
             continue
-        scope = hashlib.sha256(bearer(authorization).encode()).hexdigest()
-        res = await _dispatch_message(uid, msg, scope)
+        try:
+            res = await _dispatch_message(uid, msg, scope, receive=request.receive)
+        except ObservationDisconnected:
+            return Response(status_code=499)
         if res is not None:
             out.append(res)
+            initialized |= msg.get("method") == "initialize" and "result" in res
     if not out:
         return Response(status_code=202)
-    return JSONResponse(out if isinstance(body, list) else out[0])
+    headers = {}
+    if initialized:
+        try:
+            headers[mcp_sessions.HEADER] = session or await asyncio.to_thread(mcp_sessions.issue, uid, grant)
+        except (OSError, RuntimeError, ValueError):
+            # Only a purely initializing response can truthfully say no operation
+            # started; batched calls may already have returned their own receipts.
+            if len(items) == 1:
+                return _session_unavailable()
+        headers["Cache-Control"] = "no-store"
+    return JSONResponse(out if isinstance(body, list) else out[0], headers=headers)
 
 
 @router.get("/mcp")

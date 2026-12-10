@@ -82,7 +82,7 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
                 raise ValueError("task_not_found")
             doc = deepcopy(run.payload or {})
             if doc.get("resource_resolution"):
-                return run_store.to_task_json(doc)
+                return run_store.to_task_json(doc, db=db)
             if run_store.task_is_live(doc) or not run.finished_at:
                 raise ValueError("task_still_running")
             indexed = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=actor).all()

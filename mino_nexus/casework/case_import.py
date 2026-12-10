@@ -34,9 +34,9 @@ def _require_project(project_id: str) -> dict[str, Any]:
     return row
 
 
-def list_project_requirements(project_id: str) -> list[dict[str, Any]]:
+def list_project_requirements(project_id: str, *, db=None) -> list[dict[str, Any]]:
     from mino_nexus.resources.requirement_store import listing
-    return listing(project_id)
+    return listing(project_id, db=db)
 
 
 def _requirement_id_ok(value: str) -> bool:

@@ -553,28 +553,15 @@ def main(argv: list[str] | None = None) -> int:
     from mino_nexus.core.paths import get_app_data_dir
     get_app_data_dir()
 
-    from mino_nexus.core.platform_runtime import file_lock
-    try:
-        with file_lock(get_app_data_dir() / ".nexus-server.lock", blocking=False):
-            return _serve(args)
-    except BlockingIOError:
-        SLog.e(TAG, "另一个 Nexus 进程正在使用此数据目录，拒绝并发启动")
-        return 1
+    return _serve(args)
 
 
 def _serve(args) -> int:
     import uvicorn
 
-    from mino_nexus.catalog import registry as catalog
     from mino_nexus.core.mdns import public_urls, set_bind
 
     set_bind(args.host, args.port)
-
-    health = catalog.health_summary()
-    errs = catalog.list_load_errors()
-    SLog.i(TAG, f"能力目录: {health}")
-    for e in errs:
-        SLog.e(TAG, f"目录加载错误 {e.kind} {e.path}: {e.message}")
 
     try:
         import pypdf  # noqa: F401
@@ -591,9 +578,12 @@ def _serve(args) -> int:
         SLog.i(TAG, f"  UI → {endpoints['ui_ws_url']}    Scout → {endpoints['node_ws_url']}")
     else:
         SLog.w(TAG, "未配置有效的 MINO_NEXUS_PUBLIC_URL，不提供推测的客户端入口")
-    server = uvicorn.Server(uvicorn.Config("mino_nexus.app:app", host=args.host, port=args.port, log_level="warning"))
+    # Uvicorn closes established WebSockets with 1012 before entering ASGI
+    # lifespan shutdown; bound the wait for remaining request tasks separately.
+    server = uvicorn.Server(uvicorn.Config("mino_nexus.app:app", host=args.host, port=args.port,
+        log_level="warning", lifespan="on", timeout_graceful_shutdown=25))
     server.run()
-    return 0
+    return 0 if server.started else 1
 
 
 if __name__ == "__main__":

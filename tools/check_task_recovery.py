@@ -11,6 +11,93 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def check_related_progress(tasks, session_scope):
+    from sqlalchemy import event
+    from hardening_fixture import AT, task
+    from mino_nexus.contract.agent_workflow import transition
+    from mino_nexus.core.database import engine
+    from mino_nexus.core.protocol import execution_digest
+    from mino_nexus.models.agent_task import AgentTask
+    from mino_nexus.models.agent_workflow import AgentWorkflow
+    from mino_nexus.models.run import AppRegressionRun
+
+    owner, foreign = 'fixture-owner', 'other-owner'
+    task_id = 'related-progress'
+    tasks.create(owner, task_id, 'Read original progress')
+    snapshots = {}
+
+    def seed(db, workflow_owner, workflow_id, case_owners):
+        units = [f'C{index}' for index in range(1, len(case_owners) + 1)]
+        state, _ = transition(None, 'init', workflow_id, {
+            'scope': f'Source of {workflow_id}', 'project_id': 'fixture-project',
+            'source_read_id': f'{workflow_id}-source', 'source': {'kind': 'file', 'reference': 'offline', 'content_hash': 'b' * 64},
+            'expected_units': units, 'target_matrix': [{'case_ids': units, 'app_id': 'fixture-app',
+                'platform': 'android', 'environment': 'test', 'surface': '', 'build': ''}]}, AT)
+        for index, (unit, recorded_owner) in enumerate(zip(units, case_owners), 1):
+            receipt_id = f'{workflow_id}-{unit}'
+            doc = task(receipt_id, case_id=unit)
+            # The owner in the durable run row, not merely its copied JSON, decides visibility.
+            doc['owner_user_id'] = workflow_owner
+            doc['workflow_binding']['workflow_id'] = workflow_id
+            doc['workflow_binding']['source_read_id'] = state['source_read_id']
+            case = doc['cases'][0]
+            contract = case['execution_contract']
+            contract.update(doc['workflow_binding'])
+            fingerprint = execution_digest(contract)
+            case['contract_hash'] = case['execution_evidence']['contract_hash'] = fingerprint
+            case['test_report']['context']['contract_hash'] = fingerprint
+            state.setdefault('task_contexts', {})[receipt_id] = {'sequence': index, 'admitted_at': AT,
+                'executions': [{'unit': unit, 'sn': case['sn'], 'target_id': case['execution_target_id'],
+                    'target': contract['target'], 'contract_hash': fingerprint, 'script_commit': case['revision']}]}
+            db.add(AppRegressionRun(run_id=receipt_id, owner_user_id=recorded_owner, status='done', payload=doc))
+        db.add(AgentWorkflow(owner_user_id=workflow_owner, workflow_id=workflow_id, state=state, revision=0, updated_at=AT))
+        snapshots[(workflow_owner, workflow_id)] = deepcopy(state)
+
+    with session_scope() as db:
+        seed(db, owner, 'reference-flow', [owner, owner])
+        seed(db, owner, 'dependency-flow', [foreign])
+        seed(db, owner, 'own-scope', [owner])
+        seed(db, foreign, 'foreign-flow', [foreign])
+
+    reference = {'kind': 'workflow', 'id': 'reference-flow', 'relation': 'reference'}
+    dependency = {'kind': 'workflow', 'id': 'dependency-flow', 'relation': 'dependency'}
+    scope = {'kind': 'workflow', 'id': 'own-scope', 'relation': 'scope'}
+    foreign_ref = {'kind': 'workflow', 'id': 'foreign-flow', 'relation': 'reference'}
+    checkouts = []
+
+    def checkout(*args):
+        checkouts.append(1)
+
+    for links, scoped in (([reference, foreign_ref, dependency], False),
+                          ([scope, reference, dependency, foreign_ref], True),
+                          ([foreign_ref, dependency, reference, scope], True)):
+        with session_scope() as db:
+            row = db.get(AgentTask, (owner, task_id))
+            row.state = {**row.state, 'links': links}
+        checkouts.clear()
+        event.listen(engine, 'checkout', checkout)
+        try:
+            model = tasks.get(owner, task_id)['presentation']
+        finally:
+            event.remove(engine, 'checkout', checkout)
+        assert len(checkouts) == 1, 'Projection opened a nested connection'
+        related = {item['workflow_id']: item for item in model['related_workflows']}
+        assert set(related) == {'reference-flow', 'dependency-flow'}
+        assert related['reference-flow']['scope'] == 'Source of reference-flow'
+        assert related['reference-flow']['relation'] == 'reference'
+        assert related['reference-flow']['business_progress']['formal_case_verdicts'] == 2
+        assert related['dependency-flow']['relation'] == 'dependency'
+        assert related['dependency-flow']['business_progress']['formal_case_verdicts'] == 0
+        assert related['dependency-flow']['business_progress']['dispatch_accepted'] == 1
+        assert len(model['workflows']) == int(scoped)
+        if scoped:
+            assert model['workflows'][0]['business_progress']['formal_case_verdicts'] == 1
+        else:
+            assert model['scope'] == 'Read original progress' and not model['activities']
+    with session_scope() as db:
+        assert all(db.get(AgentWorkflow, key).state == expected for key, expected in snapshots.items())
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='mino-task-recovery-') as root:
         os.environ['MINO_NEXUS_DATA_DIR'] = root
@@ -141,6 +228,8 @@ def main():
             audit = next(e for e in events if e['event_id'] == 'operator-correction')
             assert audit['previous_configuration']['intent'] == 'execute_only'
             assert any(e['kind'] == 'unlink' for e in events)
+        check_related_progress(tasks, session_scope)
+        print('PASS: owner-scoped related workflow progress; reference-only/dependency-only projection; link-order isolation; one SQLite checkout')
         print('PASS: audited CAS/idempotent mode correction; source/scope/active-call preservation; authoring recovery; read-only isolation; reference coverage exclusion; non-destructive unlink; HTTP and MCP schemas')
         print('Disposable fixtures only; no business task or device execution.')
 

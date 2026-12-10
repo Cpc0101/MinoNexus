@@ -71,3 +71,16 @@ class OauthToken(Base):
     revoked = Column(Boolean, nullable=False, default=False)
     created_at = Column(Integer, nullable=False, default=0)
     last_used_at = Column(Integer, nullable=False, default=0)
+
+
+class OauthRefreshRotation(Base):
+    """Temporary hash-only binding of a predecessor to its committed successors."""
+
+    __tablename__ = "oauth_refresh_rotations"
+
+    predecessor_hash = Column(String, primary_key=True)
+    nonce = Column(String, nullable=False)
+    rotated_at = Column(Integer, nullable=False)
+    expires_at = Column(Integer, nullable=False, index=True)
+    access_hash = Column(String, nullable=False)
+    refresh_hash = Column(String, nullable=False)

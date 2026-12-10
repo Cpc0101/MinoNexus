@@ -13,11 +13,13 @@ import uuid
 from typing import Any, Optional
 
 from mino_nexus.core.database import session_scope
+from mino_nexus.core.token_usage import TokenUsage
 
 BIND_CODE_TTL = 600
 MCP_TOKEN_PREFIX = "mino_mcp_"
 ASSISTANT_TOKEN_PREFIX = "mino_ast_"
 TOKEN_PREFIXES = (MCP_TOKEN_PREFIX, ASSISTANT_TOKEN_PREFIX)
+_token_usage = TokenUsage()
 
 
 def is_api_token(value: str) -> bool:
@@ -449,6 +451,10 @@ def add_subscription(sub: dict[str, Any]) -> int:
     from mino_nexus.models.assistant import AssistantSubscription
 
     with session_scope() as db:
+        workflow_event = sub.get("kind") == "workflow_event"
+        if workflow_event:
+            from sqlalchemy import text
+            db.execute(text("BEGIN IMMEDIATE"))
         row = (
             db.query(AssistantSubscription)
             .filter(
@@ -459,10 +465,10 @@ def add_subscription(sub: dict[str, Any]) -> int:
                 AssistantSubscription.channel == sub.get("channel", ""),
                 AssistantSubscription.node_id == sub.get("node_id", ""),
                 AssistantSubscription.sender_id == sub.get("sender_id", ""),
-                AssistantSubscription.reply_ctx == dict(sub.get("reply_ctx") or {}),
-                (AssistantSubscription.status == "active") if sub.get("kind") != "workflow_event" else True,
+                True if workflow_event else AssistantSubscription.reply_ctx == dict(sub.get("reply_ctx") or {}),
+                True if workflow_event else AssistantSubscription.status == "active",
             )
-            .first()
+            .order_by(AssistantSubscription.id).first()
         )
         if row is not None:
             return row.id
@@ -607,7 +613,7 @@ def resolve_api_token(token: str) -> Optional[str]:
         row = db.query(AssistantMcpToken).filter(AssistantMcpToken.token_hash == _hash_token(token)).first()
         if row is None or row.revoked or row.kind not in ("mcp", "assistant"):
             return None
-        row.last_used_at = _now()
+        _token_usage.observe(row.token_hash, row.last_used_at, _now())
         return row.user_id
 
 
@@ -615,6 +621,12 @@ def resolve_mcp_token(token: str) -> Optional[str]:
     if not str(token or "").startswith(MCP_TOKEN_PREFIX):
         return None
     return resolve_api_token(token)
+
+
+def flush_token_usage():
+    from mino_nexus.models.assistant import AssistantMcpToken
+
+    _token_usage.flush(AssistantMcpToken.__table__)
 
 
 def ensure_assistant_token(user_id: str) -> str:
