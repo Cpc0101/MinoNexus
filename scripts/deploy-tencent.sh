@@ -147,7 +147,14 @@ PUBLIC_URL
 
 # A host-side nginx reaches the loopback-published container port through its bridge.
 # Honor an explicit operator allow-list; never trust an entire subnet or arbitrary XFF.
-proxy_ips=${MINO_PROXY_IPS:-$(sed -n 's/^MINO_PROXY_IPS=//p' .env.next | tail -n 1)}
+proxy_ips=${MINO_PROXY_IPS:-}
+if [ -z "$proxy_ips" ]; then
+  proxy_ips=$(sed -n 's/^MINO_PROXY_IPS=//p' .env.next | tail -n 1)
+  # Migrate the legacy wildcard to exact bridge peers rather than carrying it forward.
+  case "$proxy_ips" in
+    '*'|'"*"'|"'*'") proxy_ips="" ;;
+  esac
+fi
 if [ -z "$proxy_ips" ]; then
   gateway=$(docker network inspect mino-production_default --format '{{range .IPAM.Config}}{{if .Gateway}}{{println .Gateway}}{{end}}{{end}}' 2>/dev/null | paste -sd, - || true)
   test -n "$gateway" || { echo 'First deployment requires MINO_PROXY_IPS (exact host proxy peer addresses)' >&2; exit 1; }
