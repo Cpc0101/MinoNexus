@@ -242,6 +242,7 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
     if retry and resource_request.get("scout_session_id") != sid:
         return {"status": "blocked", "reason_code": "dynamic_account_retry_claim_mismatch",
                 "execution_started": "no", "summary": "原重排队尝试没有匹配的本地认领，未派发"}
+    baseline_pg = str(getattr(node, "scout_process_generation", "") or "")
     context = {
         "resource_request": resource_request,
         "quality_binding": {key: value for key, value in (doc.get('quality_binding') or {}).items() if key != 'case_revisions'},
@@ -249,6 +250,7 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
         "app_id": app_id, "project_id": project_id, "package": package,
         "provider_id": provider_id, "env_profile": ctx.env_profile, "env_surface": ctx.env_surface,
         "attempt_deadline_at": case.get("attempt_deadline_at") or 0,
+        **({"baseline_process_generation": baseline_pg} if baseline_pg else {}),
         **({"dynamic_account_requeue": True} if dynamic_requeue else {}),
         **({P.SCRIPT_STORE_KEY: retry[P.SCRIPT_STORE_KEY], "dynamic_predecessor": retry["previous_session_id"]} if retry else {}),
         **({"scout_admission_deadline_at": admission_deadline, "scoped_store": True,

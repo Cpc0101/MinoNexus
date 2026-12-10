@@ -1,0 +1,65 @@
+id: task.receipt_closure.submit
+title: "Submit manual receipt closure evidence"
+description: "Submit audited stop and external-write findings for an attempt whose Scout receipt verification timed out. Does not replay execution or release resources until approved."
+route: POST /case-runner/tasks/{task_id}/receipt-closures/{session_id}
+risk: write
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    task_id:
+      type: string
+      minLength: 1
+    session_id:
+      type: string
+      minLength: 1
+    attempt_id:
+      type: string
+      minLength: 1
+      maxLength: 200
+    evidence:
+      type: object
+      additionalProperties: false
+      properties:
+        stop_ref:
+          type: string
+          minLength: 3
+          maxLength: 500
+        stop_finding:
+          type: string
+          minLength: 3
+          maxLength: 2000
+        write_ref:
+          type: string
+          minLength: 3
+          maxLength: 500
+        write_finding:
+          type: string
+          minLength: 3
+          maxLength: 2000
+        write_outcome:
+          type: string
+          enum:
+          - no_write
+          - committed
+          - not_committed
+          - mixed_resolved
+      required:
+      - stop_ref
+      - stop_finding
+      - write_ref
+      - write_finding
+      - write_outcome
+  required:
+  - task_id
+  - session_id
+  - attempt_id
+  - evidence
+param_resolvers: {}
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

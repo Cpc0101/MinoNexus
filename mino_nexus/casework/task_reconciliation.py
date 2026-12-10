@@ -54,7 +54,8 @@ def snapshot(task_id, *, offset=0, limit=20):
                 'summary': _pick(summary, ('sealed', 'execution_started', 'execution_stopped', 'browser_closed',
                     'scout_process_generation', 'last_event_seq', 'reason_code', 'failure_stage')),
                 'context': _pick(context, ('scoped_store', 'record_store_id', 'submission_fence',
-                    'legacy_never_submitted', 'legacy_submission_generation', 'receipt_verification')),
+                    'legacy_never_submitted', 'legacy_submission_generation', 'baseline_process_generation',
+                    'receipt_verification')),
                 'resource_request': _pick(context.get('resource_request') or {}, (
                     'attempt_id', 'execution_unit_id', 'resource_epochs', 'sn', 'run_id')),
                 'release_evidence_confirmed': records.release_evidence_confirmed(value),

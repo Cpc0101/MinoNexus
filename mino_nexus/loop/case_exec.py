@@ -636,7 +636,34 @@ def _run_case_list_owned(*, run_id, package, playbook, provider_id, cases, doc, 
             )
         except Exception as exc:
             import traceback
+            from mino_nexus.core.sqlite_failure import is_contention
 
+            sid = str(case.get("report_run_id") or case.get("session_id") or "")
+            open_scout_record = False
+            if sid:
+                try:
+                    from mino_nexus.resources import scout_record_store as scout_records
+                    existing = scout_records.get(sid)
+                    open_scout_record = bool(existing and existing.get("status") not in scout_records.TERMINAL)
+                except Exception:
+                    open_scout_record = is_contention(exc)
+            if is_contention(exc):
+                SLog.w(TAG, f"case {cid} run={run_id} deferred on SQLite contention: {type(exc).__name__}")
+                if open_scout_record:
+                    result = {"execution_pending": True, "resources_owned_by_exit": True}
+                try:
+                    from mino_nexus.resources.run_reconciliation import schedule
+                    schedule(run_id)
+                except Exception:
+                    pass
+                raise
+            if open_scout_record:
+                reason = f"{type(exc).__name__}: {exc}"[:240] or "执行异常"
+                SLog.w(TAG, f"case {cid} run={run_id} kept pending with open scout record after error: {reason}")
+                from mino_nexus.resources.run_reconciliation import schedule
+                schedule(run_id)
+                result = {"execution_pending": True, "resources_owned_by_exit": True}
+                return result
             reason = f"{type(exc).__name__}: {exc}"[:240] or "执行异常"
             SLog.e(TAG, f"case {cid} run={run_id} crashed: {reason}\n{traceback.format_exc()}")
             run_store.patch_case(

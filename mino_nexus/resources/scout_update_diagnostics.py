@@ -24,14 +24,15 @@ def _detail_owner(owner, sess):
 
 def _occupancy(db, node_id, sess, *, allow_details=True):
     from mino_nexus.resources.device_admission import _recorded_target, target_is_reserved, resource_group, _reservation_in_group
-    details, own_count, hidden, found = [], 0, False, False
+    from mino_nexus.resources.scout_updates import is_timed_out_cancelled_receipt_only
+    details, ignored_timed_out, own_count, hidden, found = [], [], 0, False, False
     reserved = db.query(DeviceReservation.run_id)
     runs = db.query(AppRegressionRun).filter(
         (AppRegressionRun.status == "running") | AppRegressionRun.run_id.in_(reserved))
     complete = True
     try:
         for run in runs.order_by(AppRegressionRun.run_id).yield_per(100):
-            payload, hit, groups, overflow, group_gaps = run.payload or {}, False, set(), False, set()
+            payload, hit, skipped_timed_out, groups, overflow, group_gaps = run.payload or {}, False, False, set(), False, set()
             for sn in payload.get("sns") or [payload.get("sn") or run.sn]:
                 if not (target_is_reserved(payload, sn) or run.status not in {"running", "queued"}):
                     continue
@@ -39,6 +40,16 @@ def _occupancy(db, node_id, sess, *, allow_details=True):
                 if target.get("node_id") != node_id:
                     continue
                 if not hit:
+                    if is_timed_out_cancelled_receipt_only(db, run, node_id):
+                        skipped_timed_out = True
+                        if allow_details and _detail_owner(run.owner_user_id, sess) and len(ignored_timed_out) < DETAIL_LIMIT:
+                            ignored_timed_out.append({
+                                "kind": "timed_out_cancelled_receipt",
+                                "run_id": run.run_id,
+                                "run_status": run.status,
+                                "remediation": "manual_receipt_closure",
+                            })
+                        break
                     found = True
                     if allow_details and _detail_owner(run.owner_user_id, sess):
                         own_count += 1
@@ -57,7 +68,7 @@ def _occupancy(db, node_id, sess, *, allow_details=True):
                     else:
                         overflow = True
                         group_gaps.add("target_group_limit")
-            if not hit:
+            if skipped_timed_out or not hit:
                 continue
             if not allow_details or not _detail_owner(run.owner_user_id, sess):
                 continue
@@ -92,10 +103,13 @@ def _occupancy(db, node_id, sess, *, allow_details=True):
                                 "task_id": task.task_id, "operation_id": task.operation_id, "state": task.state})
     except Exception:
         complete = False
-    return {"blocked": found, "complete": complete, "owned_count_complete": complete, "owned_blocker_count": own_count,
-            "count_scope": "detail-authorized run/task records, not reservations or hidden occupancy",
-            "owned_details_truncated": own_count > len(details), "details": details,
-            "hidden_details_present": hidden if hidden or complete else None, "hidden_blocker_count": "not_disclosed"}
+    out = {"blocked": found, "complete": complete, "owned_count_complete": complete, "owned_blocker_count": own_count,
+           "count_scope": "detail-authorized run/task records, not reservations or hidden occupancy",
+           "owned_details_truncated": own_count > len(details), "details": details,
+           "hidden_details_present": hidden if hidden or complete else None, "hidden_blocker_count": "not_disclosed"}
+    if ignored_timed_out:
+        out["ignored_timed_out_receipts"] = ignored_timed_out
+    return out
 
 
 def diagnose(node_id, sess, opid=""):

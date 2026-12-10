@@ -1,0 +1,36 @@
+id: task.receipt_closure.approve
+title: "Approve manual receipt closure"
+description: "Approve a pending manual receipt closure after verifying stop and external-write evidence. Closes the timed-out Scout record tombstone and releases fenced resources atomically without replaying the attempt."
+route: POST /case-runner/tasks/{task_id}/receipt-closures/{session_id}/approve
+risk: write
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    task_id:
+      type: string
+      minLength: 1
+    session_id:
+      type: string
+      minLength: 1
+    review_id:
+      type: string
+      pattern: '^[a-f0-9]{32}$'
+    stopped:
+      type: boolean
+    writes_resolved:
+      type: boolean
+  required:
+  - task_id
+  - session_id
+  - review_id
+  - stopped
+  - writes_resolved
+param_resolvers: {}
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true

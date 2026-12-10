@@ -217,6 +217,43 @@ def cancel(node_id, opid, *, owner=None):
         return public(row)
 
 
+def is_timed_out_cancelled_receipt_only(db, run, node_id: str) -> bool:
+    """Return True when a cancelled running task only has timed-out Scout receipts on node_id.
+
+    Resource isolation and reservations stay intact until closed via manual receipt
+    closure or late receipt recovery, but such stranded receipts must not deadlock
+    Scout maintenance upgrades; Scout still enforces local busy checks on submit.
+    """
+    payload = run.payload if isinstance(run.payload, dict) else {}
+    if run.status != "running" or not payload.get("cancel_requested"):
+        return False
+    from mino_nexus.models.scout_record import ScoutRecord
+    from mino_nexus.resources.device_admission import _recorded_target
+    from mino_nexus.resources.scout_receipt_verification import active as active_verification
+    from mino_nexus.resources.scout_record_store import TERMINAL as RECORD_TERMINAL
+
+    rows = db.query(ScoutRecord).filter_by(
+        task_id=run.run_id, owner_user_id=run.owner_user_id, node_id=node_id
+    ).all()
+    open_rows = [row for row in rows if row.status not in RECORD_TERMINAL]
+    if not open_rows:
+        return False
+    if not all(active_verification(row.context).get("state") == "timed_out" for row in open_rows):
+        return False
+    timed_out_sessions = {row.session_id for row in open_rows}
+    for case in payload.get("cases") or []:
+        if not isinstance(case, dict):
+            continue
+        sn = str(case.get("sn") or payload.get("sn") or run.sn or "")
+        if _recorded_target(db, payload, sn).get("node_id") != node_id:
+            continue
+        status = str(case.get("status") or "pending")
+        sid = str(case.get("report_run_id") or case.get("session_id") or "")
+        if status in {"pending", "queued", "accepted", "running"} and sid not in timed_out_sessions:
+            return False
+    return True
+
+
 def occupancy(db, node_id, owner="", *, first_only=False):
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.models.device_reservation import DeviceReservation
@@ -225,12 +262,21 @@ def occupancy(db, node_id, owner="", *, first_only=False):
     reserved = db.query(DeviceReservation.run_id)
     rows = db.query(AppRegressionRun).filter(
         (AppRegressionRun.status == "running") | AppRegressionRun.run_id.in_(reserved))
-    items, blocked, hidden = [], False, False
+    items, ignored_timed_out, blocked, hidden = [], [], False, False
     for run in rows.yield_per(100):
         payload = run.payload or {}
         if any((target_is_reserved(payload, sn) or run.status not in {"running", "queued"})
                and _recorded_target(db, payload, sn).get("node_id") == node_id
                for sn in payload.get("sns") or [payload.get("sn") or run.sn]):
+            if is_timed_out_cancelled_receipt_only(db, run, node_id):
+                if owner and run.owner_user_id == owner and len(ignored_timed_out) < 8:
+                    ignored_timed_out.append({
+                        "kind": "timed_out_cancelled_receipt",
+                        "task_id": run.run_id,
+                        "task_status": run.status,
+                        "remediation": "manual_receipt_closure",
+                    })
+                continue
             blocked = True
             if owner and run.owner_user_id == owner:
                 if len(items) < 8:
@@ -240,8 +286,11 @@ def occupancy(db, node_id, owner="", *, first_only=False):
             else:
                 hidden = True
             if first_only:
-                return {"blocked": True, "owner_visible_items": items,
-                        "other_owner_occupancy": hidden, "item_limit": 1, "complete": False}
+                out = {"blocked": True, "owner_visible_items": items,
+                       "other_owner_occupancy": hidden, "item_limit": 1, "complete": False}
+                if ignored_timed_out:
+                    out["ignored_timed_out_receipts"] = ignored_timed_out
+                return out
     # Unknown IDE effects remain blocking until the existing review path resolves them.
     tools = db.query(NodeToolTask).filter_by(node_id=node_id).filter(NodeToolTask.active_slot.is_not(None))
     for task in tools.yield_per(100):
@@ -254,9 +303,12 @@ def occupancy(db, node_id, owner="", *, first_only=False):
             hidden = True
         if first_only:
             break
-    return {"blocked": blocked, "owner_visible_items": items,
-            "other_owner_occupancy": hidden, "item_limit": 1 if first_only else 8,
-            "complete": not (first_only and blocked)}
+    out = {"blocked": blocked, "owner_visible_items": items,
+           "other_owner_occupancy": hidden, "item_limit": 1 if first_only else 8,
+           "complete": not (first_only and blocked)}
+    if ignored_timed_out:
+        out["ignored_timed_out_receipts"] = ignored_timed_out
+    return out
 
 
 def busy(db, node_id):

@@ -46,10 +46,20 @@ def retired_records(doc: dict[str, Any] | None) -> tuple[list[dict[str, Any]], s
     now = datetime.now(timezone.utc).timestamp()
     out: list[dict[str, Any]] = []
     for row in rows:
-        node, _ = get_registry().resolve(str(row.get("sn") or ""))
+        registry = get_registry()
+        node_id = str(row.get("node_id") or "")
+        node, _ = registry.resolve(str(row.get("sn") or ""))
+        if (node is None or (node_id and getattr(node, "node_id", "") != node_id)) and node_id:
+            node = registry.get_node(node_id)
         if node is None or not callable(getattr(node, "send", None)) or not getattr(node, "alive", False):
             return [], "worker_node_unreachable"
-        generation = str((row.get("summary") or {}).get("scout_process_generation") or "")
+        if node_id and getattr(node, "node_id", "") != node_id:
+            return [], "worker_node_unreachable"
+        generation = str(
+            (row.get("summary") or {}).get("scout_process_generation")
+            or (row.get("context") or {}).get("baseline_process_generation")
+            or ""
+        )
         current = str(getattr(node, "scout_process_generation", "") or "")
         if not generation or not current:
             return [], "worker_generation_missing"

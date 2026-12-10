@@ -1,0 +1,26 @@
+id: task.receipt_closure.get
+title: "Inspect manual receipt closure scope"
+description: "Read the current manual receipt closure scope, review state, and approval eligibility for an attempt whose Scout receipt verification timed out."
+route: GET /case-runner/tasks/{task_id}/receipt-closures/{session_id}
+risk: read
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    task_id:
+      type: string
+      minLength: 1
+    session_id:
+      type: string
+      minLength: 1
+  required:
+  - task_id
+  - session_id
+param_resolvers: {}
+result_pick:
+- data
+card: answer
+surfaces:
+- mcp
+enabled: true
