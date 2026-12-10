@@ -73,6 +73,8 @@ jobs:
           python -B tools/check_schema_migrations.py
       - name: Check environment boundary isolation
         run: python -B tools/check_environment_boundaries.py
+      - name: Check Workbench deployment bundle
+        run: python -B tools/check_workbench_deploy_bundle.py
       - name: Check MCP public origins and response contracts
         run: |
           python -B tools/check_mcp_discovery_readiness.py

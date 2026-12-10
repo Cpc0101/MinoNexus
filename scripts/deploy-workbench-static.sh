@@ -8,6 +8,8 @@ root=${4:-/var/www/mino-workbench}
 source_commit=${5:?expected full release source commit required}
 validator="$(dirname "${BASH_SOURCE[0]}")/validate-workbench-release.py"
 asset_retention="$(dirname "${BASH_SOURCE[0]}")/retain-workbench-assets.py"
+test -f "$validator" || { echo "Workbench release validator is missing: $validator" >&2; exit 1; }
+test -f "$asset_retention" || { echo "Workbench asset retention helper is missing: $asset_retention" >&2; exit 1; }
 
 case "$version" in
   ''|*[!0-9A-Za-z.+-]*) echo "Invalid Workbench version: $version" >&2; exit 1 ;;

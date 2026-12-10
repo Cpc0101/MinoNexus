@@ -2,6 +2,10 @@
 
 Nexus 发布变更日志真源；版本真源为 `mino_nexus/VERSION`。只记录源码与实际验证，部署及真实业务验收另行确认。
 
+## Unreleased — deployment tooling
+
+- Workbench 部署流程同步传输资产保留 helper，并在改动发布目录前校验远端 helper 完整性；CI 静态校验部署脚本依赖均已打包。
+
 ## 0.1.196 — 2026-12-10
 
 - 强化 SQLite、锁、租约、恢复与长等待的有界并发，避免同步通知/观察者占满控制面。
