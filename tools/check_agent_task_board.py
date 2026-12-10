@@ -414,7 +414,17 @@ def main():
             tasks.tool_end('state-owner', 'states', 'paused-read', 'resource.env.get', True, 1)
             still_paused = tasks.mutate('state-owner', 'states', 'event', {'event_id': 'note-paused', 'summary': 'Note'})
             assert still_paused['status'] == still_paused['lifecycle_status'] == 'paused'
-            resumed = tasks.mutate('state-owner', 'states', 'event', {'event_id': 'resume', 'summary': 'Resume', 'status': 'running'})
+            late = tasks.mutate('state-owner', 'states', 'event', {
+                'event_id': 'late-running', 'summary': 'Late running update', 'status': 'running'})
+            assert late['status'] == late['lifecycle_status'] == 'paused'
+            resume = {'event_id': 'resume', 'summary': 'Resume', 'status': 'running'}
+            try:
+                tasks.mutate('state-owner', 'states', 'event', {**resume, 'expected_revision': still_paused['revision']})
+            except ValueError as exc:
+                assert str(exc) == 'agent_task_revision_conflict', exc
+            else:
+                raise AssertionError('Stale revision resumed a paused task')
+            resumed = tasks.mutate('state-owner', 'states', 'event', {**resume, 'expected_revision': late['revision']})
             assert resumed['status'] == resumed['lifecycle_status'] == 'running'
             for outcome in ('completed', 'failed', 'cancelled'):
                 tasks.create('state-owner', outcome, outcome)
