@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -97,14 +98,22 @@ def main():
             value = deepcopy(row.state)
             value['testing_notification'] = dict(enabled=True, destination=destination)
             row.state = value
+        from mino_nexus.assistant.assistant_notify import retry_pending_notifications
         sent = []
+        def acknowledge(**kwargs):
+            sent.append(kwargs)
+            return {"provider_message_id": kwargs["delivery_id"]}
+        node = SimpleNamespace(alive=True, send=True, plugins=[])
         with patch('mino_nexus.assistant.agent_workflow.operate', return_value=event_view), \
              patch('mino_nexus.assistant.assistant_gateway.validated_source', return_value='owner'), \
              patch('mino_nexus.assistant.store.require_im_binding'), \
              patch('mino_nexus.assistant.assistant_reports.configuration', return_value={'effective_url':''}), \
-             patch('mino_nexus.assistant.testing_notifications._channel_capabilities', return_value={'max_characters':1600,'length_unit':'characters'}), \
-             patch('mino_nexus.assistant.assistant_gateway.send_to_chat', side_effect=lambda **kw:sent.append(kw)):
+             patch('mino_nexus.resources.node_registry.get_registry', return_value=SimpleNamespace(get_node=lambda _: node)), \
+             patch('mino_nexus.assistant.assistant_gateway.send_to_chat', side_effect=acknowledge):
             notify_tick(); notify_tick()
+            assert not sent
+            retry_pending_notifications()
+            retry_pending_notifications()
         assert len(sent) == 2 and all(m['channel'] == 'feishu' and m['delivery_id'] for m in sent)
         print('PASS: disposable managed-dispatch, ownership, restart, unknown-ACK, notification-dedup checks; not product verification')
 

@@ -184,6 +184,7 @@ class ToolOutcome:
     args: dict[str, Any] = field(default_factory=dict)
     candidates: list[dict[str, Any]] = field(default_factory=list)
     field: str = ""
+    operation_started: bool | None = None
 
 
 def _pick(data: Any, paths: list[str]) -> Any:
@@ -455,6 +456,11 @@ def run_tool(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, profil
         return ToolOutcome(ok=False, status=410, summary='Use the official native Agent skill; Mino keeps delivery contracts only.',
                            tool_id=str(spec['id']), data=retired())
 
+    if (spec.get("id") == "agent.workflow.execution" and isinstance(args, dict)
+            and isinstance(args.get("execution"), dict) and args["execution"].get("action") == "query"):
+        # Queries always return a fresh snapshot, including on paused boards;
+        # they must not consume or replay a mutation receipt.
+        spec = {**spec, "risk": "read"}
     if isinstance(args, dict) and "agent_task_id" in args:
         # The binding is a Nexus-side context flag. Never forward it to Scout or
         # to tool routes that declare extra="forbid".
@@ -488,6 +494,10 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
     exchange = _tool_exchange(spec, args, user_id=user_id, profile=profile, surface=surface, target=target)
     prepared = _begin_tool(exchange)
     if isinstance(prepared, ToolOutcome):
+        # A previous uncertain mutation is deliberately surfaced as 503, never
+        # certify it as unstarted simply because this invocation did not send.
+        if not prepared.ok and prepared.status < 500:
+            prepared.operation_started = False
         return prepared
     try:
         response = _asgi_request(*prepared[:4], timeout=prepared[4])
@@ -850,7 +860,10 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
             identifiers = {"task_id": picked}
         receipts.finish(receipt_key, receipt_token, "done" if ok else "rejected" if response.status_code < 500 else "uncertain",
                         identifiers, request_digest=request_digest)
+    rejected = not ok and isinstance(payload, dict) and isinstance(payload.get("detail"), dict) and (
+        payload["detail"].get("operation_started") is False)
     return ToolOutcome(
+        operation_started=False if rejected else None,
         ok=ok,
         status=response.status_code,
         data=picked,

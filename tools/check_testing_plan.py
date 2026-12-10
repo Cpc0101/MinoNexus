@@ -197,6 +197,14 @@ def main():
                 snapshot=deepcopy(db.get(AgentWorkflow,('fixture-owner','fixture-workflow')).state)
                 revision = db.get(AgentWorkflow, ('fixture-owner', 'fixture-workflow')).revision
                 run_count = db.query(AppRegressionRun).count()
+            # An unrelated SQLite writer must not delay a pure control query.
+            with session_scope(immediate=True) as writer:
+                for request in ('control-query-one', 'control-query-two'):
+                    observed = client.post(base + '/execution', json={'execution': {
+                        'action': 'query', 'request_id': request, 'expected_revision': 0, 'note': 'observe'}})
+                    check('read control during reserved writer ' + request, observed.status_code == 200)
+                row = writer.get(AgentWorkflow, ('fixture-owner', 'fixture-workflow'))
+                check('control query does not advance revisions or history', row.state == snapshot and row.revision == revision)
             rerun_query = [('section', 'execution'), ('rerun_case_ids', 'A'), ('rerun_case_ids', 'B'),
                            ('rerun_request_id', 'operator-retest-1')]
             check('default closed view still filters historical failure',

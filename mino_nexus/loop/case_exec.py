@@ -302,7 +302,7 @@ def _run_case_list_owned(*, run_id, package, playbook, provider_id, cases, doc, 
             sn = str(case.get("sn") or doc.get("sn") or "")
             unit = str(case.get("execution_unit_id") or "")
             reason = "durable_scout_record_missing"
-            with run_store._LOCK:
+            with run_store.locked():
                 latest = run_store.get(run_id)
                 if run_store.task_is_live(latest):
                     latest.setdefault("write_safety", {})["missing-record:" + unit] = {
@@ -676,7 +676,7 @@ def _run_case_list_owned(*, run_id, package, playbook, provider_id, cases, doc, 
 
 @owned_job(single_instance=True)
 def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id: str, recovery: bool = False, recovery_probe: bool = False) -> None:
-    with run_store._LOCK:
+    with run_store.locked():
         rows = run_store._fetch_payloads(limit=1, run_id=run_id)
         doc = rows[0] if rows else None
     if not doc or not run_store.task_is_live(doc):

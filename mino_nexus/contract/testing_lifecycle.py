@@ -32,6 +32,10 @@ def update(state, raw, now):
     action = raw.get('action')
     if not isinstance(action, str):
         raise ValueError('testing_lifecycle_action_invalid')
+    if action == 'query':
+        if set(raw) - {'action', 'request_id', 'expected_revision', 'note'}:
+            raise ValueError('testing_control_fields_invalid')
+        return
     request_id = text(raw.get('request_id'), 'request_id', 160)
     control = state.setdefault('testing_control', {'status': 'running', 'revision': 0, 'history': []})
     prior = next((r for r in control['history'] if r['request_id'] == request_id), None)
@@ -41,7 +45,7 @@ def update(state, raw, now):
         return
     if raw.get('expected_revision') != control['revision'] or type(raw.get('expected_revision')) is not int:
         raise ValueError('testing_lifecycle_revision_conflict')
-    if action in {'query', 'supplement', 'pause', 'resume', 'cancel', 'reprioritize'}:
+    if action in {'supplement', 'pause', 'resume', 'cancel', 'reprioritize'}:
         if set(raw) - {'action', 'request_id', 'expected_revision', 'note', 'priorities', 'reference'}:
             raise ValueError('testing_control_fields_invalid')
         text(raw.get('note'), 'note')

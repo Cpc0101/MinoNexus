@@ -30,7 +30,9 @@ ACCESS_PREFIX = "mino_oat_"
 REFRESH_PREFIX = "mino_ort_"
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 24 * 3600
-REFRESH_REPLAY_SECONDS = 20
+# Cover a full token-worker attempt plus a bounded same-grant retry. Outside
+# this window an already rotated predecessor still revokes its family.
+REFRESH_REPLAY_SECONDS = 60
 CODE_TTL = 60
 REQUEST_TTL = 600
 CLIENT_PREFIX = "mino_client_"
@@ -542,7 +544,7 @@ def decide(txn: str, user_id: str, allow: bool) -> str:
     uid = str(user_id or "").strip()
     if not uid:
         raise OAuthPage("access_denied", "请先登录", 401)
-    with session_scope() as db:
+    with session_scope(immediate=True) as db:
         row = db.get(OauthRequest, str(txn or ""))
         if row is None or int(row.expires_at or 0) <= _now():
             raise OAuthPage("invalid_request", "这次授权已经失效，回到客户端重新连接", 404)

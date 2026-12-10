@@ -767,6 +767,10 @@ def link(owner, task_id, kind, reference, relation=None, event_id=None, expected
         return view(row, db)
 
 
+class PausedBeforeTool(ValueError):
+    pass
+
+
 def tool_begin(owner, task_id, call_id, name, label, *, allow_paused=False):
     timestamp = now()
     with session_scope() as db:
@@ -775,7 +779,7 @@ def tool_begin(owner, task_id, call_id, name, label, *, allow_paused=False):
         if row.state["status"] in TERMINAL:
             raise ValueError("Ended agent task cannot start a tool")
         if row.state["status"] == "paused" and not allow_paused:
-            raise ValueError("agent_task_paused")
+            raise PausedBeforeTool("agent_task_paused")
         state = deepcopy(row.state)
         if len(state["active_calls"]) >= 64:
             raise ValueError("Agent active call limit reached")

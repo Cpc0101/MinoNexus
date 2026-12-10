@@ -54,7 +54,7 @@ def reconcile(run_id, checkpoint):
         if prior_units is not None and case['execution_unit_id'] not in prior_units:
             continue  # Explicit per-unit no-entry proof; preserve pending state.
         isolated_sns.add(sn)
-        with run_store._LOCK:
+        with run_store.locked():
             if not owns(run_id, checkpoint):
                 return {'pending_sns': pending_sns, 'isolated_sns': isolated_sns, 'has_unstarted': False, 'finished': False}
             latest = run_store.get(run_id)

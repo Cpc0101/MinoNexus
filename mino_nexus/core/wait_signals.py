@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import threading
 
 MAX_WAITERS = 128
-MAX_OWNER_WAITERS = 24
+MAX_OWNER_WAITERS = 32
 
 
 class WaitCapacity(RuntimeError):

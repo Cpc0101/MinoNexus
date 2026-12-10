@@ -10,7 +10,19 @@ from mino_nexus.core.database import session_scope
 from mino_nexus.models.agent_workflow import AgentWorkflow, WorkflowReport, WorkflowWake
 
 
+class _NeedsReceiptSync(Exception):
+    pass
+
+
 def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) -> dict:
+    try:
+        return _operate(owner_user_id, workflow_id, operation, args, sync=False)
+    except _NeedsReceiptSync:
+        # Recompute in a fresh writer transaction; never promote a stale WAL snapshot.
+        return _operate(owner_user_id, workflow_id, operation, args, sync=True)
+
+
+def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *, sync: bool) -> dict:
     owner = text(owner_user_id, "owner_user_id", 128)
     workflow_id = text(workflow_id, "workflow_id", 128)
     if operation == 'schedule':
@@ -27,11 +39,13 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
         if validated_source({**destination, 'instance_id': str((destination.get('reply_ctx') or {}).get('instance_id') or (destination.get('reply_ctx') or {}).get('bot_uuid') or '')}) != owner:
             raise ValueError('testing_notification_binding_invalid')
     live_projection = operation == 'get' and args.get('section') in {'execution', 'work_package'}
+    execution_query = operation == 'execution' and (args.get('execution') or {}).get('action') == 'query'
+    read_only = (operation == 'get' and not sync) or execution_query
     if live_projection and (args.get('report_id') or args.get('cursor')):
         raise ValueError('workflow_execution_view_live_only')
     with session_scope() as db:
         # Live projections can read a WAL snapshot without reserving the writer.
-        db.execute(sql("BEGIN" if live_projection else "BEGIN IMMEDIATE"))
+        db.execute(sql("BEGIN" if read_only else "BEGIN IMMEDIATE"))
         row = db.get(AgentWorkflow, (owner, workflow_id))
         old = deepcopy(row.state) if row else None
         def archive(state):
@@ -47,7 +61,7 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
                     db.add(WorkflowReport(owner_user_id=owner, workflow_id=workflow_id,
                         report_id=report['report_id'], metadata_json=deepcopy(report), snapshot=snapshot))
             db.flush()
-        if not live_projection:
+        if not read_only:
             archive(old)
         if operation == "init":
             source_read_id = text(args.get("source_read_id", ""), "source_read_id", 128, required=False)
@@ -212,10 +226,11 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
             ident = result['calibration']['calibration_id']
             result['calibration'] = next(c for c in project_calibrations(state, now) if c['calibration_id'] == ident)
         state.pop("_calibration_proof", None)
-        archive(state)
-        stored = row.state if row else None
-        synced = stored is not None and state != stored
-        if (row is None or state != row.state) and (operation != "get" or synced):
+        if read_only and operation == 'get' and state != row.state:
+            raise _NeedsReceiptSync()
+        if not read_only:
+            archive(state)
+        if not read_only and (row is None or state != row.state):
             if len(json.dumps(state, ensure_ascii=False).encode()) > 64_000_000:
                 raise ValueError("Workflow storage limit reached; pending scope remains open")
             if row:
@@ -229,10 +244,17 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
         if report_id:
             sealed = db.get(WorkflowReport, (owner, workflow_id, report_id))
             if sealed is None:
-                raise ValueError('workflow_report_missing')
-            result = {**deepcopy(sealed.snapshot), 'reports': [], **deepcopy(sealed.metadata_json)}
+                legacy = next((r for r in state.get('reports', []) if r['report_id'] == report_id), {})
+                if 'snapshot' not in legacy:
+                    raise ValueError('workflow_report_missing')
+                metadata = {k: deepcopy(v) for k, v in legacy.items() if k != 'snapshot'}
+                snapshot = legacy['snapshot']
+            else:
+                metadata, snapshot = deepcopy(sealed.metadata_json), sealed.snapshot
+            result = {**deepcopy(snapshot), 'reports': [], **metadata}
         else:
-            result['reports'] = deepcopy(state.get('reports', []))
+            result['reports'] = [{k: deepcopy(v) for k, v in report.items() if k != 'snapshot'}
+                                 for report in state.get('reports', [])]
         if operation == 'get' and args.get('section') and not report_id:
             from mino_nexus.contract.agent_workflow import summary
             result = {**summary(state, now), 'revision': row.revision, 'updated_at': row.updated_at}
@@ -249,7 +271,7 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
                         limit=args.get('limit', 20), identity=identity)
         projected = compact(result)
         if report_id:
-            return {**deepcopy(sealed.metadata_json), 'snapshot': projected}
+            return {**metadata, 'snapshot': projected}
         return projected
 
 

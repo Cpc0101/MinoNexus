@@ -1,6 +1,8 @@
 """用例运行库。任务中心与 GET /case-runner/run 共用，落 app_regression_runs。"""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from mino_nexus.core.callback_scope import callback_boundary
 from mino_nexus.action_space.scheme import normalize_action_scheme
 
 import copy
@@ -19,6 +21,14 @@ _LOCK = threading.RLock()
 _RESOURCE_CHANGED = threading.Condition(_LOCK)
 _LIVE: dict[str, dict[str, Any]] = {}
 _CANCEL = set()
+
+@contextmanager
+def locked():
+    # Every callback acquires its authenticated node fence before the run lock;
+    # session_scope may re-enter the same fence inside the critical section.
+    with callback_boundary(), _LOCK:
+        yield
+
 
 _CASE_TERMINAL = {
     "pass", "fail", "blocked", "declined", "skipped", "skip", "cancelled",
@@ -734,7 +744,7 @@ def put(doc: dict[str, Any], *, cancel_attempts: bool = False) -> dict[str, Any]
     doc = _slim_doc(_recompute(doc))
     rid = str(doc.get("run_id") or "")
     prepared = time.perf_counter()
-    with _LOCK:
+    with locked():
         acquired = time.perf_counter()
         _upsert_run(doc, cancel_attempts=cancel_attempts)
         persisted = time.perf_counter()
@@ -837,7 +847,7 @@ def resume_account_execution_budget(run_id: str) -> None:
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.resources.run_budget import remaining
 
-    with _LOCK:
+    with locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             row = db.get(AppRegressionRun, run_id)
@@ -864,7 +874,7 @@ def release_finished_resource_group(run_id: str, group: str) -> None:
     from mino_nexus.resources.device_admission import _reservation_in_group, public_waits
     from mino_nexus.resources.scout_record_store import release_evidence_confirmed, view
 
-    with _RESOURCE_CHANGED:
+    with locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             row = db.get(AppRegressionRun, run_id)
@@ -905,7 +915,7 @@ def get(run_id: str) -> Optional[dict[str, Any]]:
     rid = str(run_id or "").strip()
     if not rid:
         return None
-    with _LOCK:
+    with locked():
         if rid in _LIVE:
             doc = _LIVE[rid]
             if current_user_id() and doc.get("owner_user_id") != current_user_id():
@@ -949,7 +959,7 @@ def list_runs(
     rows = _fetch_payloads(limit=cap, offset=off, app_id=want_app, status=want_status)
     by_id = {str(row["run_id"]): row for row in rows if row.get("run_id")}
     owner = current_user_id()
-    with _LOCK:
+    with locked():
         for rid, live in _LIVE.items():
             if (owner and live.get("owner_user_id") != owner
                     or want_app and str(live.get("app_id") or "") != want_app
@@ -1131,13 +1141,13 @@ def request_cancel(run_id: str) -> dict[str, Any]:
         return {"ok": False, "code": 404, "reason": "任务不存在"}
     if not task_is_live(doc):
         return {"ok": True, "already": True, "code": 200}
-    with _LOCK:
+    with locked():
         _CANCEL.add(run_id)
     return {"ok": True, "code": 200}
 
 
 def cancel_requested(run_id: str) -> bool:
-    with _LOCK:
+    with locked():
         if run_id in _CANCEL:
             return True
     return bool((get(run_id) or {}).get("cancel_requested"))
@@ -1157,15 +1167,14 @@ def task_cancelled(run_id: str) -> bool:
 
 
 def clear_cancel(run_id: str) -> None:
-    with _LOCK:
+    with locked():
         _CANCEL.discard(run_id)
 
 
 def cancel_run(run_id: str, *, reason: str = "已取消", release: bool = True) -> dict[str, Any]:
     """Persist cancel intent or close a run with no admitted Scout attempts."""
-    from mino_nexus.core.callback_scope import callback_boundary
 
-    with callback_boundary(), _LOCK:
+    with locked():
         return _cancel_run_locked(run_id, reason=reason, release=release)
 
 
@@ -1300,7 +1309,7 @@ def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断",
 def patch_case(run_id: str, case_id: str, *, target_sn: str | None = None,
                execution_unit_id: str = "", **fields: Any) -> dict[str, Any]:
     """Select the exact execution unit; never update the first duplicate case."""
-    with _LOCK:
+    with locked():
         rows = _fetch_payloads(limit=1, run_id=run_id)
         doc = copy.deepcopy(rows[0]) if rows else None
         if not doc:
@@ -1345,7 +1354,7 @@ def refresh_scout_case(record: dict[str, Any], **fields: Any) -> dict[str, Any]:
     if set(fields) - allowed:
         raise ValueError("record_projection_fields_invalid")
     owner = require_user_id()
-    with _LOCK:
+    with locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             run = db.get(AppRegressionRun, record["task_id"])
@@ -1435,9 +1444,8 @@ def _close_open_sessions(doc: dict[str, Any], *, summary: str = "") -> None:
 def finish(run_id: str, *, status: str = "done", error: str = "", reason_code: str = "",
            retired_workers: list[dict[str, Any]] | None = None, release: bool = True,
            terminal_records_confirmed: bool = False) -> dict[str, Any]:
-    from mino_nexus.core.callback_scope import callback_boundary
 
-    with callback_boundary(), _LOCK:
+    with locked():
         out, changed = _finish_locked(run_id, status, error, reason_code, retired_workers,
                                       terminal_records_confirmed)
         if changed and release:
@@ -1515,7 +1523,7 @@ def begin_report_generation(run_id: str) -> int:
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.core.database import session_scope
     from sqlalchemy import text
-    with _LOCK:
+    with locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             run = db.get(AppRegressionRun, run_id)
@@ -1542,7 +1550,7 @@ def patch_report_index(run_id: str, index: dict[str, Any], *, generation: int | 
     if work is not None and (work['task_id'], work['owner_user_id'], work['generation']) != (
             run_id, require_user_id(), generation):
         raise PermissionError("report_owner_mismatch")
-    with _LOCK:
+    with locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             run = db.get(AppRegressionRun, run_id)

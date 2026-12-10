@@ -5,7 +5,6 @@ import time
 from typing import Any
 
 from mino_nexus.core import protocol as P
-from mino_nexus.core.callback_scope import callback_boundary
 from mino_nexus.core.async_util import run_sync
 from mino_nexus.core.log import SLog
 from mino_nexus.platform.identity import execution_user, require_user_id
@@ -36,7 +35,7 @@ def _supports_admission_feature(node: Any, feature: str) -> bool:
 def project(row: dict[str, Any]) -> bool:
     """Project only the last durable summary; evidence remains on the original node."""
     from mino_nexus.casework import run_store
-    with execution_user(row["owner_user_id"]), callback_boundary(), run_store._LOCK:
+    with execution_user(row["owner_user_id"]), run_store.locked():
         latest = records.get(row["session_id"])
         return _project(latest or row)
 
@@ -109,7 +108,7 @@ def _project(row: dict[str, Any]) -> bool:
                     "proof": {"contract": "write_stop.v1", "stop_confirmed": True,
                               "action_ref": None, "sn": row["sn"]},
                 }
-            with run_store._LOCK:
+            with run_store.locked():
                 guarded = run_store.get(row["task_id"])
                 from mino_nexus.casework.run_write_safety import merge
                 guarded["write_safety"] = merge(guarded, {
@@ -263,7 +262,7 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
                            and "resource_queue" in doc and _supports_capacity_deferral(node) else {}),
                         **({"app_key": doc["debug_app_key"]} if doc.get("execution_kind") == "debug" else {})},
     }
-    with callback_boundary(), run_store._LOCK:
+    with run_store.locked():
         if run_store.cancel_requested(run_id) or not run_store.task_is_live(run_store.get(run_id)):
             return {"status": "cancelled", "reason_code": "task_cancelled",
                     "execution_started": "no", "summary": "任务在派发前已取消"}
@@ -516,7 +515,7 @@ def _project_capacity_wait(row, reason):
     from mino_nexus.casework import run_store
     unknown = reason in {"record_store_changed", "scout_store_contract_unavailable", "record_store_rollback", "record_history_unconfirmed",
                          "record_verification_unreachable"}
-    with callback_boundary(), run_store._LOCK:
+    with run_store.locked():
         current = records.get(row["session_id"]) or row
         if current["status"] in records.TERMINAL:
             return

@@ -159,7 +159,7 @@ def approve(task_id, session_id, *, admin, review_id, stopped, writes_resolved):
         raise PermissionError("receipt_closure_reviewer_required")
     if stopped is not True or writes_resolved is not True:
         raise ValueError("receipt_closure_evidence_required")
-    with run_store._LOCK:
+    with run_store.locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             run, receipt = _load(db, task_id, session_id, actor, admin)

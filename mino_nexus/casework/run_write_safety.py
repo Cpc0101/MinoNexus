@@ -53,7 +53,7 @@ def begin(task_id: str, request, *, node_id: str, scout_process_generation: str 
     from mino_nexus.casework import run_store
     from mino_nexus.records.eventlog.writer import SessionPersistenceError
     key = f"{request.run_id}:{request.step_idx}"
-    with run_store._LOCK:
+    with run_store.locked():
         try:
             doc = run_store.get(task_id)
         except Exception as exc:
@@ -115,7 +115,7 @@ def finish(task_id: str, key: str, raw: dict[str, Any], *, passed: bool) -> bool
     boundary = "yes" if value is True or type(value) is str and value == "yes" else "no" if value is False or type(value) is str and value == "no" else "unknown"
     control = raw.get("execution_control") if isinstance(raw.get("execution_control"), dict) else {}
     isolated = bool(control.get("resource_isolated")) or bool(control.get("stop_run")) or boundary == "unknown" or (not passed and boundary != "no")
-    with run_store._LOCK:
+    with run_store.locked():
         try:
             doc = run_store.get(task_id)
         except Exception as exc:
@@ -255,7 +255,7 @@ async def recover_stopped(task_id: str):
                  and proof.get("action_ref") == ref and proof.get("sn") == sn
                  and proof.get("scout_process_generation") == current_generation
                  and _proof_mode_valid(proof, generation, current_generation, doc))
-        with run_store._LOCK:
+        with run_store.locked():
             current = run_store.get(task_id)
             key = f"{ref['run_id']}:{ref['step_idx']}"
             stored = ((current or {}).get("write_safety") or {}).get(key)

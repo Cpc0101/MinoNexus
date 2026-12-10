@@ -50,25 +50,6 @@ def _node_row(nid: str, row: dict) -> Any:
     )
 
 
-def _save(root: dict[str, Any]) -> None:
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.node import Node
-
-    with session_scope() as db:
-        keep: set[str] = set()
-        for nid, row in (root.get("nodes") or {}).items():
-            if not isinstance(row, dict):
-                continue
-            key = sanitize_id(str(row.get("node_id") or nid))
-            if not key:
-                continue
-            keep.add(key)
-            db.merge(_node_row(key, row))
-        for row in db.query(Node).all():
-            if row.node_id not in keep:
-                db.delete(row)
-
-
 def list_nodes() -> dict[str, dict[str, Any]]:
     root = _root()
     out: dict[str, dict[str, Any]] = {}
@@ -152,49 +133,31 @@ def _studio_root() -> dict[str, Any]:
         db.close()
 
 
-def _save_studios(root: dict[str, Any]) -> None:
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.node import Studio
-
-    with session_scope() as db:
-        keep: set[str] = set()
-        for sid, row in (root.get("studios") or {}).items():
-            if not isinstance(row, dict):
-                continue
-            key = sanitize_id(str(row.get("studio_id") or sid))
-            if not key:
-                continue
-            keep.add(key)
-            db.merge(Studio(
-                studio_id=key,
-                owner_user_id=str(row.get("owner_user_id") or ""),
-                extra=dict(row),
-                updated_at=str(row.get("updated_at") or ""),
-            ))
-        for row in db.query(Studio).all():
-            if row.studio_id not in keep:
-                db.delete(row)
-
-
 def remember_studio(studio_id: str, *, owner_user_id: str = "", last_scout_id: str = "") -> dict[str, Any]:
     sid = sanitize_id(studio_id)
     if not sid:
         return {}
-    root = _studio_root()
-    prev = root["studios"].get(sid) if isinstance(root["studios"].get(sid), dict) else {}
-    row = dict(prev)
-    row["studio_id"] = sid
-    owner = sanitize_id(owner_user_id)
-    if owner and not sanitize_id(str(row.get("owner_user_id") or "")):
-        row["owner_user_id"] = owner
-    nid = sanitize_id(last_scout_id)
-    if nid:
-        row["last_scout_id"] = nid
-    if not row.get("first_seen"):
-        row["first_seen"] = prev.get("first_seen") or _now_iso()
-    row["updated_at"] = _now_iso()
-    root["studios"][sid] = row
-    _save_studios(root)
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.node import Studio
+
+    with session_scope(immediate=True) as db:
+        existing = db.get(Studio, sid)
+        prev = dict(existing.extra or {}) if existing is not None else {}
+        if existing is not None and existing.owner_user_id:
+            prev["owner_user_id"] = existing.owner_user_id
+        row = dict(prev)
+        row["studio_id"] = sid
+        owner = sanitize_id(owner_user_id)
+        if owner and not sanitize_id(str(row.get("owner_user_id") or "")):
+            row["owner_user_id"] = owner
+        nid = sanitize_id(last_scout_id)
+        if nid:
+            row["last_scout_id"] = nid
+        if not row.get("first_seen"):
+            row["first_seen"] = prev.get("first_seen") or _now_iso()
+        row["updated_at"] = _now_iso()
+        db.merge(Studio(studio_id=sid, owner_user_id=row.get("owner_user_id") or "",
+                        extra=row, updated_at=row["updated_at"]))
     return row
 
 

@@ -33,7 +33,7 @@ def transition(run_id, expected, *, dispatch=False, units=None, nonblocking=Fals
     from mino_nexus.casework import run_store
     with ExitStack() as lock_scope:
         if not nonblocking:
-            lock_scope.enter_context(run_store._LOCK)
+            lock_scope.enter_context(run_store.locked())
         with session_scope() as db:
             if nonblocking:
                 # A recovery probe waits for neither the writer nor the run lock.
@@ -86,7 +86,7 @@ def transition(run_id, expected, *, dispatch=False, units=None, nonblocking=Fals
 
 def allow_dispatch(run_id, checkpoint, *, units=None):
     from mino_nexus.casework import run_store
-    with run_store._LOCK:
+    with run_store.locked():
         # Same generation already crossed this sticky boundary; no extra write.
         if (checkpoint.get('phase') == 'may_dispatch' and
                 (units is None or set(units).issubset(checkpoint.get('units', [])))):
@@ -101,7 +101,7 @@ def allow_dispatch(run_id, checkpoint, *, units=None):
 
 def owns(run_id, checkpoint):
     from mino_nexus.casework import run_store
-    with run_store._LOCK:
+    with run_store.locked():
         expected = deepcopy(checkpoint)
     rows = run_store._fetch_payloads(limit=1, run_id=run_id)
     return bool(rows and current(rows[0]) == expected)

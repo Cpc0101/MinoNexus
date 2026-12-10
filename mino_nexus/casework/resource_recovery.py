@@ -158,7 +158,7 @@ def recover(project_id, run_id, body):
     from mino_nexus.models.account_fact_candidate import AccountFactCandidate
     _assert_runtime_writable()
     # The task lock and SQLite transaction cover all old claims and their replacement epochs.
-    with run_store._LOCK, session_scope() as db:
+    with run_store.locked(), session_scope() as db:
         db.execute(text('BEGIN IMMEDIATE'))
         actor = owned(db, project_id, write=True)
         recovery_id = 'recovery-' + digest([actor, project_id, run_id, body.request_id])

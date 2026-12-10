@@ -74,29 +74,6 @@ def _device_row(sn: str, row: dict, secrets: dict) -> Any:
     )
 
 
-def _save(root: dict[str, Any]) -> None:
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.device import Device
-
-    with session_scope() as db:
-        keep: set[str] = set()
-        existing_pw = {r.sn: r.password or "" for r in db.query(Device).all()}
-        for sn, row in (root.get("devices") or {}).items():
-            if not isinstance(row, dict):
-                continue
-            sid = str(row.get("sn") or sn).strip()
-            if not sid:
-                continue
-            keep.add(sid)
-            obj = _device_row(sid, row, {})
-            if not obj.password:
-                obj.password = existing_pw.get(sid) or ""
-            db.merge(obj)
-        for row in db.query(Device).all():
-            if row.sn not in keep:
-                db.delete(row)
-
-
 def _kind_of(sn: str, platform: str = "") -> str:
     from mino_nexus.core.platform_contract import target_platform
     return {"android": "adb", "ios": "ios", "web": "web", "mac": "mac", "win": "win", "api": "api"}[target_platform(platform)]
@@ -145,48 +122,53 @@ def remember(
     sid = str(sn or "").strip()
     if not sid:
         return {}
-    root = _root()
-    prev = root["devices"].get(sid) if isinstance(root["devices"].get(sid), dict) else {}
-    row = dict(prev)
-    row["sn"] = sid
-    if isinstance(metadata, dict):
-        row.update({k: metadata[k] for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness") if k in metadata})
-    if platform:
-        row["platform"] = str(platform)
-    if model:
-        row["model"] = str(model)
-    row["kind"] = _kind_of(sid, str(row.get("platform") or platform))
-    nid = sanitize_id(scout_id)
-    if nid:
-        row["current_scout_id"] = nid
-        if not sanitize_id(str(row.get("first_scout_id") or "")):
-            row["first_scout_id"] = nid
-    studio = sanitize_id(studio_id)
-    if studio:
-        row["current_studio_id"] = studio
-    if is_physical_platform(str(row.get("platform") or platform)):
-        # 实体手机不归属账号；顺手清掉历史版本留下的归属与显示名。
-        row["owner_user_id"] = ""
-        row["owner_name"] = ""
-    else:
-        owner = sanitize_id(owner_user_id)
-        if owner:
-            row["owner_user_id"] = owner
-            if owner_name:
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.device import Device
+
+    with session_scope(immediate=True) as db:
+        existing = db.get(Device, sid)
+        prev = _row_from_model(existing) if existing is not None else {}
+        row = dict(prev)
+        row["sn"] = sid
+        if isinstance(metadata, dict):
+            row.update({k: metadata[k] for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness") if k in metadata})
+        if platform:
+            row["platform"] = str(platform)
+        if model:
+            row["model"] = str(model)
+        row["kind"] = _kind_of(sid, str(row.get("platform") or platform))
+        nid = sanitize_id(scout_id)
+        if nid:
+            row["current_scout_id"] = nid
+            if not sanitize_id(str(row.get("first_scout_id") or "")):
+                row["first_scout_id"] = nid
+        studio = sanitize_id(studio_id)
+        if studio:
+            row["current_studio_id"] = studio
+        if is_physical_platform(str(row.get("platform") or platform)):
+            # 实体手机不归属账号；顺手清掉历史版本留下的归属与显示名。
+            row["owner_user_id"] = ""
+            row["owner_name"] = ""
+        else:
+            owner = sanitize_id(owner_user_id)
+            if owner:
+                row["owner_user_id"] = owner
+                if owner_name:
+                    row["owner_name"] = str(owner_name).strip()
+                elif str(prev.get("owner_user_id") or "") != owner:
+                    row["owner_name"] = ""
+            elif owner_name and not str(row.get("owner_name") or "").strip():
                 row["owner_name"] = str(owner_name).strip()
-            elif str(prev.get("owner_user_id") or "") != owner:
-                row["owner_name"] = ""
-        elif owner_name and not str(row.get("owner_name") or "").strip():
-            row["owner_name"] = str(owner_name).strip()
-    if isinstance(channels, dict):
-        row["channels"] = dict(channels)
-    if status:
-        row["status"] = str(status)
-    if not row.get("first_seen"):
-        row["first_seen"] = prev.get("first_seen") or _now_iso()
-    row["updated_at"] = _now_iso()
-    root["devices"][sid] = row
-    _save(root)
+        if isinstance(channels, dict):
+            row["channels"] = dict(channels)
+        if status:
+            row["status"] = str(status)
+        if not row.get("first_seen"):
+            row["first_seen"] = prev.get("first_seen") or _now_iso()
+        row["updated_at"] = _now_iso()
+        record = _device_row(sid, row, {})
+        record.password = existing.password if existing is not None else ""
+        db.merge(record)
     return row
 
 

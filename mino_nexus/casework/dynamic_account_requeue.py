@@ -223,7 +223,7 @@ def _unsubmitted_claim(db, doc, case, entry):
 
 def recover_unsubmitted(run_id):
     """Restore the original queue position/deadline without touching registered attempts."""
-    with run_store._LOCK:
+    with run_store.locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             run = db.get(AppRegressionRun, run_id)

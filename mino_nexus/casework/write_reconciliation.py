@@ -32,7 +32,7 @@ def record_late_result(identity: dict, result, *, receipt_id: str) -> bool:
             if session is None or session.owner_user_id != owner:
                 return False
             task_id = session.run_id
-        with run_store._LOCK:
+        with run_store.locked():
             doc = run_store.get(task_id)
             key = f"{ref['run_id']}:{ref['step_idx']}"
             item = ((doc or {}).get("write_safety") or {}).get(key)

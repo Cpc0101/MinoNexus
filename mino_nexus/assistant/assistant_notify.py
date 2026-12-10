@@ -384,12 +384,15 @@ def _deliver_one(sub, token, index, stop=None):
     if stop is not None and stop.is_set():
         _state(sub, token, old="pending", state="pending", index=index)
         return
-    if not _state(sub, token, old="pending", state="submitting", index=index, plan_hash=digest):
-        return
     try:
         store.require_im_binding(sub["user_id"], sub["channel"], sub["node_id"], sub["reply_ctx"])
     except PermissionError:
-        _state(sub, token, old="submitting", state="revoked", index=index, reason="binding_revoked")
+        _state(sub, token, old="pending", state="revoked", index=index, reason="binding_revoked")
+        return
+    except Exception as exc:
+        _state(sub, token, old="pending", state="pending", index=index, reason=type(exc).__name__)
+        return
+    if not _state(sub, token, old="pending", state="submitting", index=index, plan_hash=digest):
         return
     try:
         receipt = send_to_chat(channel=sub["channel"], node_id=sub["node_id"], chat_id=sub["chat_id"],

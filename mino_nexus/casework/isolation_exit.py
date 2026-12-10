@@ -203,7 +203,7 @@ def commit_baseline_release(task_id: str, *, actor: str, sns: set[str], observat
              "resource_reset_verified": True, "business_result_unchanged": True,
              "account_leases_released": [], "account_leases_held": [],
              "device_resources_released": [], "baseline_applied": []}
-    with run_store._LOCK:
+    with run_store.locked():
         committed = False
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
@@ -309,7 +309,7 @@ def try_commit_stop_baseline_exit(task_id: str) -> dict:
              "resource_reset_verified": False, "business_result_unchanged": True,
              "account_leases_released": [], "account_leases_held": [],
              "device_resources_released": [], "baseline_applied": []}
-    with run_store._LOCK:
+    with run_store.locked():
         committed = False
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))

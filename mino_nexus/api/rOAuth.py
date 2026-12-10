@@ -1,6 +1,7 @@
 """MCP OAuth 2.1。发现文档和令牌端点给客户端；同意由已登录的 Workbench 用户完成。"""
 from __future__ import annotations
 
+import asyncio
 import html
 from typing import Any
 
@@ -13,7 +14,11 @@ from mino_nexus.core.http_util import ok
 from mino_nexus.platform import mcp_oauth
 
 router = APIRouter(tags=["OAuth"])
-_TOKEN_WORKERS = BoundedWorkers("oauth-token", 8)
+_TOKEN_WORKERS = BoundedWorkers("oauth-token", 32)
+
+
+def token_pool():
+    return _TOKEN_WORKERS
 
 
 def _origin(request: Request) -> str:
@@ -109,7 +114,7 @@ async def register(request: Request):
     except Exception:
         return _oauth_error(mcp_oauth.OAuthPage("invalid_client_metadata", "登记内容不是 JSON"))
     try:
-        return mcp_oauth.register_client(body if isinstance(body, dict) else {}, _remote(request))
+        return await asyncio.to_thread(mcp_oauth.register_client, body if isinstance(body, dict) else {}, _remote(request))
     except mcp_oauth.OAuthPage as exc:
         return _oauth_error(exc)
 

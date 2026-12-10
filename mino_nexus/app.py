@@ -158,19 +158,27 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        from mino_nexus.core.bounded_workers import drain_pools
+        pools = (*rMcp.request_pools(), rOAuth.token_pool())
+        drained = await drain_pools(pools)
         await ui_ws.stop()
         for task in (policy_task, scout_update_task, delivery_task):
             task.cancel()
         await asyncio.gather(policy_task, scout_update_task, delivery_task, return_exceptions=True)
-        if not await asyncio.to_thread(notification_worker.close):
+        notification_closed = await asyncio.to_thread(notification_worker.close)
+        if not notification_closed:
             SLog.w(TAG, "IM outbox is draining an unconfirmed send; preserve its claim for recovery")
-        if not await asyncio.to_thread(report_worker.close):
+        report_closed = await asyncio.to_thread(report_worker.close)
+        if not report_closed:
             SLog.w(TAG, "Allure worker is draining; preserve its original generation for recovery")
-        await asyncio.to_thread(run_reconciler.close)
-        await asyncio.gather(asyncio.to_thread(close_renewal_worker), asyncio.to_thread(close_board_heartbeat))
+        reconciler_closed = await asyncio.to_thread(run_reconciler.close)
+        deadlines_closed = await asyncio.gather(asyncio.to_thread(close_renewal_worker), asyncio.to_thread(close_board_heartbeat))
         await unregister_beacon(handle)
         try:
-            if not await close_database_on_shutdown():
+            if (not (drained or all(pool.drained for pool in pools))
+                    or not all([notification_closed, report_closed, reconciler_closed, *deadlines_closed])):
+                SLog.w(TAG, "Workers still draining; leaving SQLite and server lock to process exit")
+            elif not await close_database_on_shutdown():
                 SLog.w(TAG, "SQLite WAL checkpoint busy; keeping WAL for recovery")
         except Exception as exc:
             SLog.w(TAG, f"SQLite WAL checkpoint deferred: {type(exc).__name__}")

@@ -62,6 +62,8 @@ class NodeConnection:
         self._writer = FrameWriter(ws)
         self.node_id = ""
         self._registering = False
+        self._registration_done = asyncio.Event()
+        self._registration_waiters = 0
         self._waiters: dict[str, asyncio.Future] = {}
         self._request_identities: dict[str, dict] = {}
         self._expired_requests: OrderedDict[str, dict] = OrderedDict()
@@ -92,9 +94,21 @@ class NodeConnection:
         协议 §6：调用方（RouterProxy）负责按同一 `(run_id, step_idx)` 重发一次；
         agent 可重取；V5 正编号写请求禁止网络重发，丢结果按 effect_unknown 终结。
         """
-        if self._closed or self._registering or len(self._waiters) >= MAX_PENDING_REQUESTS:
+        if self._closed or not math.isfinite(timeout) or timeout <= 0:
             return None
-        if not math.isfinite(timeout) or timeout <= 0:
+        if self._registering:
+            if self._registration_waiters >= MAX_PENDING_REQUESTS:
+                return None
+            started = time.monotonic()
+            self._registration_waiters += 1
+            try:
+                await asyncio.wait_for(self._registration_done.wait(), timeout)
+            except TimeoutError:
+                return None
+            finally:
+                self._registration_waiters -= 1
+            timeout -= time.monotonic() - started
+        if self._closed or timeout <= 0 or len(self._waiters) >= MAX_PENDING_REQUESTS:
             return None
         if mtype == P.MsgType.EXECUTE and isinstance(payload, P.Execute):
             assign_execute_identity(payload)
@@ -214,11 +228,16 @@ class NodeConnection:
             if self.node_id:
                 await self.close_transport(code=1008, reason="重新注册必须建立新连接")
                 return
+            self._registration_done.clear()
             self._registering = True
             try:
                 await self._on_register(env)
+            except BaseException:
+                self.close()
+                raise
             finally:
                 self._registering = False
+                self._registration_done.set()
                 if self.node_id and self._is_current():
                     from mino_nexus.core.wait_signals import signals
                     signals.publish(("node", self.node_id))
@@ -506,6 +525,7 @@ class NodeConnection:
         if self._closed:
             return
         self._closed = True
+        self._registration_done.set()
         self._writer.stop()
         self._pending_heartbeat = None
         try:

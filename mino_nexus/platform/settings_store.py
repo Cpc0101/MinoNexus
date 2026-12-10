@@ -88,7 +88,7 @@ def _save(root: dict[str, Any]) -> None:
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.settings import Settings
 
-    with session_scope() as db:
+    with session_scope(immediate=True) as db:
         row = db.get(Settings, "main")
         if row is None:
             db.add(Settings(id="main", payload=root))
@@ -217,7 +217,7 @@ def _save_ai(ai: dict[str, Any], user_id: str | None = None) -> None:
     ai = dict(ai)
     if "_usage" in ai:
         ai["_usage"] = _normalize_ai_usage(ai["_usage"])
-    with session_scope() as db:
+    with session_scope(immediate=True) as db:
         db.merge(Settings(id=f"ai-user:{uid}", payload=ai))
 
 

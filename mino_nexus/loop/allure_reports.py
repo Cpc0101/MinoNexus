@@ -345,7 +345,7 @@ async def build_report(task_id, owner):
         while True:
             notification.clear()
             index, (state, reason) = await asyncio.to_thread(jobs.status, task_id, owner)
-            if index.get("sealed"):
+            if index.get("sealed") and state in {"done", "partial"}:
                 return index
             if state in {"failed", "retry"} and reason:
                 if reason in proxy._ERRORS:

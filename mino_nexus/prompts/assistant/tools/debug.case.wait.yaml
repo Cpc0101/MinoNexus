@@ -43,5 +43,5 @@
     "mcp"
   ],
   "enabled": true,
-  "timeout_sec": 40
+  "timeout_sec": 50
 }

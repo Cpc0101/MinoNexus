@@ -7,8 +7,12 @@ releases_dir=${3:-/var/www/mino-workbench-releases}
 root=${4:-/var/www/mino-workbench}
 source_commit=${5:?expected full release source commit required}
 validator="$(dirname "${BASH_SOURCE[0]}")/validate-workbench-release.py"
+routing="$(dirname "${BASH_SOURCE[0]}")/install-workbench-routing.py"
 asset_retention="$(dirname "${BASH_SOURCE[0]}")/retain-workbench-assets.py"
 test -f "$validator" || { echo "Workbench release validator is missing: $validator" >&2; exit 1; }
+for required in "$routing" "$(dirname "$routing")"/mino-{nexus,workbench}.conf; do
+  test -r "$required" || { echo "Missing routing input: $required" >&2; exit 1; }
+done
 test -f "$asset_retention" || { echo "Workbench asset retention helper is missing: $asset_retention" >&2; exit 1; }
 
 case "$version" in
@@ -16,7 +20,9 @@ case "$version" in
 esac
 for path in "$releases_dir" "$root"; do
   case "$path" in
-    /|*/|*[!A-Za-z0-9._/-]*) echo "Unsafe Workbench path: $path" >&2; exit 1 ;;
+    /|*/|*/../*|*/..|*/./*|*/.|*[!A-Za-z0-9._/-]*) echo "Unsafe Workbench path: $path" >&2; exit 1 ;;
+    /*) ;;
+    *) echo "Absolute Workbench paths required: $path" >&2; exit 1 ;;
   esac
 done
 package=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$package")
@@ -28,16 +34,16 @@ exec 9>"$releases_dir/.deploy.lock"
 flock -n 9 || { echo "Another Workbench deployment is active" >&2; exit 1; }
 stage="$releases_dir/.stage-$version-$stamp-$$"
 release="$releases_dir/$version"
+previous_resolved=""
 previous_target=""
 previous_legacy=""
 switched=0
-probe=$(mktemp)
 pending="$root.next-$stamp"
 
 cleanup() {
   status=$?
   trap - EXIT
-  rm -f -- "$probe" "$pending"
+  rm -f -- "$pending"
   if [ -d "$stage" ]; then rm -rf -- "$stage"; fi
   if [ "$status" -ne 0 ] && [ "$switched" -eq 1 ]; then
     echo "Workbench deployment failed; restoring previous root." >&2
@@ -47,13 +53,13 @@ cleanup() {
       ln -s "$previous_target" "$pending"
       mv -Tf -- "$pending" "$root"
     elif [ -n "$previous_legacy" ]; then
-      rm -f -- "$root"
-      mv -- "$previous_legacy" "$root"
+      if [ -d "$previous_legacy" ]; then
+        rm -f -- "$root"
+        mv -- "$previous_legacy" "$root"
+      fi
     else
       rm -f -- "$root"
     fi
-    nginx -t >/dev/null 2>&1 || true
-    systemctl reload nginx >/dev/null 2>&1 || true
   fi
   exit "$status"
 }
@@ -72,12 +78,13 @@ fi
 
 if [ -L "$root" ]; then
   previous_target=$(readlink "$root")
+  previous_resolved=$(readlink -f "$root")
   python3 "$asset_retention" "$root" "$root-compat"
 elif [ -d "$root" ]; then
   python3 "$asset_retention" "$root" "$root-compat"
   previous_legacy="$releases_dir/.legacy-$stamp"
-  mv -- "$root" "$previous_legacy"
   switched=1
+  mv -- "$root" "$previous_legacy"
 elif [ -e "$root" ]; then
   echo "Unsafe existing Workbench root: $root" >&2
   exit 1
@@ -86,15 +93,10 @@ fi
 pending="$root.next-$stamp"
 rm -f -- "$pending"
 ln -s "$release" "$pending"
-mv -Tf -- "$pending" "$root"
 switched=1
+mv -Tf -- "$pending" "$root"
 
-nginx -t
-systemctl reload nginx
-curl --fail --silent --show-error --retry 8 --retry-all-errors --retry-delay 2 \
-  --max-time 20 --resolve workbench.minocc.top:443:127.0.0.1 \
-  https://workbench.minocc.top/BUILD.json > "$probe"
-python3 "$validator" published "$probe" "$version" "$source_commit" "$release/BUILD.json"
-
+python3 "$routing" "$(dirname "$routing")" "$root"
 switched=0
+python3 "$asset_retention" --prune "$releases_dir" "$root" "${previous_resolved:-$previous_legacy}" || echo "Workbench release pruning failed; the verified release remains active" >&2
 echo "Workbench $version deployed to $root -> $release"

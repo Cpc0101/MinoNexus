@@ -145,6 +145,25 @@ PUBLIC_URL
   printf '%s=%s\n' "$key" "$value" >> .env.next
 }
 
+# A host-side nginx reaches the loopback-published container port through its bridge.
+# Honor an explicit operator allow-list; never trust an entire subnet or arbitrary XFF.
+proxy_ips=${MINO_PROXY_IPS:-$(sed -n 's/^MINO_PROXY_IPS=//p' .env.next | tail -n 1)}
+if [ -z "$proxy_ips" ]; then
+  gateway=$(docker network inspect mino-production_default --format '{{range .IPAM.Config}}{{if .Gateway}}{{println .Gateway}}{{end}}{{end}}' | paste -sd, -)
+  test -n "$gateway" || { echo 'First deployment requires MINO_PROXY_IPS (exact host proxy peer addresses)' >&2; exit 1; }
+  proxy_ips="127.0.0.1,$gateway"
+fi
+proxy_ips=$(python3 - "$proxy_ips" <<'PEERS'
+import ipaddress, sys
+peers = [ipaddress.ip_address(text.strip()) for text in sys.argv[1].split(",")]
+if any(p.is_unspecified or p.is_multicast or getattr(p, "scope_id", None) for p in peers):
+    raise SystemExit("Invalid proxy peer address")
+print(",".join(dict.fromkeys(map(str, peers))))
+PEERS
+)
+sed -i '/^MINO_PROXY_IPS=/d' .env.next
+printf 'MINO_PROXY_IPS=%s\n' "$proxy_ips" >> .env.next
+
 set_public_env MINO_NEXUS_PUBLIC_URL "${MINO_NEXUS_PUBLIC_URL:-https://nexus.minocc.top}"
 set_public_env MINO_WORKBENCH_PUBLIC_URL "${MINO_WORKBENCH_PUBLIC_URL:-https://workbench.minocc.top}"
 set_public_env MINO_SCOUT_MANIFEST_URL "${MINO_SCOUT_MANIFEST_URL:-https://nexus.minocc.top/scout-release/manifest.json}"
@@ -356,6 +375,7 @@ test "$port_mapping" = "127.0.0.1:50104" || {
   echo "Refusing deployment: Nexus port mapping is '$port_mapping', expected 127.0.0.1:50104" >&2
   false
 }
+test "$(docker compose exec -T nexus printenv FORWARDED_ALLOW_IPS)" = "$proxy_ips"
 updated=0
 trap - ERR
 

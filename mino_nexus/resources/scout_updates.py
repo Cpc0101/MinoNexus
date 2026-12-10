@@ -18,7 +18,11 @@ TERMINAL = {"succeeded", "failed", "rolled_back", "cancelled", "expired"}
 
 
 def public(row):
-    return {"operation_id": row.operation_id, "node_id": row.node_id,
+    recovery = ({"required_action": "repair_original_operation_then_query_status",
+                 "operation_id": row.operation_id, "build_id": row.params.get("build_id"),
+                 "reason": "使用原操作的独立 helper 恢复并核验运行版本，再携原 operation_id 查询；不重发更新"}
+                if row.state == "needs_operator" else {})
+    return {**recovery, "operation_id": row.operation_id, "node_id": row.node_id,
             "state": row.state, "status": row.state, "params": row.params,
             "result": row.result, "created_at": row.created_at,
             "deadline": row.deadline, "dispatched_at": row.dispatched_at,
@@ -261,16 +265,62 @@ def idle_observation(db, row, live, *, source, first_only=False):
             "limits": "Current registry/DB observations, not an atomic snapshot or historical proof; status requests do not establish worker health."}
 
 
-async def _send(live, action, opid, params=None):
+async def _exchange(live, action, opid, params=None, *, timeout=25):
     payload = P.Execute(run_id="", step_idx=-1, sn="", capability_id="node.update",
         params={"action": action, "operation_id": opid, **(params or {})},
-        timeout_sec=20, executor_order=["core"], low_level={},
+        timeout_sec=min(20, timeout), executor_order=["core"], low_level={},
         selected_impl={"executor": "core", "runs_on": "scout",
                        "params_contract": {"version": 1}, "result_contract": {"version": 1}})
-    result = live.send(P.MsgType.EXECUTE, payload, timeout=25)
+    result = live.send(P.MsgType.EXECUTE, payload, timeout=timeout)
     if inspect.isawaitable(result):
         result = await result
-    return (getattr(result, "extra", {}) or {}).get("update")
+    extra = getattr(result, "extra", {}) or {}
+    receipt = extra.get("update")
+    if not isinstance(receipt, dict) or receipt.get("operation_id") != opid:
+        return None
+    # The build comes from the transport RESULT, never the operation's saved JSON.
+    identity = extra.get("execution_identity") or {}
+    build = identity.get("build") or {}
+    observed = ""
+    if (getattr(live, "scout_process_generation", "") and getattr(live, "node_connection_generation", "")
+            and identity.get("node_id") == live.node_id
+            and identity.get("scout_process_generation") == live.scout_process_generation
+            and identity.get("node_connection_generation") == live.node_connection_generation
+            and build.get("dirty") is False and isinstance(build.get("build_id"), str)):
+        observed = build["build_id"]
+    return {**receipt, "_loaded_build_id": observed, "_authenticated_node": live.node_id,
+            "_authenticated_owner": live.owner_user_id}
+
+
+def _pin_baseline(opid, live, build_id):
+    with session_scope(immediate=True) as db:
+        row = db.get(ScoutUpdate, opid)
+        if (row is None or row.state != "installing" or row.slot != live.node_id
+                or row.owner_user_id != live.owner_user_id):
+            return
+        observation = dict((row.result or {}).get("last_submit_observation") or {})
+        observation["baseline_build_id"] = build_id
+        row.result = {**(row.result or {}), "last_submit_observation": observation}
+
+
+async def _send(live, action, opid, params=None):
+    from mino_nexus.resources.node_registry import get_registry
+    registry = get_registry()
+    if action == "submit":
+        # Pin the loaded build in SQLite BEFORE the first update/swap, even if
+        # its ACK is lost. A missing baseline cannot later be inferred from a
+        # rolled_back response. Older Scouts may still prove forward success.
+        try:
+            before = await _exchange(live, "status", opid, timeout=3)
+        except Exception:
+            before = None
+        if (before and before.get("state") == "not_found" and before["_loaded_build_id"]
+                and registry.get_node(live.node_id) is live):
+            await asyncio.to_thread(_pin_baseline, opid, live, before["_loaded_build_id"])
+    if registry.get_node(live.node_id) is not live:
+        return None
+    receipt = await _exchange(live, action, opid, params)
+    return receipt if registry.get_node(live.node_id) is live else None
 
 
 def _prepare_tick(opid):
@@ -313,6 +363,12 @@ def _persist_tick(opid, action, receipt):
         if not row or row.state in TERMINAL:
             return
         state = receipt.get("state")
+        loaded = receipt.get("_loaded_build_id")
+        origin = (receipt.get("_authenticated_node"), receipt.get("_authenticated_owner"))
+        receipt = {k: v for k, v in receipt.items() if k not in {"_loaded_build_id", "_authenticated_node", "_authenticated_owner"}}
+        if receipt.get("build_id") and receipt["build_id"] != row.params["build_id"]:
+            row.state, row.result = "needs_operator", {**diagnostic_fields(row), "reason": "原操作目标 build 不匹配"}
+            return
         if state == "not_found":
             row.state = "needs_operator"
             row.result = {**diagnostic_fields(row), "reason": "执行端没有此操作回执；派发结果未知，不自动重发"}
@@ -335,11 +391,24 @@ def _persist_tick(opid, action, receipt):
                 **((row.result or {}).get("last_submit_observation") or {}), "outcome": "rejected_busy",
                 "busy_reason": busy_reason or {"reason_code": "scout_busy_reason_unavailable"}}}
         elif state in {"installing", "restarting", "verifying", "needs_operator", "failed", "rolled_back", "succeeded"}:
-            # Executor validates loaded build; a file version on disk is insufficient.
-            if state == "succeeded" and not (receipt.get("running_build_id") == row.params["build_id"]
-                    and receipt.get("running_version_verified") is True):
-                row.state, row.result = "needs_operator", {**diagnostic_fields(row), "reason": "运行 build 核验不匹配", "receipt": receipt}
-                return
+            if state in TERMINAL:
+                # The helper certifies the swap; the *current* authenticated
+                # Scout must independently report the same clean loaded build.
+                target = row.params.get("build_id")
+                baseline = ((row.result or {}).get("last_submit_observation") or {}).get("baseline_build_id")
+                if state == "failed":
+                    proven = (loaded and receipt.get("execution_started") == "no"
+                              and receipt.get("phase") == "helper_launch_fenced")
+                else:
+                    expected = baseline if state == "rolled_back" else target
+                    proven = (expected and loaded == expected == receipt.get("running_build_id")
+                              and receipt.get("running_version_verified") is True
+                              and (state != "rolled_back" or receipt.get("previous_build_id") == baseline))
+                if not (origin == (row.node_id, row.owner_user_id) and target
+                        and receipt.get("build_id") == target and proven):
+                    row.state, row.result = "needs_operator", {**diagnostic_fields(row),
+                        "reason": "目标、派发前基线、当前运行 build 或助手终态证明不足", "receipt": receipt}
+                    return
             row.state, row.result = state, {**receipt, **diagnostic_fields(row)}
             if state in TERMINAL:
                 row.slot = None
@@ -358,9 +427,25 @@ async def tick(opid):
         await asyncio.to_thread(_persist_tick, opid, action, receipt)
 
 
+async def reconcile_operator_receipt(node_id, opid, owner):
+    # Status is never submit/cancel. Never release a hold merely because the
+    # Scout rebooted, looks idle, or has lost the original operation directory.
+    from mino_nexus.resources.node_registry import get_registry
+    live = get_registry().get_node(node_id)
+    if not _supports(live) or live.owner_user_id != owner:
+        return
+    try:
+        receipt = await _send(live, "status", opid)
+    except Exception:
+        return
+    if isinstance(receipt, dict) and receipt.get("operation_id") == opid:
+        await asyncio.to_thread(_persist_tick, opid, "status", receipt)
+
+
 def _active_operations():
     with session_scope() as db:
-        return [r.operation_id for r in db.query(ScoutUpdate.operation_id).filter(ScoutUpdate.slot.is_not(None))]
+        return [r.operation_id for r in db.query(ScoutUpdate.operation_id).filter(
+            ScoutUpdate.slot.is_not(None), ScoutUpdate.state != "needs_operator")]
 
 
 async def worker():

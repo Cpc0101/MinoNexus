@@ -74,7 +74,11 @@ jobs:
       - name: Check environment boundary isolation
         run: python -B tools/check_environment_boundaries.py
       - name: Check Workbench deployment bundle
-        run: python -B tools/check_workbench_deploy_bundle.py
+        run: |
+          python -B tools/check_workbench_deploy_bundle.py
+          python -B tools/check_workbench_asset_retention.py
+          python -B tools/check_workbench_routing_syntax.py
+          python -B tools/check_oauth_proxy_peers.py
       - name: Check MCP public origins and response contracts
         run: |
           python -B tools/check_mcp_discovery_readiness.py
@@ -88,6 +92,11 @@ jobs:
           python -B tools/check_p0_recovery.py
           python -B tools/check_nexus_callback_lifecycle.py
           python -B tools/check_node_transport_boundaries.py
+      - name: Check Wave 2 lifecycle, concurrent sessions and MCP receipt producer
+        run: |
+          python -B tools/check_wave2_runtime.py
+          python -B tools/check_wave2_mcp_mix.py
+          python -B tools/capture_case_run_contract.py "$RUNNER_TEMP/nexus-case-run.json"
       - name: Check Agent task board contracts
         run: |
           python -B tools/check_agent_task_board.py

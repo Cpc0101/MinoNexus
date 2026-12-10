@@ -227,8 +227,9 @@ class ObserverDispatcher:
                 owners = await asyncio.to_thread(self._session_owners, tuple({client.token for client in candidates}))
             except Exception as exc:
                 SLog.w(TAG, f"实时会话核验暂不可用: {type(exc).__name__}")
-                for client in candidates:
-                    self.close(client, code=1013, reason="实时会话核验暂不可用")
+                # Keep the sockets, but withhold every frame until authorization succeeds.
+                # The next sweep retries even if no new notices arrive.
+                await asyncio.sleep(min(AUTH_SWEEP_SEC, 1.0))
                 continue
             for client in candidates:
                 if not self.contains(client):

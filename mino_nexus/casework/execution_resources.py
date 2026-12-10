@@ -225,9 +225,11 @@ def start_renewal_worker():
 
 def close_renewal_worker():
     global _LEASE_ENGINE
-    if _LEASE_WORKER.close() and _LEASE_ENGINE is not None:
+    stopped = _LEASE_WORKER.close()
+    if stopped and _LEASE_ENGINE is not None:
         _LEASE_ENGINE.dispose()
         _LEASE_ENGINE = None
+    return stopped
 
 
 class _LeaseDeadline(Exception):
@@ -299,7 +301,6 @@ def _strict_lease_pulse(original, handle, deadline, *, isolate=False, acknowledg
 
 @contextmanager
 def heartbeat(request):
-    from math import inf
     from mino_nexus.core.sqlite_failure import is_contention
 
     request["local_lease_contract"] = _STRICT_LOCAL_LEASE
@@ -321,12 +322,12 @@ def heartbeat(request):
                 failure = "resource_renewal_commit_unknown"
             except Exception as exc:
                 if is_contention(exc) and time.monotonic() < due:
-                    _LEASE_WORKER.arm(handle, delay=.2, priority=due if expires else inf)
+                    _LEASE_WORKER.arm(handle, delay=.2, priority=due)
                     return
                 failure = "resource_renewal_failed"
             else:
                 if expiry is None and time.monotonic() < due:
-                    _LEASE_WORKER.arm(handle, delay=.4, priority=due if expires else inf)
+                    _LEASE_WORKER.arm(handle, delay=.4, priority=due)
                     return
                 if expiry and time.monotonic() < due and expiry > time.time() and not handle.cancelled.is_set():
                     expires = expiry
@@ -348,7 +349,7 @@ def heartbeat(request):
                     pass
             _LEASE_WORKER.revoke(handle)
 
-    handle = _LEASE_WORKER.reserve(pulse, delay=0, priority=inf)
+    handle = _LEASE_WORKER.reserve(pulse, delay=0, priority=due)
     if handle is None:
         from mino_nexus.core.execution_pulse import yield_wait
         yield_wait()

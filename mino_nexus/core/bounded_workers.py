@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
+from queue import SimpleQueue
 import contextvars
 import logging
 import sys
@@ -37,15 +38,55 @@ class WorkerDeadline(TimeoutError):
 
 class BoundedWorkers:
     def __init__(self, name: str, workers: int):
+        if workers < 1:
+            raise ValueError("worker capacity must be positive")
         self.name = name
-        self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=name)
-        self._slots = threading.BoundedSemaphore(workers)
+        self._capacity = workers
+        self._queue = SimpleQueue()
+        self._threads = []
+        self._inflight = 0
+        self._closed = False
         self._lock = threading.Lock()
         self._active: dict[str, tuple[int, float, str]] = {}
 
-    async def run(self, fn, *args, timeout: float, label: str):
-        if not self._slots.acquire(blocking=False):
-            raise WorkerOverloaded(self.name)
+    def _serve(self):
+        while (item := self._queue.get()) is not None:
+            future, callback = item
+            if not future.set_running_or_notify_cancel():
+                with self._lock:
+                    self._inflight -= 1
+                del item, future, callback
+                continue
+            try:
+                value = callback()
+            except BaseException as exc:
+                with self._lock:
+                    self._inflight -= 1
+                future.set_exception(exc)
+            else:
+                with self._lock:
+                    self._inflight -= 1
+                future.set_result(value)
+                del value
+            finally:
+                # The idle thread must not retain the previous call's context/result.
+                del item, future, callback
+
+    def _submit(self, callback):
+        with self._lock:
+            if self._closed or self._inflight >= self._capacity:
+                raise WorkerOverloaded(self.name)
+            if self._inflight == len(self._threads):
+                thread = threading.Thread(target=self._serve, daemon=True,
+                    name=f"{self.name}-{len(self._threads)}")
+                thread.start()
+                self._threads.append(thread)
+            future = Future()
+            self._inflight += 1
+            self._queue.put((future, callback))
+            return future
+
+    def submit(self, fn, *args, label: str):
         context = contextvars.copy_context()
         call_id = uuid4().hex
 
@@ -58,12 +99,10 @@ class BoundedWorkers:
                 with self._lock:
                     self._active.pop(call_id, None)
 
-        try:
-            submitted = self._executor.submit(invoke)
-        except BaseException:
-            self._slots.release()
-            raise
-        submitted.add_done_callback(lambda _: self._slots.release())
+        return self._submit(invoke)
+
+    async def run(self, fn, *args, timeout: float, label: str):
+        submitted = self.submit(fn, *args, label=label)
         wrapped = asyncio.wrap_future(submitted)
         # Client cancellation/deadline leaves the thread and its admission intact.
         wrapped.add_done_callback(lambda future: None if future.cancelled() else future.exception())
@@ -89,4 +128,26 @@ class BoundedWorkers:
                            self.name, call_id, label, time.monotonic() - started, locations)
 
     def close(self):
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                for _ in self._threads:
+                    self._queue.put(None)
+
+    @property
+    def drained(self):
+        with self._lock:
+            return not self._inflight
+
+
+async def drain_pools(pools, *, timeout=5.0):
+    for pool in pools:
+        pool.close()
+    deadline = time.monotonic() + timeout
+    while not all(pool.drained for pool in pools):
+        if time.monotonic() >= deadline:
+            for pool in pools:
+                pool.log_stacks()
+            return False
+        await asyncio.sleep(.025)
+    return True

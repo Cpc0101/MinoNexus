@@ -82,7 +82,7 @@ def _release_in_transaction(db, doc, entry, *, unit=""):
 
 
 def release_turn(run_id, group, unit):
-    with run_store._LOCK:
+    with run_store.locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             row = db.get(AppRegressionRun, run_id)

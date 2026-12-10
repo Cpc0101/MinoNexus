@@ -339,8 +339,10 @@ def get_installation_status(install_id: str, sess: dict = Depends(current_sessio
     return ok(status)
 
 
-async def _close_node_connection(node_id: str, *, reason: str = "节点凭证已吊销") -> None:
+async def _close_node_connection(node_id: str, *, reason: str = "节点凭证已吊销", owner: str = "") -> None:
     live = get_registry().get_node(node_id)
+    if owner and live and live.owner_user_id != owner:
+        return
     connection = getattr(live.send, "__self__", None) if live else None
     if connection is not None and hasattr(connection, "close_transport"):
         await connection.close_transport(code=1008, reason=reason)
@@ -349,11 +351,10 @@ async def _close_node_connection(node_id: str, *, reason: str = "节点凭证已
 @router.post("/nodes/{node_id}/revoke-token")
 async def revoke_node_token(node_id: str, sess: dict = Depends(current_session)):
     nid = sanitize_id(node_id)
-    row = stored_node(nid)
-    if row is None or not node_visible(row, sess):
+    owner = str(sess.get("user_id") or "")
+    if not await asyncio.to_thread(revoke_node_credential, nid, owner):
         raise HTTPException(status_code=404, detail="没有这个节点")
-    revoke_node_credential(nid)
-    await _close_node_connection(nid)
+    await _close_node_connection(nid, owner=owner)
     return ok({"node_id": nid, "revoked": True})
 
 
@@ -439,14 +440,14 @@ def patch_node(
 async def claim_legacy_node(node_id: str, sess: dict = Depends(current_session)):
     from mino_nexus.resources.node_claim import claim
     nid = sanitize_id(node_id)
-    claim(nid, sess)
+    await asyncio.to_thread(claim, nid, sess)
     # Re-register with the persisted credential owner; previous plugin state is
     # not accepted as proof of an account identity.
     live = get_registry().get_node(nid)
     if live is not None:
         live.owner_user_id = str(sess["user_id"])
     await _close_node_connection(nid, reason="历史节点已认领，请重新注册")
-    return ok({"node": stored_node(nid)})
+    return ok({"node": await asyncio.to_thread(stored_node, nid)})
 
 
 
@@ -493,7 +494,7 @@ async def node_logs(
     nid = sanitize_id(node_id)
     if not nid:
         raise HTTPException(status_code=400, detail="node_id 无效")
-    _node_row_for_session(nid, studio_id=studio_id, sess=sess)
+    await asyncio.to_thread(_node_row_for_session, nid, studio_id=studio_id, sess=sess)
     live = get_registry().get_node(nid)
     if live is None or not live.alive or live.send is None:
         raise HTTPException(status_code=409, detail="节点离线，无法拉日志")
@@ -566,7 +567,7 @@ async def _relay_plugin(
     extra = dict(getattr(result, "extra", None) or {})
     plugins = data.get("plugins") if isinstance(data.get("plugins"), list) else extra.get("plugins")
     if isinstance(plugins, list):
-        get_registry().note_plugins(node_id, plugins)
+        await asyncio.to_thread(get_registry().note_plugins, node_id, plugins)
     if str(status).lower() not in ("pass", "passed", "ok", "success"):
         raise HTTPException(status_code=502, detail=error or summary or "节点拒绝了插件操作")
     configured = data.get("configured")
@@ -601,7 +602,7 @@ def _config_transfer_node(node_id: str, sess: dict):
 
 @router.post("/nodes/{node_id}/configuration/export")
 async def export_node_configuration(node_id: str, response: Response, sess: dict = Depends(current_session)):
-    live = _config_transfer_node(node_id, sess)
+    live = await asyncio.to_thread(_config_transfer_node, node_id, sess)
     out = await _relay_plugin(node_id, live, capability_id="node.config_export", params={}, timeout=60.0)
     if not isinstance(out["data"].get("archive"), str):
         raise HTTPException(status_code=502, detail="Scout 未返回配置文件，请升级 Scout")
@@ -611,7 +612,7 @@ async def export_node_configuration(node_id: str, response: Response, sess: dict
 
 @router.post("/nodes/{node_id}/configuration/import")
 async def import_node_configuration(node_id: str, body: NodeConfigImportBody, response: Response, sess: dict = Depends(current_session)):
-    live = _config_transfer_node(node_id, sess)
+    live = await asyncio.to_thread(_config_transfer_node, node_id, sess)
     if not body.overwrite:
         raise HTTPException(status_code=400, detail="请明确确认覆盖目标节点配置")
     out = await _relay_plugin(node_id, live, capability_id="node.config_import", params={"archive": body.archive}, timeout=60.0)
@@ -643,13 +644,13 @@ async def config_node_plugin(
     studio_id: str = Query(default=""),
     sess: dict = Depends(current_session),
 ):
-    _node_row_for_session(node_id, studio_id=studio_id, sess=sess)
+    await asyncio.to_thread(_node_row_for_session, node_id, studio_id=studio_id, sess=sess)
     kind = str(body.kind or "").strip()
     plugin_id = str(body.plugin_id or "").strip()
     _require_supported_provider(kind, plugin_id)
     if not kind or not plugin_id:
         raise HTTPException(status_code=400, detail="缺少插件分类或 id")
-    live = _require_live_node(node_id, sess, studio_id)
+    live = await asyncio.to_thread(_require_live_node, node_id, sess, studio_id)
     values = {str(k): str(v) for k, v in (body.values or {}).items() if str(k).strip()}
     cleared = [str(x).strip() for x in (body.clear or []) if str(x).strip()]
     out = await _relay_plugin(
@@ -780,7 +781,7 @@ async def plugin_status(node_id: str = Query(default=''), sess: dict = Depends(c
     """插件安装/配置状态；指定 node_id 时同时刷新下载中心的安装项。只读。"""
     from mino_nexus.resources import node_tools as service
 
-    rows = filter_nodes(ui_nodes(), sess, studio_id='')
+    rows = filter_nodes(await asyncio.to_thread(ui_nodes), sess, studio_id='')
     if node_id:
         nid = sanitize_id(node_id)
         rows = [row for row in rows if str(row.get('node_id') or '') == nid] if nid else []
@@ -830,7 +831,7 @@ async def install_channel_program(body: ChannelProgramBody, sess: dict = Depends
 @router.post('/plugins/install', status_code=202)
 async def install_plugin(body: PluginInstallBody, sess: dict = Depends(current_session)):
     from mino_nexus.contract.native_integrations import retired
-    _node_row_for_session(body.node_id, studio_id='', sess=sess)
+    await asyncio.to_thread(_node_row_for_session, body.node_id, studio_id='', sess=sess)
     raise HTTPException(status_code=410, detail=retired())
 
 
@@ -841,13 +842,13 @@ async def install_node_plugin(
     studio_id: str = Query(default=""),
     sess: dict = Depends(current_session),
 ):
-    _node_row_for_session(node_id, studio_id=studio_id, sess=sess)
+    await asyncio.to_thread(_node_row_for_session, node_id, studio_id=studio_id, sess=sess)
     kind = str(body.kind or "").strip()
     plugin_id = str(body.plugin_id or "").strip()
     _require_supported_provider(kind, plugin_id)
     if kind not in ("cli", "mcp"):
         raise HTTPException(status_code=400, detail="只有 CLI、MCP 需要安装")
-    live = _require_live_node(node_id, sess, studio_id)
+    live = await asyncio.to_thread(_require_live_node, node_id, sess, studio_id)
     out = await _relay_plugin(
         node_id,
         live,
@@ -865,11 +866,11 @@ async def remove_node_plugin(
     studio_id: str = Query(default=""),
     sess: dict = Depends(current_session),
 ):
-    _node_row_for_session(node_id, studio_id=studio_id, sess=sess)
+    await asyncio.to_thread(_node_row_for_session, node_id, studio_id=studio_id, sess=sess)
     kind = str(body.kind or "").strip()
     plugin_id = str(body.plugin_id or "").strip()
     _require_supported_provider(kind, plugin_id)
-    live = _require_live_node(node_id, sess, studio_id)
+    live = await asyncio.to_thread(_require_live_node, node_id, sess, studio_id)
     out = await _relay_plugin(
         node_id,
         live,
@@ -888,7 +889,7 @@ async def call_node_plugin(
     sess: dict = Depends(current_session),
 ):
     """把插件调用原样转给节点。不做能力白名单：Scout 不认识会自己回 FAIL。"""
-    _node_row_for_session(node_id, studio_id=studio_id, sess=sess)
+    await asyncio.to_thread(_node_row_for_session, node_id, studio_id=studio_id, sess=sess)
     cap = str(body.capability_id or "").strip()
     if not cap:
         raise HTTPException(status_code=400, detail="capability_id 不能为空")
@@ -902,7 +903,7 @@ async def call_node_plugin(
         plugin_id = str((body.params or {}).get("kind") or "")
     if cap == "plugin.bot.wechat" or cap.startswith("plugin.im."):
         raise HTTPException(status_code=410, detail="对话渠道能力已移除")
-    live = _require_live_node(node_id, sess, studio_id)
+    live = await asyncio.to_thread(_require_live_node, node_id, sess, studio_id)
     params = dict(body.params or {})
     timeout = 90.0 if cap == "plugin.cli.feishu" else 50.0
     out = await _relay_plugin(
@@ -923,7 +924,7 @@ async def command_node(
     studio_id: str = Query(default=""),
     sess: dict = Depends(current_session),
 ):
-    _node_row_for_session(node_id, studio_id=studio_id, sess=sess)
+    await asyncio.to_thread(_node_row_for_session, node_id, studio_id=studio_id, sess=sess)
     cmd = str(body.command or "").strip().lower()
     if cmd == "update":
         raise HTTPException(409, "请使用固定版本更新接口，并提供 operation_id 和 build_id")
@@ -932,7 +933,7 @@ async def command_node(
     if cmd not in _REMOTE_COMMANDS:
         raise HTTPException(status_code=400, detail="不支持的节点指令")
 
-    snap = stored_node(node_id) or {"node_id": node_id}
+    snap = await asyncio.to_thread(stored_node, node_id) or {"node_id": node_id}
     live = get_registry().get_node(node_id)
     row = {**(snap or {}), "node_id": node_id}
     if live is not None:
@@ -972,7 +973,7 @@ async def command_node(
     extra: dict[str, Any] = dict(getattr(result, "extra", None) or {})
     status = getattr(getattr(result, "status", None), "value", None) or getattr(result, "status", "")
     if str(status).lower() in ("pass", "passed", "ok", "success") and cmd in ("sleep", "wake"):
-        get_registry().note_host_mode(node_id, "asleep" if cmd == "sleep" else "running")
+        await asyncio.to_thread(get_registry().note_host_mode, node_id, "asleep" if cmd == "sleep" else "running")
     return ok({
         "node_id": node_id,
         "command": cmd,
@@ -986,11 +987,17 @@ async def command_node(
 @router.get("/nodes/{node_id}/update-status")
 def scout_update_status(node_id: str, operation_id: str = "", sess: dict = Depends(current_session)):
     _node_row_for_session(node_id, studio_id="", sess=sess)
-    from mino_nexus.resources.scout_updates import get
+    from mino_nexus.resources.scout_updates import get, reconcile_operator_receipt
+    from mino_nexus.core.async_util import run_sync
+    owner = str(sess["user_id"])
+    operation = get(node_id, operation_id, owner_user_id=owner)
+    if operation_id and operation and operation["state"] == "needs_operator":
+        run_sync(reconcile_operator_receipt(node_id, operation_id, owner), timeout=30)
+        operation = get(node_id, operation_id, owner_user_id=owner)
     live = get_registry().get_node(node_id)
     return ok({"node_id": node_id, "online": bool(live and live.alive),
         "running_version": live.scout_version if live and live.alive else None,
-        "operation": get(node_id, operation_id, owner_user_id=str(sess["user_id"]))})
+        "operation": operation})
 
 
 @router.post("/nodes/{node_id}/update")

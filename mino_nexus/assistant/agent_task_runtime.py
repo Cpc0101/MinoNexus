@@ -27,11 +27,13 @@ def start_board_heartbeat():
 
 def close_board_heartbeat():
     global _BOARD_ENGINE
-    if _BOARD.close() and _BOARD_ENGINE is not None:
+    stopped = _BOARD.close()
+    if stopped and _BOARD_ENGINE is not None:
         _BOARD_ENGINE.dispose()
         _BOARD_ENGINE = None
     with _BOARD_GUARD:
         _BOARD_USERS.clear()
+    return stopped
 
 
 def _touch_board(owner, task_id, handle):
@@ -258,7 +260,7 @@ def _end_standalone(uid, task_id, ok, summary):
 
 
 def _binding_error(code, message, state=None):
-    payload = {"reason_code": code, "message": message,
+    payload = {"reason_code": code, "message": message, "operation_started": False,
                "required_action": "agent_task_start → commentary startup_message（不能final）→ 同轮agent_task_event(startup_delivered=true, summary 含 board_url, phase, next_action) → 核验当前workflow绑定并推进；不得只登记/查询后结束"}
     if state:
         payload.update({key: state[key] for key in ("task_id", "board_url", "startup_message", "requires_visible_startup")})
@@ -335,6 +337,8 @@ def tracked_mcp(fn):
         except (ValueError, PermissionError) as exc:
             if standalone:
                 _end_standalone(uid, task_id, False, "MCP 调用被拒绝")
+            if isinstance(exc, tasks.PausedBeforeTool):
+                return _binding_error("agent_task_paused", "任务已暂停，本次操作未开始")
             return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
         except Exception:
             if standalone:
@@ -368,6 +372,8 @@ def tracked_mcp_wait(fn):
             with _board_heartbeat(uid, task_id):
                 result = await fn(uid, name, args)
         except (ValueError, PermissionError) as exc:
+            if isinstance(exc, tasks.PausedBeforeTool):
+                return _binding_error("agent_task_paused", "任务已暂停，本次操作未开始")
             return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
         finally:
             current.reset(token)

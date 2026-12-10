@@ -74,7 +74,7 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
     from mino_nexus.models.execution_resource import ExecutionResource
     from mino_nexus.records.write_state import unresolved
 
-    with run_store._LOCK:
+    with run_store.locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             run = db.get(AppRegressionRun, task_id)
@@ -247,7 +247,7 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
             doc["resource_isolated"] = False
         run.payload = doc
         db.flush()
-    with run_store._LOCK:
+    with run_store.locked():
         run_store._LIVE.pop(task_id, None)
         run_store.notify_resource_change()
 

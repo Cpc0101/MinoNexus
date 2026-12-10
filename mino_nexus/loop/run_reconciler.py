@@ -1,5 +1,5 @@
 """Bounded execution pulses selected from durable SQLite scheduling claims."""
-from concurrent.futures import ThreadPoolExecutor
+from mino_nexus.core.bounded_workers import BoundedWorkers
 import hashlib
 import json
 import threading
@@ -35,7 +35,7 @@ def _execute(work, *, recovery_probe: bool = True):
         try:
             deadline = time.monotonic() + PULSE_SECONDS
             with bind(lambda: time.monotonic() < deadline and queue.current(work), cursor=work["cursor"]):
-                with run_store._LOCK:
+                with run_store.locked():
                     run_store._LIVE.pop(work["task_id"], None)
                 doc = run_store.get(work["task_id"]) or {}
                 if run_store.task_is_live(doc):
@@ -66,7 +66,7 @@ def reconcile_now(task_id):
 class RunReconciler:
     def __init__(self, workers=4):
         self.workers = workers
-        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="run-reconcile")
+        self._pool = BoundedWorkers("run-reconcile", workers)
         self._stop = threading.Event()
         self._guard = threading.Lock()
         self._jobs = {}
@@ -90,7 +90,7 @@ class RunReconciler:
                 if work is None:
                     break
                 try:
-                    future = self._pool.submit(_execute, work)
+                    future = self._pool.submit(_execute, work, label="run-pulse")
                 except BaseException:
                     queue.finish(work, error="worker_submit_failed")
                     raise
@@ -117,7 +117,8 @@ class RunReconciler:
         wake()
         if self._thread is not None:
             self._thread.join(timeout=2)
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        self._pool.close()
+        return (self._thread is None or not self._thread.is_alive()) and self._pool.drained
 
     @property
     def active_count(self):

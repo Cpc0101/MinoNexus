@@ -19,9 +19,9 @@ DB_PATH = data_dir() / "mino.db"
 SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
 
 
-POOL_SIZE = 8
-POOL_MAX_OVERFLOW = 4
-POOL_TIMEOUT_SEC = 3.0
+POOL_SIZE = 32
+POOL_MAX_OVERFLOW = 32
+POOL_TIMEOUT_SEC = 15.0
 SQLITE_BUSY_TIMEOUT_MS = 30000
 WAL_CHECKPOINT_TIMEOUT_SEC = 1.0
 DATABASE_CLOSE_TIMEOUT_SEC = 3.0
@@ -114,6 +114,18 @@ def dedicated_writer_engine():
 engine = _build_engine()
 
 
+def _build_auth_reader():
+    reader = _build_engine(pool_size=4, max_overflow=4, pool_timeout=3.0)
+    @event.listens_for(reader, "connect")
+    def read_only(connection, _):
+        with closing(connection.cursor()) as cursor:
+            cursor.execute("PRAGMA query_only=ON")
+    return reader
+
+
+auth_reader = _build_auth_reader()
+
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -134,6 +146,7 @@ def _load_models() -> None:
 
 _ready = False
 _booting = False
+_boot_lock = threading.RLock()
 
 
 def get_db() -> Iterator[Session]:
@@ -146,12 +159,14 @@ def get_db() -> Iterator[Session]:
 
 
 @contextmanager
-def session_scope() -> Iterator[Session]:
+def session_scope(*, immediate: bool = False) -> Iterator[Session]:
     from mino_nexus.core.callback_scope import callback_boundary, require_callback_current
     with callback_boundary():
         ensure_db()
         db = SessionLocal()
         try:
+            if immediate:
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             yield db
             require_callback_current()
             db.commit()
@@ -175,6 +190,12 @@ def register_bootstrap(fn) -> None:
 
 
 def ensure_db() -> None:
+    if not _ready:
+        with _boot_lock:
+            _initialize_db()
+
+
+def _initialize_db() -> None:
     global _ready, _booting
     if _ready or _booting:
         return
@@ -205,6 +226,7 @@ def checkpoint_wal():
 def close_database() -> bool:
     # Dispose checked-in connections; in-use transactions remain owned by their callers.
     engine.dispose()
+    auth_reader.dispose()
     return checkpoint_wal()
 
 
@@ -238,14 +260,16 @@ async def close_database_on_shutdown() -> bool:
 
 def rebind_sqlite_to_data_dir() -> None:
     """测试在 monkeypatch MINO_NEXUS_DATA_DIR 后调用，避免写入真实 mino.db。"""
-    global engine, SessionLocal, DB_PATH, SQLALCHEMY_DATABASE_URL, _ready, _booting
+    global engine, auth_reader, SessionLocal, DB_PATH, SQLALCHEMY_DATABASE_URL, _ready, _booting
     try:
         engine.dispose()
+        auth_reader.dispose()
     except Exception:
         pass
     DB_PATH = data_dir() / "mino.db"
     SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
     engine = _build_engine()
+    auth_reader = _build_auth_reader()
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     _ready = False
     _booting = False

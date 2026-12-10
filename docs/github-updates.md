@@ -43,7 +43,7 @@ docker compose up -d
 
 现场构建：执行 `docker compose build`，再 `docker compose up -d --pull never`。Dockerfile 的 `source-wheel` 阶段只构建 Nexus 服务端 wheel，运行镜像安装该 wheel。正式 CI 只构建并推送腾讯云所需的 `linux/amd64` 镜像。运行容器非 root，单进程、50104、数据卷 `/data`，禁用 mDNS。
 
-反向代理需转发 Host、WebSocket Upgrade，并按 Workbench 的实际静态域名设置 `MINO_WORKBENCH_ORIGINS`。仅把真实代理地址写入 `MINO_PROXY_IPS`，不笼统信任所有来源。Scout 连接 `ws://服务器:50104/node`，TLS 代理使用 `wss://域名/node`。
+反向代理需转发 Host、WebSocket Upgrade，并按 Workbench 的实际静态域名设置 `MINO_WORKBENCH_ORIGINS`。仅把真实代理在容器内可见的地址写入仓库变量或服务器 .env 的 `MINO_PROXY_IPS`（逗号分隔的单个 IP，不接受网段、通配符）。首次建网须显式配置；宿主机 Nginx + 已存在的默认 Compose 网络可从实际 bridge gateway 推导。发布脚本会验证运行中 Uvicorn 的 FORWARDED_ALLOW_IPS；边缘 Nginx 使用 $remote_addr 替换外来 XFF。Scout 连接 `ws://服务器:50104/node`，TLS 代理使用 `wss://域名/node`。
 
 AI 配置通过 Workbench 按账号保存，不从 `MINO_AI_API_KEY` 等旧环境变量读取共享密钥，不把密钥写进镜像或 Compose。
 

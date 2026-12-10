@@ -75,10 +75,11 @@ def _verify_password(password: str, stored: str) -> bool:
 
 @contextmanager
 def _auth_read():
-    from mino_nexus.core.database import SessionLocal, ensure_db
+    from sqlalchemy.orm import Session
+    from mino_nexus.core.database import auth_reader, ensure_db
 
     ensure_db()
-    with SessionLocal() as db:
+    with Session(bind=auth_reader) as db:
         yield db
 
 
@@ -181,7 +182,6 @@ def _find_user(ident: str) -> Optional[dict[str, Any]]:
     return None
 
 
-_SESSION_PURGE_AT = 0
 
 
 def _session_view(row, now):
@@ -198,12 +198,9 @@ def session_of(token: str) -> Optional[dict[str, Any]]:
     if not tok:
         return None
 
-    global _SESSION_PURGE_AT
+    # Expiry is enforced on every read; issuance purges stale rows.
     now = _now()
-    with session_scope() as db:
-        if now - _SESSION_PURGE_AT >= 120:
-            db.execute(delete(AuthSession).where(AuthSession.expires_at <= now))
-            _SESSION_PURGE_AT = now
+    with _auth_read() as db:
         return _session_view(db.get(AuthSession, tok), now)
 
 

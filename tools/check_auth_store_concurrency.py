@@ -185,12 +185,14 @@ def check():
     def capture(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement.lower())
 
-    event.listen(database.engine, 'before_cursor_execute', capture)
+    for engine in (database.engine, database.auth_reader):
+        event.listen(engine, 'before_cursor_execute', capture)
     try:
         assert auth.api_session_for(owner_id)['token'] == ''
         assert auth.api_session_for('missing') is None
     finally:
-        event.remove(database.engine, 'before_cursor_execute', capture)
+        for engine in (database.engine, database.auth_reader):
+            event.remove(engine, 'before_cursor_execute', capture)
     assert len(statements) == 2 and all('where users.user_id = ' in statement for statement in statements)
     CHECKS.append('mcp_identity_only_queries_user_primary_key')
 

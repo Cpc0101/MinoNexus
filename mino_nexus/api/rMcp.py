@@ -36,13 +36,13 @@ PROTOCOL = "2025-03-26"
 _IDEMPOTENCY_META = "io.mino/idempotency-key"
 _IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{16,128}")
 
-_AUTH_WORKERS = BoundedWorkers("mcp-auth", max(4, int(os.environ.get("MINO_MCP_AUTH_WORKERS", "12") or 12)))
-_CONTROL_WORKERS = BoundedWorkers("mcp-control", max(4, int(os.environ.get("MINO_MCP_CONTROL_WORKERS", "8") or 8)))
+_AUTH_WORKERS = BoundedWorkers("mcp-auth", max(4, int(os.environ.get("MINO_MCP_AUTH_WORKERS", "32") or 32)))
+_CONTROL_WORKERS = BoundedWorkers("mcp-control", max(4, int(os.environ.get("MINO_MCP_CONTROL_WORKERS", "32") or 32)))
 _EVIDENCE_WORKERS = BoundedWorkers("mcp-evidence", 4)
 _CANCEL_WORKERS = BoundedWorkers("mcp-cancel", 2)
 _TOOL_WORKERS = BoundedWorkers("mcp-tools", 8)
 _CONTROL_TOOLS = frozenset({
-    "agent_guide", "tool_search", "agent_task_get", "agent_task_list",
+    "agent_guide", "tool_search", "agent_task_get", "agent_task_list", "agent_task_inbox",
     "task_get", "task_list", "task_snapshot", "task_admission", "task_cancel", "session_list",
 })
 _EVIDENCE_TOOLS = frozenset({
@@ -51,6 +51,10 @@ _EVIDENCE_TOOLS = frozenset({
 _CANCEL_TOOLS = frozenset({"debug_case_cancel", "debug_case_close"})
 _ASYNC_WAIT_TOOLS = frozenset({"task_wait", "debug_case_wait"})
 _WAIT_ADMISSION = WaitSignals()
+
+
+def request_pools():
+    return (_AUTH_WORKERS, _CONTROL_WORKERS, _EVIDENCE_WORKERS, _CANCEL_WORKERS, _TOOL_WORKERS)
 
 
 def _dispatch_budget(msg):
@@ -417,6 +421,8 @@ def _format_call(uid, name, args, spec, out, started):
 
     code = "" if out.ok else _error_code(out.status)
     body = {"ok": out.ok, "summary": out.summary, "data": out.data}
+    if getattr(out, "operation_started", None) is not None:
+        body["operation_started"] = out.operation_started
     if code:
         body["code"] = code
         body["retryable"] = code in {"conflict", "rate_limited"} or (code == "result_uncertain" and spec.get("risk") == "read")

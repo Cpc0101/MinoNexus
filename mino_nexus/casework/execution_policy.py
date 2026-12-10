@@ -11,7 +11,7 @@ from mino_nexus.contract.batch_policy import SCOUT_ADMISSION_WAIT_SECONDS
 def start_attempt(run_id, case, *, scoped_admission=False):
     from mino_nexus.casework import run_store
     from mino_nexus.contract.step_pointer import compute_case_wall_budget_sec
-    with run_store._LOCK:
+    with run_store.locked():
         doc = run_store.get(run_id)
         if not doc or not run_store.task_is_live(doc) or run_store.cancel_requested(run_id):
             raise ValueError("task_not_running")
@@ -56,7 +56,7 @@ def expire_runs():
             if remaining(snapshot) != 0:
                 continue
             with execution_user(snapshot["owner_user_id"]):
-                with run_store._LOCK:
+                with run_store.locked():
                     doc = run_store.get(snapshot["run_id"])
                     if not doc or not run_store.task_is_live(doc):
                         continue

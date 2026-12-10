@@ -165,16 +165,19 @@ def authenticate_registration(token: str, requested: str) -> dict[str, Any]:
                 "node_token": credential.token, "warnings": warnings}
 
 
-def revoke_node_credential(node_id: str) -> None:
-    from sqlalchemy import text
+def revoke_node_credential(node_id: str, owner: str) -> bool:
     from mino_nexus.core.database import session_scope
+    from mino_nexus.models.node import Node
     from mino_nexus.models.token import NodeCredential
 
-    with session_scope() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
+    with session_scope(immediate=True) as db:
+        node = db.get(Node, node_id)
         row = db.get(NodeCredential, node_id)
+        if not owner or node is None or node.owner_user_id != owner or (row and row.user_id != owner):
+            return False
         if row is not None:
             row.revoked_at = _now()
+        return True
 
 
 def install_token_ok(token: str) -> bool:

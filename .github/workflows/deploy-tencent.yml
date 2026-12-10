@@ -51,6 +51,7 @@ env:
   MINO_SCOUT_MANIFEST_URL: ${{ vars.MINO_SCOUT_MANIFEST_URL || 'https://nexus.minocc.top/scout-release/manifest.json' }}
   MINO_WORKBENCH_ORIGINS: ${{ vars.MINO_WORKBENCH_ORIGINS || 'https://workbench.minocc.top' }}
   MINO_DEPLOY_MIN_FREE_KB: ${{ vars.MINO_DEPLOY_MIN_FREE_KB || '3145728' }}
+  MINO_PROXY_IPS: ${{ vars.MINO_PROXY_IPS }}
   TCR_REGISTRY: hkccr.ccs.tencentyun.com
   TCR_IMAGE: hkccr.ccs.tencentyun.com/mino/mino-nexus
 
@@ -69,6 +70,7 @@ jobs:
           TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
         run: |
           set -euo pipefail
+          [[ "$MINO_PROXY_IPS" =~ ^[a-fA-F0-9:.,]*$ ]] || { echo 'Invalid proxy IP list' >&2; exit 1; }
           version=${REQUESTED_VERSION#v}
           image_tag=$REQUESTED_IMAGE_TAG
           case "$version" in
@@ -302,7 +304,7 @@ jobs:
         run: |
           set -euo pipefail
           ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "MINO_DEPLOY_SKIP_PULL=1 MINO_DEPLOY_MIN_FREE_KB='$MINO_DEPLOY_MIN_FREE_KB' MINO_NEXUS_PUBLIC_URL='$MINO_NEXUS_PUBLIC_URL' MINO_WORKBENCH_PUBLIC_URL='$MINO_WORKBENCH_PUBLIC_URL' MINO_SCOUT_MANIFEST_URL='$MINO_SCOUT_MANIFEST_URL' MINO_WORKBENCH_ORIGINS='$MINO_WORKBENCH_ORIGINS' MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE='$MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE' bash '$TENCENT_DEPLOY_DIR/.deploy-tencent.sh' '$NEXUS_VERSION' '$NEXUS_IMAGE_TAG' '$TENCENT_DEPLOY_DIR'"
+            "MINO_PROXY_IPS='$MINO_PROXY_IPS' MINO_DEPLOY_SKIP_PULL=1 MINO_DEPLOY_MIN_FREE_KB='$MINO_DEPLOY_MIN_FREE_KB' MINO_NEXUS_PUBLIC_URL='$MINO_NEXUS_PUBLIC_URL' MINO_WORKBENCH_PUBLIC_URL='$MINO_WORKBENCH_PUBLIC_URL' MINO_SCOUT_MANIFEST_URL='$MINO_SCOUT_MANIFEST_URL' MINO_WORKBENCH_ORIGINS='$MINO_WORKBENCH_ORIGINS' MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE='$MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE' bash '$TENCENT_DEPLOY_DIR/.deploy-tencent.sh' '$NEXUS_VERSION' '$NEXUS_IMAGE_TAG' '$TENCENT_DEPLOY_DIR'"
 
       - name: Verify deployment from Tencent
         run: |

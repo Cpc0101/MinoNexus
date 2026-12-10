@@ -1,6 +1,7 @@
 """Account-scoped asynchronous CLI installation, with durable uncertain dispatch."""
 from __future__ import annotations
 
+import asyncio
 import inspect
 import time
 import uuid
@@ -33,7 +34,10 @@ def _owner(node_id, user_id):
 
 
 def _live(node_id, user_id):
-    live = _owner(node_id, user_id)
+    return _ready(_owner(node_id, user_id))
+
+
+def _ready(live):
     if not live or not live.alive or live.draining or live.send is None:
         raise HTTPException(409, '节点离线，不能安装')
     if live.tool_tasks_version not in (1, 2) or live.plugins_ready is not True:
@@ -104,30 +108,33 @@ def _uncertain(task, error='节点应答未确认，只查询原任务，不自�
 
 
 async def refresh_task(node_id, user_id, task_id):
-    task = read(node_id, user_id, task_id)
+    task = await asyncio.to_thread(read, node_id, user_id, task_id)
     if task['state'] not in ACTIVE:
         return task
-    live = _owner(node_id, user_id)
+    live = await asyncio.to_thread(_owner, node_id, user_id)
     if not live or not live.alive or live.send is None or live.tool_tasks_version not in (1, 2):
         return task
     try:
         raw = await _rpc(live, 'node.tool_task_get', {'task_id': task_id})
-        _owner(node_id, user_id)
+        await asyncio.to_thread(_owner, node_id, user_id)
         if raw.get('task') is None:
-            return _uncertain(task, 'Scout 未找到原任务；只有显式重试同一请求才可能重新派发')
-        return _save({**task, 'owner_user_id': user_id}, raw['task'])
+            return await asyncio.to_thread(_uncertain, task, 'Scout 未找到原任务；只有显式重试同一请求才可能重新派发')
+        return await asyncio.to_thread(_save, {**task, 'owner_user_id': user_id}, raw['task'])
     except HTTPException:
         raise
     except Exception:
-        return _uncertain(task)
+        return await asyncio.to_thread(_uncertain, task)
 
 
-async def submit(node_id, user_id, operation_id, tool_id, action):
-    live = _owner(node_id, user_id)
+def _prepare_submission(node_id, user_id, operation_id, tool_id, action):
+    live = get_registry().get_node(node_id)
     if action not in {'install', 'update'} or tool_id not in {'chromium', 'adb.keyboard', 'appium'}:
         raise HTTPException(422, 'unsupported_tool_action')
     with session_scope() as db:
         db.execute(text('BEGIN IMMEDIATE'))
+        node = db.get(Node, node_id)
+        if not user_id or node is None or node.owner_user_id != user_id or (live and live.owner_user_id != user_id):
+            raise HTTPException(404, '没有这个节点')
         row = db.query(NodeToolTask).filter_by(owner_user_id=user_id, operation_id=operation_id).first()
         created = row is None
         if row:
@@ -136,7 +143,7 @@ async def submit(node_id, user_id, operation_id, tool_id, action):
             if row.state in TERMINAL or not live or not live.alive or live.draining or live.send is None or live.tool_tasks_version not in (1, 2) or live.plugins_ready is not True:
                 return _public(row)
         else:
-            live = _live(node_id, user_id)
+            _ready(live)
             if live.tool_tasks_version < 2 and (action == 'update' or tool_id in {'chromium', 'adb.keyboard', 'appium'}):
                 raise HTTPException(409, '当前 Scout 仅支持旧版插件安装，请先升级到下载中心合同 v2')
             from mino_nexus.resources.scout_updates import check_admission
@@ -152,32 +159,38 @@ async def submit(node_id, user_id, operation_id, tool_id, action):
             db.flush()
         task = {**_public(row), 'owner_user_id': user_id}
         generation = row.process_generation
-    if task['state'] in TERMINAL:
-        return read(node_id, user_id, task['task_id'])
+    return live, created, task, generation
+
+
+async def submit(node_id, user_id, operation_id, tool_id, action):
+    prepared = await asyncio.to_thread(_prepare_submission, node_id, user_id, operation_id, tool_id, action)
+    if isinstance(prepared, dict):
+        return prepared
+    live, created, task, generation = prepared
     try:
         if not created:
             raw = await _rpc(live, 'node.tool_task_get', {'task_id': task['task_id']})
             if raw.get('task') is not None:
-                return _save(task, raw['task'])
+                return await asyncio.to_thread(_save, task, raw['task'])
             # Only an explicit repeat POST, a definite not-found receipt, and the
             # same authenticated Scout process may dispatch the SAME task again.
             if not generation or generation != live.scout_process_generation:
-                return _uncertain(task, '节点进程身份已变化；原安装结果仍需核对')
-        current = _live(node_id, user_id)
+                return await asyncio.to_thread(_uncertain, task, '节点进程身份已变化；原安装结果仍需核对')
+        current = await asyncio.to_thread(_live, node_id, user_id)
         if current is not live:
-            return _uncertain(task)
+            return await asyncio.to_thread(_uncertain, task)
         raw = await _rpc(live, 'node.tool_task_submit', {'task_id': task['task_id'], 'tool_id': tool_id, 'action': action})
-        _owner(node_id, user_id)
-        return _save(task, raw.get('task'))
+        await asyncio.to_thread(_owner, node_id, user_id)
+        return await asyncio.to_thread(_save, task, raw.get('task'))
     except HTTPException:
         raise
     except RuntimeError as exc:
         if str(exc) in ('tool_busy', 'task_parameters_conflict', 'plugin_owner_unverified', 'unsupported_tool_action'):
-            _save(task, {**task, 'state': 'failed', 'error': str(exc)})
+            await asyncio.to_thread(_save, task, {**task, 'state': 'failed', 'error': str(exc)})
             raise HTTPException(409, str(exc)) from exc
-        return _uncertain(task)
+        return await asyncio.to_thread(_uncertain, task)
     except Exception:
-        return _uncertain(task)
+        return await asyncio.to_thread(_uncertain, task)
 
 
 def note_progress(node_id, user_id, progress):
@@ -197,8 +210,30 @@ def note_progress(node_id, user_id, progress):
         row.updated_at = time.time()
 
 
+def _store_inventory(node_id, user_id, snapshot):
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        node = db.get(Node, node_id)
+        if node is None or node.owner_user_id != user_id:
+            raise HTTPException(404, '没有这个节点')
+        node.extra = {**dict(node.extra or {}), 'tool_snapshot': {'owner_user_id': user_id, 'reported_at': time.time(), 'items': snapshot['items']}}
+
+
+def _inventory(node_id, user_id):
+    with session_scope() as db:
+        node = db.get(Node, node_id)
+        if node is None or node.owner_user_id != user_id:
+            raise HTTPException(404, '没有这个节点')
+        snapshot = dict((node.extra or {}).get('tool_snapshot') or {})
+        if snapshot.get('owner_user_id') != user_id:
+            snapshot = {}
+        tasks = [_public(r) for r in db.query(NodeToolTask).filter_by(owner_user_id=user_id, node_id=node_id).order_by(NodeToolTask.created_at.desc()).limit(20)]
+        active = [_public(r) for r in db.query(NodeToolTask).filter_by(owner_user_id=user_id, node_id=node_id).filter(NodeToolTask.state.in_(ACTIVE))]
+    return snapshot, tasks, active
+
+
 async def tools(node_id, user_id):
-    live = _owner(node_id, user_id)
+    live = await asyncio.to_thread(_owner, node_id, user_id)
     supported = bool(live and live.tool_tasks_version in (1, 2))
     online = bool(live and live.alive and not live.draining and live.send)
     stale = True
@@ -207,24 +242,13 @@ async def tools(node_id, user_id):
             raw = await _rpc(live, 'node.tools', {})
             snapshot = raw.get('tools')
             if isinstance(snapshot, dict) and snapshot.get('version') in (1, 2) and isinstance(snapshot.get('items'), list):
-                with session_scope() as db:
-                    db.execute(text("BEGIN IMMEDIATE"))
-                    node = db.get(Node, node_id)
-                    if node.owner_user_id != user_id:
-                        raise HTTPException(404, '没有这个节点')
-                    node.extra = {**dict(node.extra or {}), 'tool_snapshot': {'owner_user_id': user_id, 'reported_at': time.time(), 'items': snapshot['items']}}
+                await asyncio.to_thread(_store_inventory, node_id, user_id, snapshot)
                 stale = False
         except HTTPException:
             raise
         except Exception:
             pass
-    with session_scope() as db:
-        node = db.get(Node, node_id)
-        snapshot = dict((node.extra or {}).get('tool_snapshot') or {})
-        if snapshot.get('owner_user_id') != user_id:
-            snapshot = {}
-        tasks = [_public(r) for r in db.query(NodeToolTask).filter_by(owner_user_id=user_id, node_id=node_id).order_by(NodeToolTask.created_at.desc()).limit(20)]
-        active = [_public(r) for r in db.query(NodeToolTask).filter_by(owner_user_id=user_id, node_id=node_id).filter(NodeToolTask.state.in_(ACTIVE))]
+    snapshot, tasks, active = await asyncio.to_thread(_inventory, node_id, user_id)
     for task in active:
         updated = await refresh_task(node_id, user_id, task['task_id'])
         tasks = [t for t in tasks if t['task_id'] != updated['task_id']]

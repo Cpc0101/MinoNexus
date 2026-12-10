@@ -89,7 +89,7 @@ def force_release_task_resources(task_id: str, *, reason: str, actor: str | None
     if run_store.task_is_live(doc) or not doc.get("finished_at"):
         raise ValueError("task_still_running")
     request = str(request_id or f"force-release:{rid}").strip()[:160]
-    with run_store._LOCK:
+    with run_store.locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             run = db.get(AppRegressionRun, rid)

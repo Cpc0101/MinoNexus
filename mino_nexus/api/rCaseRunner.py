@@ -72,7 +72,7 @@ def _busy_detail(exc) -> dict:
     # isolation hold into a retryable conflict.
     precise = bool(own_code)
     own_capacity = getattr(exc, "capacity", None) or {}
-    return {"message": "device busy", "busy_task_id": getattr(exc, "busy_task_id", ""),
+    return {"operation_started": False, "message": "device busy", "busy_task_id": getattr(exc, "busy_task_id", ""),
             "sn": getattr(exc, "sn", ""),
             "reason": own_code if own_code.startswith(("web_", "resource_")) else (block.get("reason") or "resource_busy"),
             "reason_code": own_code or block.get("reason_code") or "resource_busy",
@@ -92,7 +92,7 @@ def _busy_detail(exc) -> dict:
 
 def _web_full_detail(exc) -> dict:
     from mino_nexus.resources.resource_claim_tx import web_capacity
-    return {"message": "web parallel full", "sn": exc.sn, "active": exc.active, "max": exc.limit,
+    return {"operation_started": False, "message": "web parallel full", "sn": exc.sn, "active": exc.active, "max": exc.limit,
             "reason": "web_parallel_full", "reason_code": "web_parallel_full",
             "decision": "blocked", "retryable": True, "retry_after_sec": 15,
             "wait_condition": "等待任一并行 lane 释放后重试", "conflict_key": exc.sn,
@@ -341,7 +341,7 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
     from mino_nexus.resources import repo_apps
     if repo_apps.has_app(str(app.get("project_id") or ""), str(app.get("id") or body.app_id)) is False:
         raise HTTPException(status_code=400, detail={
-            "reason_code": "app_not_in_repo_config",
+            "reason_code": "app_not_in_repo_config", "operation_started": False,
             "message": "仓库应用清单里没有 app_id 为这个应用的条目；改了 config.yaml 请先 push 并调用 repo_apps_sync"})
     cov = str(body.coverage or "").strip().lower()
     if cov not in ("", "once", "per_device"):
@@ -397,10 +397,10 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
     except cr.UiNotCoverable as exc:
         raise HTTPException(
             status_code=409 if exc.compilation_jobs else 400,
-            detail={"message": str(exc), "blocked": exc.blocked, "compilation_jobs": exc.compilation_jobs},
+            detail={"message": str(exc), "operation_started": False, "blocked": exc.blocked, "compilation_jobs": exc.compilation_jobs},
         ) from exc
     except RunScopeRejected as exc:
-        raise HTTPException(status_code=400, detail={"reason_code": exc.reason_code, "message": str(exc)}) from exc
+        raise HTTPException(status_code=400, detail={"operation_started": False, "reason_code": exc.reason_code, "message": str(exc)}) from exc
     except ValueError as exc:
         reason = str(exc)
         if reason == 'quality_baseline_required':

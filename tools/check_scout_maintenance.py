@@ -84,11 +84,11 @@ def main():
                     try:updates.cancel('testnode',op)
                     except HTTPException as exc:assert exc.status_code==409
                     else:raise AssertionError('Installing operation forcibly cancelled')
-                    send.return_value={'operation_id':op,'state':'succeeded','running_version_verified':False,'running_build_id':fixed['build_id']}
+                    send.return_value={'operation_id':op,'state':'succeeded','build_id':fixed['build_id'],'_loaded_build_id':fixed['build_id'],'_authenticated_node':'testnode','_authenticated_owner':'test-owner','running_version_verified':False,'running_build_id':fixed['build_id']}
                     asyncio.run(updates.tick(op))
                     assert get_lifecycle('testnode',op)['state']=='needs_operator'
                     assert get_lifecycle('testnode',op)['update_hold']
-                    send.return_value={'operation_id':op,'state':'succeeded','running_version_verified':True,'running_build_id':fixed['build_id']}
+                    send.return_value={'operation_id':op,'state':'succeeded','build_id':fixed['build_id'],'_loaded_build_id':fixed['build_id'],'_authenticated_node':'testnode','_authenticated_owner':'test-owner','running_version_verified':True,'running_build_id':fixed['build_id']}
                     asyncio.run(updates.tick(op))
                     final=get_lifecycle('testnode',op)
                     assert final['state']=='succeeded' and final['running_version_verified'] and not final['update_hold']
@@ -144,7 +144,7 @@ def main():
                         if action=='submit':
                             started.set();await release.wait()
                             return {'operation_id':operation,'state':'failed'}
-                        return {'operation_id':operation,'state':'succeeded',
+                        return {'operation_id':operation,'state':'succeeded','build_id':fixed['build_id'],'_loaded_build_id':fixed['build_id'],'_authenticated_node':'testnode','_authenticated_owner':'test-owner',
                                 'running_build_id':fixed['build_id'],'running_version_verified':True}
                     with patch.object(updates,'occupancy',return_value={'blocked':False}),patch.object(updates,'_send',side_effect=send),patch.object(updates.time,'time',return_value=5000):
                         first=asyncio.create_task(updates.tick(expired_op))

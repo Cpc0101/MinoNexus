@@ -97,7 +97,7 @@ async def main():
         route_checks.append(route)
         return real_owner(route)
 
-    event.listen(database.engine, 'before_cursor_execute', query)
+    event.listen(database.auth_reader, 'before_cursor_execute', query)
     assert auth_store.observer_session_owners(('token-a', 'expired', 'mismatched')) == {'token-a': 'a'}
     queries.clear()
     CHECKS.append('batch_auth_rejects_expired_and_owner_mismatch')
@@ -266,7 +266,7 @@ async def main():
             CHECKS.append('asgi_websocket_disconnect_removes_subscriber')
         finally:
             await observers.stop()
-            event.remove(database.engine, 'before_cursor_execute', query)
+            event.remove(database.auth_reader, 'before_cursor_execute', query)
         assert hub._pump.done() and not hub._closing and not hub._clients and not hub._ingress
         CHECKS.append('shutdown_closes_dispatcher_and_connections')
 

@@ -48,6 +48,10 @@ jobs:
           gh api "repos/Cpc0101/MinoWorkbench/releases/tags/$RELEASE_TAG" > release.json
           python3 -c 'import json; r=json.load(open("release.json")); assert r["draft"] is False and r["prerelease"] is False, "Only published stable releases may deploy"'
           source_commit=$(gh api "repos/Cpc0101/MinoWorkbench/commits/$RELEASE_TAG" --jq .sha)
+          for name in mino-workbench.conf mino-nexus.conf; do
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/Cpc0101/MinoWorkbench/contents/deploy/nginx/$name?ref=$source_commit" > "$name"
+          done
           mkdir validated
           python3 "$GITHUB_WORKSPACE/scripts/validate-workbench-release.py" package \
             "workbench-web-$version.tar.gz" "$version" "$source_commit" validated
@@ -85,6 +89,10 @@ jobs:
             "$TENCENT_USER@$TENCENT_HOST:$remote_dir/validate-workbench-release.py"
           scp -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes scripts/retain-workbench-assets.py \
             "$TENCENT_USER@$TENCENT_HOST:$remote_dir/retain-workbench-assets.py"
+          scp -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes scripts/install-workbench-routing.py \
+            "$TENCENT_USER@$TENCENT_HOST:$remote_dir/install-workbench-routing.py"
+          scp -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes workbench-package/mino-{workbench,nexus}.conf \
+            "$TENCENT_USER@$TENCENT_HOST:$remote_dir/"
           "${transport[@]}" "$TENCENT_USER@$TENCENT_HOST" \
             "bash '$remote_dir/deploy.sh' '$WORKBENCH_VERSION' '$remote_dir/package.tar.gz' '$WORKBENCH_RELEASES_DIR' '$WORKBENCH_ROOT' '$WORKBENCH_SOURCE_COMMIT'"
           "${transport[@]}" "$TENCENT_USER@$TENCENT_HOST" "rm -rf '$remote_dir'"

@@ -55,7 +55,7 @@ def enqueue(task_id, *, refresh=False):
         if refresh and row.state in {"retry", "partial", "failed"}:
             row.state = "pending"
             row.due_at = min(time(), row.due_at)
-        return index if index.get("sealed") else None
+        return index if index.get("sealed") and not refresh else None
 
 
 def backfill(limit=8):

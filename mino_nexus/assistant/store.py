@@ -331,7 +331,7 @@ def save_turn(turn: dict[str, Any]) -> None:
         if key in turn:
             detail[key] = _trace_value(str(turn.get(key) or ""))
     detail["text_truncated"] = any(len(str(turn.get(key) or "")) > 8000 for key in ("user_text", "assistant_text"))
-    with session_scope() as db:
+    with session_scope(immediate=True) as db:
         db.merge(AssistantTurn(
             turn_id=turn["turn_id"],
             user_id=turn.get("user_id", ""),
@@ -634,18 +634,30 @@ def ensure_assistant_token(user_id: str) -> str:
     表里只留哈希。有效就复用，被吊销或丢了就重新签发。"""
     from mino_nexus.models.assistant import AssistantMcpToken, AssistantProfile
 
+    def reusable(db, profile):
+        token = (profile.extra or {}).get("assistant_token") if profile is not None else ""
+        if token:
+            active = db.query(AssistantMcpToken.id).filter_by(
+                user_id=user_id, token_hash=_hash_token(token), revoked=False).first()
+            if active is not None:
+                return token
+        return None
+
     with session_scope() as db:
+        existing = reusable(db, db.get(AssistantProfile, user_id))
+        if existing:
+            return existing
+
+    with session_scope(immediate=True) as db:
         prof = db.get(AssistantProfile, user_id)
         if prof is None:
             prof = AssistantProfile(user_id=user_id)
             db.add(prof)
             db.flush()
         extra = dict(prof.extra or {})
-        cur = str(extra.get("assistant_token") or "")
-        if cur:
-            row = db.query(AssistantMcpToken).filter(AssistantMcpToken.token_hash == _hash_token(cur)).first()
-            if row is not None and not row.revoked:
-                return cur
+        existing = reusable(db, prof)
+        if existing:
+            return existing
         token = ASSISTANT_TOKEN_PREFIX + secrets.token_urlsafe(32)
         db.add(AssistantMcpToken(
             user_id=user_id, name="助手（IM）", kind="assistant",
