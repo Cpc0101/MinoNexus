@@ -168,6 +168,8 @@ if any(p.is_unspecified or p.is_multicast or getattr(p, "scope_id", None) for p 
 print(",".join(dict.fromkeys(map(str, peers))))
 PEERS
 )
+# Compose prefers the shell variable over .env; use the same normalized value in both.
+export MINO_PROXY_IPS="$proxy_ips"
 sed -i '/^MINO_PROXY_IPS=/d' .env.next
 printf 'MINO_PROXY_IPS=%s\n' "$proxy_ips" >> .env.next
 
@@ -391,7 +393,10 @@ test "$port_mapping" = "127.0.0.1:50104" || {
   echo "Refusing deployment: Nexus port mapping is '$port_mapping', expected 127.0.0.1:50104" >&2
   false
 }
-test "$(docker compose exec -T nexus printenv FORWARDED_ALLOW_IPS)" = "$proxy_ips"
+test "$(docker compose exec -T nexus printenv FORWARDED_ALLOW_IPS)" = "$proxy_ips" || {
+  echo "Nexus runtime proxy peers do not match the normalized deployment allow-list" >&2
+  false
+}
 updated=0
 trap - ERR
 if [ -n "$downtime_started" ]; then
