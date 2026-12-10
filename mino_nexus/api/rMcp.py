@@ -38,13 +38,15 @@ _IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{16,128}")
 
 _AUTH_WORKERS = BoundedWorkers("mcp-auth", max(4, int(os.environ.get("MINO_MCP_AUTH_WORKERS", "32") or 32)))
 _CONTROL_WORKERS = BoundedWorkers("mcp-control", max(4, int(os.environ.get("MINO_MCP_CONTROL_WORKERS", "32") or 32)))
+_TASK_CANCEL_WORKERS = BoundedWorkers("mcp-task-cancel", 4)
 _EVIDENCE_WORKERS = BoundedWorkers("mcp-evidence", 4)
 _CANCEL_WORKERS = BoundedWorkers("mcp-cancel", 2)
 _TOOL_WORKERS = BoundedWorkers("mcp-tools", 8)
 _CONTROL_TOOLS = frozenset({
     "agent_guide", "tool_search", "agent_task_get", "agent_task_list", "agent_task_inbox",
-    "task_get", "task_list", "task_snapshot", "task_admission", "task_cancel", "session_list",
+    "task_get", "task_list", "task_snapshot", "task_admission", "session_list",
 })
+_DURABLE_CANCEL_TOOLS = frozenset({"task_cancel"})
 _EVIDENCE_TOOLS = frozenset({
     "debug_case_status", "session_record", "session_events", "session_artifact", "session_screenshot",
 })
@@ -54,7 +56,7 @@ _WAIT_ADMISSION = WaitSignals()
 
 
 def request_pools():
-    return (_AUTH_WORKERS, _CONTROL_WORKERS, _EVIDENCE_WORKERS, _CANCEL_WORKERS, _TOOL_WORKERS)
+    return (_AUTH_WORKERS, _CONTROL_WORKERS, _TASK_CANCEL_WORKERS, _EVIDENCE_WORKERS, _CANCEL_WORKERS, _TOOL_WORKERS)
 
 
 def _dispatch_budget(msg):
@@ -70,6 +72,8 @@ def _dispatch_budget(msg):
         args = args if isinstance(args, dict) else {}
     if isinstance(name, str):
         name = function_name(name)
+    if isinstance(name, str) and name in _DURABLE_CANCEL_TOOLS:
+        return _TASK_CANCEL_WORKERS, 15.0
     control = method != "tools/call" or (isinstance(name, str) and name in _CONTROL_TOOLS)
     if control:
         return _CONTROL_WORKERS, 15.0

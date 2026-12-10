@@ -19,8 +19,25 @@ from typing import Any, Optional
 
 _LOCK = threading.RLock()
 _RESOURCE_CHANGED = threading.Condition(_LOCK)
+_RESOURCE_EPOCH = 0
 _LIVE: dict[str, dict[str, Any]] = {}
 _CANCEL = set()
+
+
+def _notify_resource_changed_locked() -> None:
+    global _RESOURCE_EPOCH
+    _RESOURCE_EPOCH += 1
+    _RESOURCE_CHANGED.notify_all()
+
+
+def resource_change_epoch() -> int:
+    return _RESOURCE_EPOCH
+
+
+def wait_resource_change_since(epoch: int, timeout: float) -> None:
+    with _RESOURCE_CHANGED:
+        if _RESOURCE_EPOCH == epoch:
+            _RESOURCE_CHANGED.wait(timeout=timeout)
 
 @contextmanager
 def locked():
@@ -750,7 +767,7 @@ def put(doc: dict[str, Any], *, cancel_attempts: bool = False) -> dict[str, Any]
         persisted = time.perf_counter()
         _cache_committed_locked(str(doc.get("run_id") or rid), doc)
         if not task_is_live(doc) or doc.get("cancel_requested"):
-            _RESOURCE_CHANGED.notify_all()
+            _notify_resource_changed_locked()
         trimmed = time.perf_counter()
     from mino_nexus.core.wait_signals import signals
     signals.publish(("run", str(doc.get("owner_user_id") or ""), str(doc.get("run_id") or rid)))
@@ -781,8 +798,8 @@ def wait_for_resource_group(run_id: str, group: str, *, wait=True) -> dict[str, 
     from mino_nexus.resources.run_budget import remaining
     from mino_nexus.resources.queue_deadline import expired, mark_expired, wait_seconds
 
-    with _RESOURCE_CHANGED:
-        while True:
+    while True:
+        with locked():
             doc = get(run_id)
             if not task_is_live(doc) or cancel_requested(run_id):
                 return None
@@ -821,19 +838,21 @@ def wait_for_resource_group(run_id: str, group: str, *, wait=True) -> dict[str, 
                     row.payload = current
             if changed:
                 _cache_committed_locked(run_id, current)
-                _RESOURCE_CHANGED.notify_all()
+                _notify_resource_changed_locked()
             if timed_out:
                 return None
             if acquired:
                 return current
             if not wait:
                 return None
-            _RESOURCE_CHANGED.wait(timeout=wait_seconds(current, current_entry))
+            epoch = _RESOURCE_EPOCH
+            delay = wait_seconds(current, current_entry)
+        wait_resource_change_since(epoch, delay)
 
 
 def notify_resource_change() -> None:
     with _RESOURCE_CHANGED:
-        _RESOURCE_CHANGED.notify_all()
+        _notify_resource_changed_locked()
 
 
 def wait_resource_change(timeout=2) -> None:
@@ -907,7 +926,7 @@ def release_finished_resource_group(run_id: str, group: str) -> None:
                 row.status = doc["status"] = "queued"
             row.payload = doc
         _cache_committed_locked(run_id, doc)
-        _RESOURCE_CHANGED.notify_all()
+        _notify_resource_changed_locked()
 
 
 

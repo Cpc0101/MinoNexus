@@ -112,12 +112,15 @@ class RunReconciler:
         self._thread.start()
         return self
 
-    def close(self):
+    def close(self, timeout: float = 2.0):
         self._stop.set()
         wake()
         if self._thread is not None:
             self._thread.join(timeout=2)
         self._pool.close()
+        deadline = time.monotonic() + max(0.0, timeout)
+        while not self._pool.drained and time.monotonic() < deadline:
+            time.sleep(0.025)
         return (self._thread is None or not self._thread.is_alive()) and self._pool.drained
 
     @property

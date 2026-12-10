@@ -148,7 +148,10 @@ assert call('GET','/assistant/agent-tasks/t')['supervision']['last_progress_at']
 paused=call('POST','/assistant/agent-tasks/t/event',{'event_id':'pause','status':'paused','summary':'Pause subsequent calls'});assert paused['lifecycle_status']=='paused'
 call('POST','/assistant/agent-tasks/t/heartbeat',{})
 assert call('GET','/assistant/agent-tasks/t')['lifecycle_status']=='paused'
-call('POST','/assistant/agent-tasks/t/event',{'event_id':'resume','status':'running','summary':'Allow subsequent calls'})
+call('POST','/assistant/agent-tasks/t/event',{'event_id':'late-running','status':'running','summary':'Late progress while paused'})
+assert call('GET','/assistant/agent-tasks/t')['lifecycle_status']=='paused'
+paused_rev=call('GET','/assistant/agent-tasks/t')['revision']
+call('POST','/assistant/agent-tasks/t/event',{'event_id':'resume','status':'running','expected_revision':paused_rev,'summary':'Allow subsequent calls'})
 assert call('GET','/assistant/workflows/w')['coverage']['formal_verified']==0
 user='member';call('GET','/assistant/agent-tasks/t',status=404);call('POST',q+'/standards/select',{'kind':'case','profile_id':'custom','revision':1},404);user='owner'
 call('POST',q+'/standards/select',{'kind':'case','profile_id':'custom','revision':2,'personal':True},404)

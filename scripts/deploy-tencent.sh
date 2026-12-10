@@ -149,7 +149,7 @@ PUBLIC_URL
 # Honor an explicit operator allow-list; never trust an entire subnet or arbitrary XFF.
 proxy_ips=${MINO_PROXY_IPS:-$(sed -n 's/^MINO_PROXY_IPS=//p' .env.next | tail -n 1)}
 if [ -z "$proxy_ips" ]; then
-  gateway=$(docker network inspect mino-production_default --format '{{range .IPAM.Config}}{{if .Gateway}}{{println .Gateway}}{{end}}{{end}}' | paste -sd, -)
+  gateway=$(docker network inspect mino-production_default --format '{{range .IPAM.Config}}{{if .Gateway}}{{println .Gateway}}{{end}}{{end}}' 2>/dev/null | paste -sd, - || true)
   test -n "$gateway" || { echo 'First deployment requires MINO_PROXY_IPS (exact host proxy peer addresses)' >&2; exit 1; }
   proxy_ips="127.0.0.1,$gateway"
 fi
@@ -315,17 +315,26 @@ rollback() {
 }
 trap rollback ERR
 
+downtime_started=""
 if [ -f docker-compose.yml ]; then
-  container=$(docker compose ps -q nexus 2>/dev/null | head -n 1 || true)
+  container=$(docker compose ps -aq nexus 2>/dev/null | head -n 1 || true)
 fi
 if [ -n "$container" ]; then
   previous_image=$(docker inspect -f '{{.Config.Image}}' "$container")
+  was_running=$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || echo "false")
   volume_name=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$container")
   test -n "$volume_name" || { echo "Named production data volume required for backup" >&2; false; }
   writers=$(docker ps --no-trunc -q --filter "volume=$volume_name")
-  test "$writers" = "$container" || { echo "Production data volume has unexpected running containers; refusing upgrade" >&2; false; }
+  if [ "$was_running" = "true" ]; then
+    test "$writers" = "$container" || { echo "Production data volume has unexpected running containers; refusing upgrade" >&2; false; }
+  else
+    test -z "$writers" || { echo "Production data volume has unexpected running containers while Nexus is stopped; refusing upgrade" >&2; false; }
+  fi
   require_deployment_free_space "Deployment blocked before stopping Nexus: insufficient disk space"
-  docker compose stop nexus
+  if [ "$was_running" = "true" ]; then
+    downtime_started=$(date +%s)
+    docker compose stop nexus
+  fi
   previous_schema=$(data_schema "$container" "$previous_image")
   if docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$container" | grep -q .; then
     mkdir -p "$backup_dir"
@@ -378,6 +387,9 @@ test "$port_mapping" = "127.0.0.1:50104" || {
 test "$(docker compose exec -T nexus printenv FORWARDED_ALLOW_IPS)" = "$proxy_ips"
 updated=0
 trap - ERR
+if [ -n "$downtime_started" ]; then
+  echo "Nexus upgrade downtime: $(( $(date +%s) - downtime_started ))s"
+fi
 
 prune_old_nexus_images() {
   repository="hkccr.ccs.tencentyun.com/mino/mino-nexus"

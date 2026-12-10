@@ -139,6 +139,18 @@ class BoundedWorkers:
         with self._lock:
             return not self._inflight
 
+    def stats(self) -> dict:
+        now = time.monotonic()
+        with self._lock:
+            oldest = max((now - started for _, started, _ in self._active.values()), default=0.0)
+            return {
+                "name": self.name,
+                "capacity": self._capacity,
+                "inflight": self._inflight,
+                "active": len(self._active),
+                "oldest_active_sec": round(oldest, 3),
+            }
+
 
 async def drain_pools(pools, *, timeout=5.0):
     for pool in pools:

@@ -102,7 +102,7 @@ def render(active, templates):
                 if len(directives(body, "proxy_pass")) != 1:
                     raise ValueError(f"Unexpected Nexus proxy in {path}")
                 headers = directives(body, "proxy_set_header")
-                xff = [(i, j) for i, j, args in headers if args and args[0].lower() == "x-forwarded-for"]
+                xff = [(i, j) for i, j, args in headers if args and args[0].strip("\"'").lower() == "x-forwarded-for"]
                 if directives(body, "include") or len(xff) > 1 or not headers:
                     # Adding the first local proxy_set_header drops all inherited headers.
                     raise ValueError(f"Cannot safely normalize inherited/included Nexus proxy headers in {path}")
@@ -228,6 +228,8 @@ def install(directory, root):
         if compat.parent.is_symlink() or compat.is_symlink():
             raise ValueError("Unsafe compat root")
         compat.mkdir(mode=0o755, parents=True, exist_ok=True)
+        os.chmod(compat.parent, 0o755)
+        os.chmod(compat, 0o755)
         with tempfile.NamedTemporaryFile(dir=compat, prefix="routing-probe-", suffix=".js") as sentinel:
             payload = f'/* {os.urandom(24).hex()} */'.encode()
             sentinel.write(payload)

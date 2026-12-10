@@ -18,8 +18,15 @@ TERMINAL = {"succeeded", "failed", "rolled_back", "cancelled", "expired"}
 
 
 def public(row):
+    submit_obs = (row.result or {}).get("last_submit_observation") or {}
+    can_reconcile_unstarted = bool(
+        row.state == "needs_operator"
+        and row.slot is not None
+        and submit_obs.get("baseline_process_generation")
+    )
     recovery = ({"required_action": "repair_original_operation_then_query_status",
                  "operation_id": row.operation_id, "build_id": row.params.get("build_id"),
+                 "can_reconcile_unstarted": can_reconcile_unstarted,
                  "reason": "使用原操作的独立 helper 恢复并核验运行版本，再携原 operation_id 查询；不重发更新"}
                 if row.state == "needs_operator" else {})
     return {**recovery, "operation_id": row.operation_id, "node_id": row.node_id,
@@ -143,37 +150,52 @@ def _request_new(node_id, owner, opid, params):
         return public(row)
 
 
+def _select_update_row(db, node_id, opid, owner_user_id):
+    if owner_user_id is not None:
+        owned_query = db.query(ScoutUpdate).filter_by(node_id=node_id)
+        if opid:
+            selected = owned_query.filter_by(operation_id=opid).first()
+        else:
+            selected = next((r for r in owned_query.order_by(ScoutUpdate.created_at.desc(), ScoutUpdate.operation_id).yield_per(100)
+                if r.owner_user_id == owner_user_id), None)
+        if selected is None or selected.owner_user_id != owner_user_id:
+            if opid:
+                raise HTTPException(404, "没有这个账号和节点的更新操作")
+            return None
+        opid = selected.operation_id
+    query = db.query(ScoutUpdate).filter_by(node_id=node_id)
+    row = query.filter_by(operation_id=opid).first() if opid else query.order_by(ScoutUpdate.created_at.desc()).first()
+    if opid and not row:
+        raise HTTPException(404, "没有这个节点的更新操作")
+    return row
+
+
 def get(node_id, opid="", *, owner_user_id=None, owner=None):
     if owner_user_id is not None and owner is not None and owner_user_id != owner:
         raise HTTPException(404, "没有这个账号的更新操作")
     owner_user_id = owner_user_id if owner_user_id is not None else owner
     from mino_nexus.resources.node_registry import get_registry
     live = get_registry().get_node(node_id)
+    needs_expiry = False
     with session_scope() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
-        hold(db, node_id)
-        if owner_user_id is not None:
-            owned_query = db.query(ScoutUpdate).filter_by(node_id=node_id)
-            if opid:
-                selected = owned_query.filter_by(operation_id=opid).first()
-            else:
-                selected = next((r for r in owned_query.order_by(ScoutUpdate.created_at.desc(), ScoutUpdate.operation_id).yield_per(100)
-                    if r.owner_user_id == owner_user_id), None)
-            if selected is None:
-                if opid:
-                    raise HTTPException(404, "没有这个账号和节点的更新操作")
+        active_hold = db.query(ScoutUpdate).filter_by(slot=node_id).first()
+        if active_hold and active_hold.state == "waiting_idle" and active_hold.deadline <= time.time():
+            needs_expiry = True
+        else:
+            row = _select_update_row(db, node_id, opid, owner_user_id)
+            if not row:
                 return None
-            if selected.owner_user_id != owner_user_id:
-                raise HTTPException(404, "没有这个账号和节点的更新操作")
-            opid = selected.operation_id
-        query = db.query(ScoutUpdate).filter_by(node_id=node_id)
-        row = query.filter_by(operation_id=opid).first() if opid else query.order_by(ScoutUpdate.created_at.desc()).first()
-        if opid and not row:
-            raise HTTPException(404, "没有这个节点的更新操作")
-        if not row:
-            return None
-        result = public(row)
-        snapshot = SimpleNamespace(node_id=row.node_id, owner_user_id=row.owner_user_id, state=row.state)
+            result = public(row)
+            snapshot = SimpleNamespace(node_id=row.node_id, owner_user_id=row.owner_user_id, state=row.state)
+    if needs_expiry:
+        with session_scope() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            hold(db, node_id)
+            row = _select_update_row(db, node_id, opid, owner_user_id)
+            if not row:
+                return None
+            result = public(row)
+            snapshot = SimpleNamespace(node_id=row.node_id, owner_user_id=row.owner_user_id, state=row.state)
     # Lifecycle convergence commits before potentially expensive read-only diagnostics.
     with session_scope() as db:
         result["current_idle_observation"] = idle_observation(db, snapshot, live, source="status_request")
@@ -289,7 +311,8 @@ async def _exchange(live, action, opid, params=None, *, timeout=25):
             and build.get("dirty") is False and isinstance(build.get("build_id"), str)):
         observed = build["build_id"]
     return {**receipt, "_loaded_build_id": observed, "_authenticated_node": live.node_id,
-            "_authenticated_owner": live.owner_user_id}
+            "_authenticated_owner": live.owner_user_id,
+            "_authenticated_process_generation": getattr(live, "scout_process_generation", "")}
 
 
 def _pin_baseline(opid, live, build_id):
@@ -327,8 +350,19 @@ def _prepare_tick(opid):
     from mino_nexus.resources.node_registry import get_registry
     with session_scope() as db:
         snapshot = db.get(ScoutUpdate, opid)
-        node_id = snapshot.node_id if snapshot else ""
-    live = get_registry().get_node(node_id) if node_id else None
+        if not snapshot or snapshot.state in TERMINAL:
+            return
+        node_id = snapshot.node_id
+        live = get_registry().get_node(node_id) if node_id else None
+        if snapshot.state != "waiting_idle" and (not _supports(live) or live.owner_user_id != snapshot.owner_user_id):
+            return
+        if snapshot.state == "waiting_idle" and snapshot.deadline > time.time():
+            probe_obs = idle_observation(db, snapshot, live, source="maintenance_worker", first_only=True)
+            prev_obs = (snapshot.result or {}).get("last_idle_observation") or {}
+            if (probe_obs["reason_codes"]
+                    and prev_obs.get("reason_codes") == probe_obs["reason_codes"]
+                    and time.time() - float(prev_obs.get("observed_at") or 0) < 15.0):
+                return
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(ScoutUpdate, opid)
@@ -348,8 +382,11 @@ def _prepare_tick(opid):
             # This persisted handoff is written BEFORE sending. After a crash only
             # query the original op, never submit an uncertain installation again.
             row.state, row.dispatched_at = "installing", time.time()
-            row.result = {**(row.result or {}), "last_submit_observation": {
-                "submitted_at": row.dispatched_at, "outcome": "unknown"}}
+            live_pg = getattr(live, "scout_process_generation", "") or ""
+            obs = {"submitted_at": row.dispatched_at, "outcome": "unknown"}
+            if live_pg:
+                obs["baseline_process_generation"] = live_pg
+            row.result = {**(row.result or {}), "last_submit_observation": obs}
             action = "submit"
         else:
             action = "status"
@@ -365,7 +402,9 @@ def _persist_tick(opid, action, receipt):
         state = receipt.get("state")
         loaded = receipt.get("_loaded_build_id")
         origin = (receipt.get("_authenticated_node"), receipt.get("_authenticated_owner"))
-        receipt = {k: v for k, v in receipt.items() if k not in {"_loaded_build_id", "_authenticated_node", "_authenticated_owner"}}
+        live_pg = receipt.get("_authenticated_process_generation") or ""
+        receipt = {k: v for k, v in receipt.items()
+                   if k not in {"_loaded_build_id", "_authenticated_node", "_authenticated_owner", "_authenticated_process_generation"}}
         if receipt.get("build_id") and receipt["build_id"] != row.params["build_id"]:
             row.state, row.result = "needs_operator", {**diagnostic_fields(row), "reason": "原操作目标 build 不匹配"}
             return
@@ -395,10 +434,18 @@ def _persist_tick(opid, action, receipt):
                 # The helper certifies the swap; the *current* authenticated
                 # Scout must independently report the same clean loaded build.
                 target = row.params.get("build_id")
-                baseline = ((row.result or {}).get("last_submit_observation") or {}).get("baseline_build_id")
+                submit_obs = (row.result or {}).get("last_submit_observation") or {}
+                baseline = submit_obs.get("baseline_build_id")
+                baseline_pg = submit_obs.get("baseline_process_generation") or ""
                 if state == "failed":
-                    proven = (loaded and receipt.get("execution_started") == "no"
-                              and receipt.get("phase") == "helper_launch_fenced")
+                    phase = receipt.get("phase")
+                    fenced_launch = (loaded and receipt.get("execution_started") == "no"
+                                     and phase == "helper_launch_fenced")
+                    fenced_unstarted = (loaded and receipt.get("execution_started") == "no"
+                                        and phase == "unstarted_fenced"
+                                        and bool(baseline_pg) and live_pg == baseline_pg
+                                        and (not baseline or loaded == baseline))
+                    proven = fenced_launch or fenced_unstarted
                 else:
                     expected = baseline if state == "rolled_back" else target
                     proven = (expected and loaded == expected == receipt.get("running_build_id")
@@ -442,6 +489,37 @@ async def reconcile_operator_receipt(node_id, opid, owner):
         await asyncio.to_thread(_persist_tick, opid, "status", receipt)
 
 
+async def reconcile_unstarted(node_id, opid, owner):
+    """Audited recovery for an interrupted pre-send handoff (not_found).
+
+    Requires the exact same authenticated Scout process generation pinned before
+    submit, then asks Scout to write a terminal unstarted_fenced tombstone under
+    install.lock so any delayed submit can never execute.
+    """
+    from mino_nexus.resources.node_registry import get_registry
+    live = get_registry().get_node(node_id)
+    if not _supports(live) or live.owner_user_id != owner:
+        raise HTTPException(409, "节点不在线、归属不符或不支持固定版本更新合同 v1")
+    with session_scope() as db:
+        row = db.get(ScoutUpdate, opid)
+        if not row or row.node_id != node_id or row.owner_user_id != owner:
+            raise HTTPException(404, "没有这个账号和节点的更新操作")
+        if row.state in TERMINAL:
+            return public(row)
+        if row.state != "needs_operator":
+            raise HTTPException(409, "仅可对处于 needs_operator 的原操作执行未开始围栏核验")
+        submit_obs = (row.result or {}).get("last_submit_observation") or {}
+        baseline_pg = submit_obs.get("baseline_process_generation") or ""
+        target_build = (row.params or {}).get("build_id") or ""
+    if not baseline_pg or getattr(live, "scout_process_generation", "") != baseline_pg:
+        raise HTTPException(409, "节点进程代次已变化或缺少派发前代次基线，无法证明从未开始；请现场核验后使用原 helper 恢复")
+    receipt = await _exchange(live, "fence_unstarted", opid, {"build_id": target_build}, timeout=20)
+    if not isinstance(receipt, dict) or receipt.get("operation_id") != opid:
+        raise HTTPException(502, "节点未返回有效的未开始围栏回执，门禁保持生效")
+    await asyncio.to_thread(_persist_tick, opid, "fence_unstarted", receipt)
+    return get(node_id, opid, owner_user_id=owner)
+
+
 def _active_operations():
     with session_scope() as db:
         return [r.operation_id for r in db.query(ScoutUpdate.operation_id).filter(
@@ -449,12 +527,28 @@ def _active_operations():
 
 
 async def worker():
+    inflight: dict[str, asyncio.Task] = {}
+    semaphore = asyncio.Semaphore(8)
+
+    async def _run_one(opid: str):
+        try:
+            async with semaphore:
+                await tick(opid)
+        except Exception as exc:
+            from mino_nexus.core.log import SLog
+            SLog.w("ScoutUpdate", f"tick failed: {type(exc).__name__}")
+        finally:
+            inflight.pop(opid, None)
+
     while True:
         try:
             ids = await asyncio.to_thread(_active_operations)
-            # Independent nodes must not be serialized behind an offline node.
-            for offset in range(0, len(ids), 8):
-                await asyncio.gather(*(tick(opid) for opid in ids[offset:offset + 8]))
+            # Independent nodes run under a sliding-window cap of 8 so one slow
+            # node never stalls unrelated ready nodes waiting in a later batch.
+            for opid in ids:
+                existing = inflight.get(opid)
+                if existing is None or existing.done():
+                    inflight[opid] = asyncio.create_task(_run_one(opid))
         except Exception as exc:
             from mino_nexus.core.log import SLog
             SLog.w("ScoutUpdate", type(exc).__name__)

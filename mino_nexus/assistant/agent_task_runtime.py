@@ -163,6 +163,16 @@ def observe_links(owner, task_id, args, outcome):
                 continue
 
 
+_PAUSED_ALLOWED_TOOLS = frozenset({
+    "nexus_resolve",
+    "agent.workflow.finish",
+    "agent.workflow.report",
+    "task.cancel",
+    "debug.case.cancel",
+    "debug.case.close",
+})
+
+
 def _begin_tracked_tool(spec, owner):
     binding = current.get()
     if not binding or str(spec.get("id", "")).startswith("agent.task."):
@@ -173,7 +183,7 @@ def _begin_tracked_tool(spec, owner):
     call_id, started = uuid4().hex, monotonic()
     name = str(spec.get("id") or "unknown")
     tasks.tool_begin(owner, task_id, call_id, name, str(spec.get("title") or name),
-                     allow_paused=spec.get("risk") == "read" or name in {"nexus_resolve", "agent.workflow.finish", "agent.workflow.report"})
+                     allow_paused=spec.get("risk") == "read" or name in _PAUSED_ALLOWED_TOOLS)
     return task_id, call_id, name, started
 
 

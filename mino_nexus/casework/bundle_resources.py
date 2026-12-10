@@ -191,8 +191,10 @@ def wait_turn(doc, group, case, request, target):
         field_defs = {field["key"]: field for field in merged_pool_field_defs(
             project_store.project_env(request["project_id"])) if field.get("key")}
 
-    with run_store._RESOURCE_CHANGED:
-        while not run_store.task_cancelled(run_id):
+    while not run_store.task_cancelled(run_id):
+        with run_store.locked():
+            if run_store.task_cancelled(run_id):
+                return False, "task_cancelled"
             changed = False
             with session_scope() as db:
                 db.execute(text("BEGIN IMMEDIATE"))
@@ -210,7 +212,7 @@ def wait_turn(doc, group, case, request, target):
                     changed = True
             if changed:
                 run_store._cache_committed_locked(run_id, current)
-                run_store._RESOURCE_CHANGED.notify_all()
+                run_store._notify_resource_changed_locked()
             if claim:
                 request.clear()
                 request.update(claim)
@@ -218,7 +220,9 @@ def wait_turn(doc, group, case, request, target):
             if reason not in _RETRY:
                 return False, reason
             entry = current["resource_queue"][group]
-            from mino_nexus.core.execution_pulse import yield_wait
-            yield_wait()
-            run_store._RESOURCE_CHANGED.wait(timeout=wait_seconds(current, entry) if entry["state"] == "waiting" else 2)
+            epoch = run_store.resource_change_epoch()
+            delay = wait_seconds(current, entry) if entry["state"] == "waiting" else 2
+        from mino_nexus.core.execution_pulse import yield_wait
+        yield_wait()
+        run_store.wait_resource_change_since(epoch, delay)
     return False, "task_cancelled"

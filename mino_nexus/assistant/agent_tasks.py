@@ -334,13 +334,23 @@ def mutate(owner, task_id, operation, args):
             return view(row, db)
         event_id = text(args.get("event_id"), "event_id", 128)
         if operation == "event":
+            expected_revision = args.get("expected_revision")
+            if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+                raise ValueError("expected_revision must be a nonnegative integer")
             status = args.get("status", "running")
-            effective_status = ("paused" if lifecycle(state) == "paused" and status not in TERMINAL
-                                and not (args.get("status") == "running") else status)
             if status not in STATUSES:
                 raise ValueError("Invalid agent task status")
             if state["active_calls"] and status in TERMINAL:
                 raise ValueError("Reconcile active tool calls before ending agent task")
+            # Only an explicit revision-checked resume may leave paused; late ordinary
+            # progress events with status="running" must not silently re-authorize writes.
+            explicit_resume = (
+                lifecycle(state) == "paused"
+                and args.get("status") == "running"
+                and expected_revision is not None
+            )
+            effective_status = ("paused" if lifecycle(state) == "paused" and status not in TERMINAL
+                                and not explicit_resume else status)
             from mino_nexus.contract.agent_task_policy import PHASES, normalize_activity_plan, activity_event
             extra = {}
             plan = state.get("activity_plan")
@@ -385,6 +395,8 @@ def mutate(owner, task_id, operation, args):
             previous = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=event_id).first()
             if _activity_payload_matches(previous, payload):
                 return view(row, db)
+            if expected_revision is not None and expected_revision != row.revision:
+                raise ValueError("agent_task_revision_conflict")
             if "phase" in extra:
                 blocked = _design_not_required(db, owner, state, extra["phase"])
                 if blocked:

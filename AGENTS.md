@@ -84,7 +84,7 @@ api/                     12   HTTP `r*.py` · WS `ws/observers.py`（UI）· `ws
 2. 两仓各自改 `protocol.py`
 3. 本地 fixture 只在本地核对，**不提交**
 
-协议**没有版本号字段**。加字段时 dumps 省略空值。
+信封 `v` 与 `REGISTER`/`REGISTERED` 的 `protocol_version` 强制校验整数版本号（当前 `2`，不协商，不匹配关闭 `1008`）；新增可选字段时 dumps 省略空值，能力基线保持向后兼容。
 
 ---
 

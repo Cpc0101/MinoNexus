@@ -261,15 +261,16 @@ async def close_database_on_shutdown() -> bool:
 def rebind_sqlite_to_data_dir() -> None:
     """测试在 monkeypatch MINO_NEXUS_DATA_DIR 后调用，避免写入真实 mino.db。"""
     global engine, auth_reader, SessionLocal, DB_PATH, SQLALCHEMY_DATABASE_URL, _ready, _booting
-    try:
-        engine.dispose()
-        auth_reader.dispose()
-    except Exception:
-        pass
-    DB_PATH = data_dir() / "mino.db"
-    SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
-    engine = _build_engine()
-    auth_reader = _build_auth_reader()
-    SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    _ready = False
-    _booting = False
+    with _boot_lock:
+        try:
+            engine.dispose()
+            auth_reader.dispose()
+        except Exception:
+            pass
+        DB_PATH = data_dir() / "mino.db"
+        SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
+        engine = _build_engine()
+        auth_reader = _build_auth_reader()
+        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        _ready = False
+        _booting = False

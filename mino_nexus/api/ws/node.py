@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import math
 import time
@@ -245,7 +246,22 @@ class NodeConnection:
             if env.payload.node_id != self.node_id:
                 return
             binding = self._binding(live)
-            self._pending_heartbeat = (env.payload, binding)
+            incoming = env.payload
+            if self._pending_heartbeat is not None:
+                prev_hb, _ = self._pending_heartbeat
+                merged_devices = {d.sn: d for d in (prev_hb.device_delta or [])}
+                for dev in (incoming.device_delta or []):
+                    merged_devices[dev.sn] = dev
+                incoming = dataclasses.replace(
+                    incoming,
+                    device_delta=list(merged_devices.values()),
+                    plugins=incoming.plugins if incoming.plugins is not None else prev_hb.plugins,
+                    plugins_ready=incoming.plugins_ready if incoming.plugins_ready is not None else prev_hb.plugins_ready,
+                    runtime_capabilities=(incoming.runtime_capabilities
+                                          if incoming.runtime_capabilities is not None else prev_hb.runtime_capabilities),
+                    executors=incoming.executors if incoming.executors is not None else prev_hb.executors,
+                )
+            self._pending_heartbeat = (incoming, binding)
             if self._heartbeat_task is None or self._heartbeat_task.done():
                 self._heartbeat_task = asyncio.create_task(self._dispatch_heartbeats())
                 self._heartbeat_task.add_done_callback(self._worker_done)
@@ -302,6 +318,10 @@ class NodeConnection:
                     await asyncio.shield(worker)
                 except PermissionError:
                     pass
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    SLog.w(TAG, f"[{binding['node_id']}] timed-out heartbeat worker ended: {type(exc).__name__}")
             except (ValueError, TypeError, AttributeError) as exc:
                 from mino_nexus.core.platform_contract import PlatformContractError
                 if isinstance(exc, PlatformContractError):

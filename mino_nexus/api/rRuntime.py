@@ -1026,6 +1026,14 @@ def cancel_scout_update(node_id: str, operation_id: str, sess: dict = Depends(cu
     return ok(cancel(node_id, operation_id, owner=str(sess["user_id"])))
 
 
+@router.post("/nodes/{node_id}/updates/{operation_id}/reconcile-unstarted")
+def reconcile_unstarted_scout_update(node_id: str, operation_id: str, sess: dict = Depends(current_session)):
+    _node_row_for_session(node_id, studio_id="", sess=sess)
+    from mino_nexus.resources.scout_updates import reconcile_unstarted
+    from mino_nexus.core.async_util import run_sync
+    return ok(run_sync(reconcile_unstarted(node_id, operation_id, str(sess["user_id"])), timeout=30))
+
+
 class NodeToolTaskBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,100}$")

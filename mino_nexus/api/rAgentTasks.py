@@ -108,6 +108,17 @@ def update_agent_task(task_id: str, operation: str, body: AgentTaskBody, sess: d
         return _call(agent_tasks.unlink, uid, task_id, args.get("kind"), args.get("reference"), args.get("event_id"), args.get("expected_revision"))
     if operation == "reconfigure":
         return _call(agent_tasks.reconfigure, uid, task_id, args)
+    if operation == "resume":
+        if args.get("expected_revision") is None:
+            raise HTTPException(422, "expected_revision is required to resume a paused agent task")
+        state = _call(agent_tasks.get, uid, task_id)["data"]
+        if state["source"] == "nexus_agent":
+            raise HTTPException(409, "Nexus Agent state is captured by its runtime; answer through the original request")
+        return _call(agent_tasks.mutate, uid, task_id, "event", {
+            **args,
+            "status": "running",
+            "summary": args.get("summary") or "Explicitly resumed paused agent task",
+        })
     if operation not in {"event", "heartbeat", "question", "answer", "acknowledge", "verify_answer"}:
         raise HTTPException(404, "Unknown agent operation")
     state = _call(agent_tasks.get, uid, task_id)["data"]
