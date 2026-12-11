@@ -1208,8 +1208,13 @@ def _cancel_run_locked(run_id: str, *, reason: str, release: bool) -> dict[str, 
     from mino_nexus.resources.scout_record_store import for_task
     records = for_task(run_id)
     if records or not release:
-        doc["cancel_requested"] = True
-        doc["cancel_reason"] = doc.get("cancel_reason") or reason
+        changed = False
+        if not doc.get("cancel_requested"):
+            doc["cancel_requested"] = True
+            changed = True
+        if not doc.get("cancel_reason"):
+            doc["cancel_reason"] = reason
+            changed = True
         admitted_units, legacy_units = set(), set()
         for row in records:
             unit = (row.get("payload") or {}).get("execution_unit_id")
@@ -1223,6 +1228,11 @@ def _cancel_run_locked(run_id: str, *, reason: str, release: bool) -> dict[str, 
             if case.get("status") == "pending" and not already_admitted:
                 case.update(status="cancelled", reason_code="task_cancelled", execution_started="no",
                             summary=doc["cancel_reason"])
+                changed = True
+        uncancelled_records = any(not row.get("cancel_requested") for row in records)
+        if not changed and not uncancelled_records:
+            _CANCEL.add(run_id)
+            return {"ok": True, "code": 202, "pending": True, "already": True, "doc": copy.deepcopy(doc)}
         out = put(doc, cancel_attempts=True)
         _CANCEL.add(run_id)
         return {"ok": True, "code": 202, "pending": True, "doc": out}
@@ -1368,6 +1378,7 @@ def refresh_scout_case(record: dict[str, Any], **fields: Any) -> dict[str, Any]:
         "assertions", "source_coverage", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "resource_isolated", "test_report", "phases",
         "data_outputs", "data_missing", "resource_resolution", "session_id", "attempt_id",
         "scout_admission_wait", "tested_build", "accepted_differences", "attempt_deadline_at",
+        "host_instance_id", "image_digest",
         "record_node_id", "record_source", "detail_availability", "status_sync_at", "summary_version", "status",
     }
     if set(fields) - allowed:

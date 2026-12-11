@@ -126,8 +126,14 @@ def ui_devices(
             "first_scout_id": persisted.get("first_scout_id") or "",
             "current_scout_id": row.get("node_id") or persisted.get("current_scout_id") or "",
             "node_alive": bool(row.get("node_alive")),
+            "node_draining": bool(row.get("node_draining")),
+            "slot_managed": bool(row.get("slot_managed")),
+            "slot_generation": int(row.get("slot_generation") or 0),
+            "host_instance_id": str(row.get("host_instance_id") or ""),
+            "image_digest": str(row.get("image_digest") or ""),
+            "session_invalidation_pending": bool(row.get("session_invalidation_pending")),
             "node_name": str((node_snapshots.get(str(row.get("node_id") or "")) or {}).get("hostname") or row.get("node_id") or ""),
-            **{k: row.get(k, persisted.get(k)) for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness")},
+            **{k: row.get(k, persisted.get(k)) for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness", "device_kind", "pool_tags")},
         })
     seen = {row["sn"] for row in out}
     for persisted in (stored_devices().values() if include_history else []):
@@ -202,7 +208,9 @@ def _offline_device_row(persisted: dict[str, Any], *, node_alive: bool = False, 
         "first_scout_id": row.get("first_scout_id") or "",
         "current_scout_id": row.get("current_scout_id") or "",
         "node_alive": node_alive,
-        **{k: row.get(k) for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness")},
+        "node_draining": False,
+        "session_invalidation_pending": False,
+        **{k: row.get(k) for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness", "device_kind", "pool_tags")},
     })
 
 
@@ -228,6 +236,11 @@ def _offline_row(snap: dict[str, Any]) -> dict[str, Any]:
         "alive": False,
         "busy": False,
         "draining": False,
+        "slot_managed": bool(snap.get("slot_managed")),
+        "slot_generation": int(snap.get("slot_generation") or 0),
+        "host_instance_id": str(snap.get("host_instance_id") or ""),
+        "image_digest": str(snap.get("image_digest") or ""),
+        "session_invalidation_pending": bool(snap.get("pending_stale_sns")),
         "active_runs": [],
         "executors": {},
         "devices": [],
@@ -282,12 +295,18 @@ def ui_nodes(registry: Optional[NodeRegistry] = None) -> list[dict[str, Any]]:
         devices = ui_devices_for_node(session, registry=reg)
         mode = str((session.host or {}).get("mode") or "")
         asleep = bool(session.alive and mode == "asleep")
+        status_text = (
+            "draining" if (session.alive and session.draining)
+            else "asleep" if asleep
+            else "online" if session.alive
+            else "offline"
+        )
         out.append({
             **session.brief(),
             "studio_id": session.studio_id or snap.get("studio_id") or "",
             "owner_user_id": session.owner_user_id or snap.get("owner_user_id") or "",
             "hostname": session.hostname or snap.get("hostname") or "",
-            "status": "asleep" if asleep else ("online" if session.alive else "offline"),
+            "status": status_text,
             "online": session.alive,
             "device_count": len(devices),
             "last_heartbeat": _iso(session.last_seen),
@@ -306,7 +325,11 @@ def ui_devices_for_node(node: NodeSession, registry: Optional[NodeRegistry] = No
     return [
         d for d in ui_devices(registry, account_scoped=False, include_history=False)
         if d.get("node_id") == node.node_id
-        and (d.get("platform") in ("desktop", "mac", "win", "web") or device_channels_online(d.get("channels")))
+        and (
+            d.get("platform") in ("desktop", "mac", "win", "web")
+            or d.get("device_kind") == "virtual_slot"
+            or device_channels_online(d.get("channels"))
+        )
     ]
 
 

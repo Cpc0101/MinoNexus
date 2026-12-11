@@ -51,7 +51,7 @@ def _inbox_from_scout(*, plugin_user_id: str = "", node_id: str = "", sn: str = 
     reg = get_registry()
     nid = str(node_id or "").strip()
     if sn:
-        node, _ = reg.resolve(sn)
+        node, _ = getattr(reg, "resolve_inflight", reg.resolve)(sn)
         if node is None or (nid and nid != node.node_id):
             return ""
         nid = node.node_id

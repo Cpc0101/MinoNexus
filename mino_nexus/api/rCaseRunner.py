@@ -199,6 +199,7 @@ class RunRequest(BaseModel):
     client_request_id: str = Field(default="", max_length=160)
     sn: str = ""
     sns: Optional[List[str]] = None
+    pool_tags: List[str] = Field(default_factory=list, max_length=16)
     coverage: str = ""
     platform: str = "android"
     case_ids: Optional[List[str]] = None
@@ -271,7 +272,7 @@ class TaskAccountTemplateStateBody(BaseModel):
 
 
 @router.get("/devices")
-def list_devices(only_online: bool = Query(False), compatible_only: bool = False, app_id: str = "", env_surface: str = "", env_profile: str = "", playwright_headless: bool = True, _sess: dict = Depends(current_session)):
+def list_devices(only_online: bool = Query(False), compatible_only: bool = False, app_id: str = "", env_surface: str = "", env_profile: str = "", playwright_headless: bool = True, pool_tags: str = "", _sess: dict = Depends(current_session)):
     from mino_nexus.resources.device_targets import apply_target_identity, evaluate
     app = None
     if app_id:
@@ -280,6 +281,12 @@ def list_devices(only_online: bool = Query(False), compatible_only: bool = False
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="App not found") from exc
     rows = ui_devices()
+    required_tags = {t.strip() for t in str(pool_tags or "").split(",") if t.strip()}
+    if required_tags:
+        rows = [
+            row for row in rows
+            if required_tags.issubset({str(t or "").strip() for t in (row.get("pool_tags") or []) if str(t or "").strip()})
+        ]
     if compatible_only and app is not None:
         from mino_nexus.resources.device_targets import target_channel
 
@@ -352,6 +359,7 @@ def run_cases(body: RunRequest, sess: dict = Depends(current_session)):
             app,
             sn=body.sn,
             sns=body.sns,
+            pool_tags=body.pool_tags,
             coverage=cov,
             platform=body.platform or "android",
             case_ids=body.case_ids,

@@ -118,3 +118,20 @@ def upsert_session(
         db.commit()
         db.refresh(row)
         return _row_to_dict(row)
+
+
+def mark_sessions_stale_for_sns(sns: list[str], *, reason: str = "slot_host_instance_changed") -> int:
+    """Mark all cached device_app_sessions for the given SNs as stale after VM/host rotation."""
+    clean = sorted({str(s or "").strip() for s in (sns or []) if str(s or "").strip()})
+    if not clean:
+        return 0
+    now = _now()
+    stale_reason = str(reason or "slot_host_instance_changed")[:200]
+    with session_scope() as db:
+        rows = db.query(DeviceAppSession).filter(DeviceAppSession.sn.in_(clean)).all()
+        for row in rows:
+            row.stale = 1
+            row.stale_reason = stale_reason
+            row.updated_at = now
+        db.commit()
+        return len(rows)

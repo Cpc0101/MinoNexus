@@ -20,9 +20,9 @@ def web_target_sn(physical_sn: str, app_id: str, surface: str) -> str:
 
 
 def parse_web_target_sn(sn: str) -> dict[str, str] | None:
-    """解析 `<physical_sn>:<app_id>:<surface>`；普通物理 SN 返回 None。"""
+    """解析 `<physical_sn>:<app_id>:<surface>`；普通物理 SN 与 `vdev:` 虚拟槽位 SN 返回 None。"""
     value = str(sn or "").strip()
-    if not value or ":" not in value:
+    if not value or ":" not in value or value.startswith("vdev:"):
         return None
     parts = value.split(":")
     if len(parts) != 3 or any(not part.strip() for part in parts):
@@ -190,15 +190,20 @@ def evaluate(row: dict, *, app: dict | None = None, surface="", profile="", head
     out = dict(row)
     code, reason = "", ""
     platform = str(row.get("platform") or row.get("type") or "").strip().lower()
-    physical = is_physical_platform(platform)
+    device_kind = str(row.get("device_kind") or "").strip().lower()
+    physical = is_physical_platform(platform) and device_kind != "virtual_slot"
     platform = _PLATFORM_ALIASES.get(platform, platform)
     from mino_nexus.platform.identity import current_user_id
     owner = str(row.get("owner_user_id") or "")
     if physical:
         # 实体手机插在电脑上就可用；不校验历史归属，也未归属也不阻塞。
-        # 但仍要求接入节点在线、设备通道连通，否则选中的是一台执行不了的手机。
+        # 但仍要求接入节点在线、未排空、机态会话失效已收敛、设备通道连通，否则选中的是一台执行不了的手机。
         if not row.get("node_alive", row.get("status") == "online"):
             code, reason = "node_offline", "所属 Scout 节点离线"
+        elif row.get("node_draining"):
+            code, reason = "node_draining", "所属 Scout 节点正在排空切换"
+        elif row.get("session_invalidation_pending"):
+            code, reason = "session_invalidation_pending", "所属 Scout 节点正在等待机态会话失效收敛"
         elif row.get("status") != "online":
             code, reason = "channel_offline", "设备执行通道未连接"
     elif not owner:
@@ -207,6 +212,10 @@ def evaluate(row: dict, *, app: dict | None = None, surface="", profile="", head
         code, reason = "not_owned", "设备不属于当前账号"
     elif not row.get("node_alive", row.get("status") == "online"):
         code, reason = "node_offline", "所属 Scout 节点离线"
+    elif row.get("node_draining"):
+        code, reason = "node_draining", "所属 Scout 节点正在排空切换"
+    elif row.get("session_invalidation_pending"):
+        code, reason = "session_invalidation_pending", "所属 Scout 节点正在等待机态会话失效收敛"
     elif platform in {"desktop", "mac", "win"}:
         if not row.get("session_generation") or row.get("capabilities") is None:
             code, reason = "desktop_unreported", "未上报桌面能力，请升级 Scout"
@@ -254,17 +263,43 @@ def bind_targets(app: dict, targets: dict[str, dict], *, profile: str, env_doc: 
     )} for sn, target in targets.items()}
 
 
-def select(app: dict, sns: list[str], **kwargs) -> tuple[list[str], dict[str, dict]]:
+def select(app: dict, sns: list[str], *, pool_tags: list[str] | None = None, **kwargs) -> tuple[list[str], dict[str, dict]]:
     from mino_nexus.resources.access_scope import require_owned_device
+    from mino_nexus.resources.node_registry import get_registry
     from mino_nexus.resources.ui_devices import ui_devices
+    required_tags = {str(t or "").strip() for t in (pool_tags or []) if str(t or "").strip()}
+    if sns and required_tags:
+        raise ValueError("sn/sns 与 pool_tags 互斥，不能同时指定")
     roster = {r["sn"]: r for r in ui_devices()}
     if not sns:
+        reg = get_registry()
         # Desktop selection is always explicit, never choose a different PC.
-        candidates = [evaluate(r, app=app, **{**kwargs, "allow_queue": False}) for r in roster.values()
-                      if r.get("platform") not in {"desktop", "mac", "win"}]
-        sns = [r["sn"] for r in candidates if r["executable"]][:1]
+        candidates = []
+        for r in roster.values():
+            if r.get("platform") in {"desktop", "mac", "win"}:
+                continue
+            if required_tags:
+                row_tags = {str(t or "").strip() for t in (r.get("pool_tags") or []) if str(t or "").strip()}
+                if not required_tags.issubset(row_tags):
+                    continue
+            candidates.append(evaluate(r, app=app, **{**kwargs, "allow_queue": False}))
+
+        def _load_key(item: dict) -> tuple[int, int, str]:
+            node = reg.get_node(str(item.get("node_id") or ""))
+            sn_val = str(item.get("sn") or "")
+            active_on_sn = (
+                sum(1 for w in (node.device_workload or []) if w.sn == sn_val and w.run_id)
+                if node is not None
+                else 0
+            )
+            node_runs = len(node.active_runs or []) if node is not None else 0
+            return (active_on_sn, node_runs, sn_val)
+
+        executable = sorted((r for r in candidates if r["executable"]), key=_load_key)
+        sns = [r["sn"] for r in executable][:1]
         if not sns and kwargs.get("allow_queue"):
-            sns = [r["sn"] for r in candidates if r.get("blocking_code") == "busy"][:1]
+            queueable = sorted((r for r in candidates if r.get("blocking_code") == "busy"), key=_load_key)
+            sns = [r["sn"] for r in queueable][:1]
     if not sns:
         raise ValueError("没有兼容且就绪的执行设备，请在 Workbench 选择设备")
     targets = {}

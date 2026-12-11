@@ -61,7 +61,20 @@ def is_package_cap(capability_id: str) -> bool:
     return str(capability_id or "").strip() in PACKAGE_CAPS
 
 
-def resolve_target(sn: str, node_id: str):
+_INFLIGHT_FORWARD_CAPS = frozenset({
+    "record.status",
+    "record.events",
+    "record.artifact",
+    "record.manifest",
+    "record.cancel",
+    "record.admission_scope",
+    "defect.status",
+    "write_stop_status",
+    "debug.capabilities",
+})
+
+
+def resolve_target(sn: str, node_id: str, *, allow_draining: bool = False):
     """→ (node, physical_sn, identity)。逻辑 SN 只用于寻址展示，执行句柄始终是物理 SN。"""
     requested_sn = str(sn or "").strip()
     try:
@@ -87,7 +100,8 @@ def resolve_target(sn: str, node_id: str):
         })
     reg = get_registry()
     if physical_sn:
-        node, reason = reg.resolve(physical_sn)
+        resolve_fn = getattr(reg, "resolve_inflight", reg.resolve) if allow_draining else reg.resolve
+        node, reason = resolve_fn(physical_sn)
         if node is None:
             raise ForwardError(OFFLINE_DEVICE if "未登记" in reason else OFFLINE_NODE, reason)
         return node, physical_sn, identity
@@ -105,7 +119,7 @@ def require_owner(node: Any, user_id: str, *, sn: str = "") -> None:
     from mino_nexus.resources.access_scope import node_owner_id
 
     device = node.devices.get(sn) if sn and getattr(node, "devices", None) else None
-    if device is not None and is_physical_platform(device.platform):
+    if device is not None and is_physical_platform(device.platform) and str(getattr(device, "device_kind", "") or "") != "virtual_slot":
         return
     if device is None and sn:
         from mino_nexus.resources.access_scope import is_physical_device
@@ -253,7 +267,10 @@ async def forward_async(
     cap = str(capability_id or "").strip()
     if not cap:
         raise ForwardError("target_unresolved", "capability_id 不能为空", status=400)
-    node, physical_sn, identity = resolve_target(str(sn or "").strip(), str(node_id or "").strip())
+    allow_draining = cap in _INFLIGHT_FORWARD_CAPS
+    node, physical_sn, identity = resolve_target(
+        str(sn or "").strip(), str(node_id or "").strip(), allow_draining=allow_draining
+    )
     require_owner(node, user_id, sn=physical_sn)
     payload = build_execute(
         capability_id=cap, params=params, sn=physical_sn, node=node, platform=platform,
@@ -325,7 +342,10 @@ def forward_sync(*, user_id: str = "", **kwargs: Any) -> dict[str, Any]:
 
 def resolve_async(*, sn: str = "", node_id: str = "", user_id: str = "") -> dict[str, Any]:
     """只查目标落在哪个节点、是否在线，不执行。"""
-    node, physical_sn, identity = resolve_target(str(sn or "").strip(), str(node_id or "").strip())
+    allow_draining = cap in _INFLIGHT_FORWARD_CAPS
+    node, physical_sn, identity = resolve_target(
+        str(sn or "").strip(), str(node_id or "").strip(), allow_draining=allow_draining
+    )
     require_owner(node, user_id, sn=physical_sn)
     host = getattr(node, "host", {}) or {}
     platform = str(host.get("os") or "") if isinstance(host, dict) else ""

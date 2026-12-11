@@ -26,6 +26,17 @@ def get_device_list(_sess: dict = Depends(current_session)):
     return ui_devices()
 
 
+@router.get("/pool")
+def get_device_pool(tags: str = "", platform: str = "", sess: dict = Depends(current_session)):
+    """按能力标签返回在线、未排空的可用槽位列表（空闲优先）。"""
+    from mino_nexus.resources.node_registry import get_registry
+
+    wanted = [t.strip() for t in str(tags or "").split(",") if t.strip()]
+    uid = str((sess or {}).get("user_id") or "").strip()
+    items = get_registry().resolve_pool(wanted, platform=platform, owner_user_id=uid)
+    return ok({"count": len(items), "items": items})
+
+
 @router.post("/command")
 def send_command(_sess: dict = Depends(current_session)):
     raise HTTPException(status_code=501, detail="设备指令经 Scout 执行，HTTP /device/command 已不再提供。")

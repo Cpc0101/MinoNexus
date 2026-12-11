@@ -55,6 +55,29 @@ def expire_runs():
         for snapshot in rows:
             if remaining(snapshot) != 0:
                 continue
+            if snapshot.get("cancel_requested"):
+                with execution_user(snapshot["owner_user_id"]):
+                    from mino_nexus.resources.scout_record_store import for_task
+                    existing_records = for_task(snapshot["run_id"])
+                if existing_records and all(r.get("cancel_requested") for r in existing_records):
+                    admitted = {
+                        (r.get("payload") or {}).get("execution_unit_id")
+                        for r in existing_records
+                        if (r.get("payload") or {}).get("execution_unit_id")
+                    }
+                    legacy = {
+                        (r["case_id"], r["sn"])
+                        for r in existing_records
+                        if not (r.get("payload") or {}).get("execution_unit_id")
+                    }
+                    has_pending_unadmitted = any(
+                        c.get("status") == "pending"
+                        and c.get("execution_unit_id") not in admitted
+                        and (c.get("case_id"), c.get("sn")) not in legacy
+                        for c in (snapshot.get("cases") or [])
+                    )
+                    if not has_pending_unadmitted:
+                        continue
             with execution_user(snapshot["owner_user_id"]):
                 with run_store.locked():
                     doc = run_store.get(snapshot["run_id"])

@@ -38,7 +38,8 @@ async def _dispatch_set_input_method(sn: str, *, ime: str) -> dict[str, Any]:
     if not key:
         raise ValueError("请指定设备 sn")
 
-    node, why = get_registry().resolve(key)
+    reg = get_registry()
+    node, why = getattr(reg, "resolve_inflight", reg.resolve)(key)
     if node is None:
         raise RuntimeError(why or "找不到在线 Scout 节点")
 

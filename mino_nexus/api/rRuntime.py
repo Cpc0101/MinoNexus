@@ -348,6 +348,29 @@ async def _close_node_connection(node_id: str, *, reason: str = "节点凭证已
         await connection.close_transport(code=1008, reason=reason)
 
 
+@router.post("/nodes/{node_id}/slot-token")
+async def create_slot_node_token(
+    node_id: str,
+    response: Response,
+    rotate: bool = Query(default=False),
+    sess: dict = Depends(current_session),
+):
+    """为固定 16 位逻辑槽位预签发或轮换长期 NodeCredential（用于外部托管宿主，避免一次性安装码冲突）。"""
+    from mino_nexus.resources.runtime_tokens import issue_slot_node_credential
+
+    owner = str(sess.get("user_id") or "")
+    try:
+        issued = await asyncio.to_thread(issue_slot_node_credential, node_id, user_id=owner, rotate=rotate)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if issued.get("rotated"):
+        await _close_node_connection(issued["node_id"], reason="托管槽位凭证已轮换", owner=owner)
+    response.headers["Cache-Control"] = "no-store"
+    return ok(issued)
+
+
 @router.post("/nodes/{node_id}/revoke-token")
 async def revoke_node_token(node_id: str, sess: dict = Depends(current_session)):
     nid = sanitize_id(node_id)

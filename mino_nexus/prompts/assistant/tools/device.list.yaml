@@ -25,6 +25,9 @@ params_schema:
     only_online:
       type: boolean
       description: "Whether ordinary device queries show only online devices; default true. Application-channel queries separately report unavailability reasons."
+    pool_tags:
+      type: string
+      description: "Optional comma-separated pool capability tags to filter managed virtual slots (for example, 'android,arm64,virtual')."
     intent:
       type: string
       enum:

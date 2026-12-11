@@ -25,7 +25,13 @@ params_schema:
       description: "Environment for this run, such as test/pre/prod."
     sn:
       type: string
-      description: "Execution target. For API-only work, select an api node from device.list (no browser/phone needed); requires an api.testing contract. For UI work, prefer the application-level logical SN from device.list; physical_sn is also accepted. Do not construct application/channel identifiers."
+      description: "Execution target. For API-only work, select an api node from device.list (no browser/phone needed); requires an api.testing contract. For UI work, prefer the application-level logical SN from device.list; physical_sn is also accepted. Do not construct application/channel identifiers. Mutually exclusive with pool_tags."
+    pool_tags:
+      type: array
+      maxItems: 16
+      items:
+        type: string
+      description: "Resource pool capability tags for automatic idle virtual-slot selection (for example, ['android', 'arm64', 'virtual']). Mutually exclusive with explicit sn/sns."
     modules:
       type: array
       items:

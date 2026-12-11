@@ -13,20 +13,85 @@ from mino_nexus.casework import run_store
 
 
 _RECOVERY_RETRY_AFTER_SEC = 30.0
-_RECOVERY_RETRY_AT: dict[str, float] = {}
+_RECOVERY_TRANSIENT_MAX_SEC = 600.0
+_RECOVERY_MANUAL_REVIEW_BACKOFF_SEC = 3600.0
+_NON_AUTO_RECOVERABLE_REASONS = frozenset({
+    "recovery_write_outcome_unknown",
+    "recovery_write_evidence_required",
+})
+_PROJECTION_BASE_BACKOFF_SEC = 10.0
+_PROJECTION_TRANSIENT_MAX_SEC = 600.0
+_PROJECTION_CONFLICT_BACKOFF_SEC = 3600.0
+_PROJECTION_IDLE_SCAN_SEC = 60.0
+_SETTLEMENT_BASE_BACKOFF_SEC = 15.0
+_SETTLEMENT_TRANSIENT_MAX_SEC = 600.0
+_SETTLEMENT_CONFLICT_BACKOFF_SEC = 3600.0
+
+_RECOVERY_RETRY_STATE: dict[str, tuple[float, int]] = {}
+_PROJECTION_RETRY_STATE: dict[str, tuple[float, int]] = {}
+_SETTLEMENT_RETRY_STATE: dict[str, tuple[float, int]] = {}
+_PROJECTION_SCAN_NEXT_AT: float = 0.0
+
+
+def request_projection_repair() -> None:
+    """Wake the next terminal projection scan immediately after a failed live projection."""
+    global _PROJECTION_SCAN_NEXT_AT
+    _PROJECTION_SCAN_NEXT_AT = 0.0
+
+
+def _retry_key(row: dict) -> str:
+    return f"{row['session_id']}:{row.get('summary_version') or 0}"
+
+
+def _prune_retry_state(state: dict[str, tuple[float, int]], now: float, max_entries: int = 512) -> None:
+    if len(state) <= max_entries:
+        return
+    cutoff = now - 300.0
+    for stale in [item for item, (retry_at, _) in list(state.items()) if retry_at < cutoff]:
+        state.pop(stale, None)
+    if len(state) > max_entries:
+        for stale, _ in sorted(state.items(), key=lambda kv: kv[1][0])[: len(state) - max_entries]:
+            state.pop(stale, None)
+
+
+def _is_retry_due(state: dict[str, tuple[float, int]], row: dict, now: float) -> bool:
+    entry = state.get(_retry_key(row))
+    return entry is None or now >= entry[0]
+
+
+def _note_retry_failure(
+    state: dict[str, tuple[float, int]],
+    row: dict,
+    now: float,
+    *,
+    base_sec: float,
+    max_sec: float,
+    deterministic: bool = False,
+    deterministic_sec: float = 3600.0,
+) -> tuple[float, int]:
+    key = _retry_key(row)
+    _, prev_attempts = state.get(key, (0.0, 0))
+    attempts = prev_attempts + 1
+    if deterministic:
+        delay = deterministic_sec
+    else:
+        delay = min(max_sec, base_sec * (2 ** min(prev_attempts, 6)))
+    state[key] = (now + delay, attempts)
+    _prune_retry_state(state, now)
+    return delay, attempts
+
+
+def _clear_retry_state(state: dict[str, tuple[float, int]], row: dict) -> None:
+    state.pop(_retry_key(row), None)
 
 
 def _recovery_due(row: dict, now: float) -> bool:
-    key = f"{row['session_id']}:{row.get('summary_version') or 0}"
-    previous = _RECOVERY_RETRY_AT.get(key, 0.0)
-    if previous and now < previous:
+    if not _is_retry_due(_RECOVERY_RETRY_STATE, row, now):
         return False
-    _RECOVERY_RETRY_AT[key] = now + _RECOVERY_RETRY_AFTER_SEC
-    if len(_RECOVERY_RETRY_AT) > 512:
-        cutoff = now - 300.0
-        for stale in [item for item, retry_at in _RECOVERY_RETRY_AT.items()
-                      if retry_at - _RECOVERY_RETRY_AFTER_SEC < cutoff]:
-            _RECOVERY_RETRY_AT.pop(stale, None)
+    key = _retry_key(row)
+    _, prev_attempts = _RECOVERY_RETRY_STATE.get(key, (0.0, 0))
+    _RECOVERY_RETRY_STATE[key] = (now + _RECOVERY_RETRY_AFTER_SEC, prev_attempts)
+    _prune_retry_state(_RECOVERY_RETRY_STATE, now)
     return True
 
 
@@ -286,23 +351,65 @@ def repair_orphaned_receipts() -> None:
 
 def repair_terminal_resources() -> None:
     """Settle persisted proofs and recover missing Web stops from the original Scout."""
+    global _PROJECTION_SCAN_NEXT_AT
     from mino_nexus.platform.identity import execution_user
     from mino_nexus.loop.scout_record_tasks import project
     repair_orphaned_receipts()
-    for row in records.terminal_records_for_projection():
-        try:
-            project(row)
-        except Exception as exc:
-            SLog.w("ScoutResources", f"projection retry session={row['session_id']} "
-                   f"version={row['summary_version']}: {type(exc).__name__}")
+    now = time.monotonic()
+    if now >= _PROJECTION_SCAN_NEXT_AT:
+        projection_rows = records.terminal_records_for_projection()
+        projected_any = False
+        for row in projection_rows:
+            if not _is_retry_due(_PROJECTION_RETRY_STATE, row, now):
+                continue
+            try:
+                project(row)
+                _clear_retry_state(_PROJECTION_RETRY_STATE, row)
+                projected_any = True
+            except Exception as exc:
+                deterministic = isinstance(exc, (ValueError, PermissionError))
+                delay, attempts = _note_retry_failure(
+                    _PROJECTION_RETRY_STATE,
+                    row,
+                    now,
+                    base_sec=_PROJECTION_BASE_BACKOFF_SEC,
+                    max_sec=_PROJECTION_TRANSIENT_MAX_SEC,
+                    deterministic=deterministic,
+                    deterministic_sec=_PROJECTION_CONFLICT_BACKOFF_SEC,
+                )
+                SLog.w(
+                    "ScoutResources",
+                    f"projection retry session={row['session_id']} version={row['summary_version']}: "
+                    f"{type(exc).__name__}({exc}) attempt={attempts} next_retry_sec={int(delay)}",
+                )
+        # Avoid scanning large app_regression_runs JSON payloads every 2s when idle
+        # or when every pending row is already backed off.
+        if not projected_any:
+            _PROJECTION_SCAN_NEXT_AT = now + _PROJECTION_IDLE_SCAN_SEC
     for row in records.terminal_records_for_settlement():
+        if not _is_retry_due(_SETTLEMENT_RETRY_STATE, row, now):
+            continue
         with execution_user(row["owner_user_id"]):
             try:
                 project(row)
                 settle_terminal_task(row["task_id"], row["owner_user_id"])
+                _clear_retry_state(_SETTLEMENT_RETRY_STATE, row)
             except Exception as exc:
-                SLog.w("ScoutResources", f"settlement retry session={row['session_id']} "
-                       f"reason={type(exc).__name__}")
+                deterministic = isinstance(exc, (ValueError, PermissionError))
+                delay, attempts = _note_retry_failure(
+                    _SETTLEMENT_RETRY_STATE,
+                    row,
+                    now,
+                    base_sec=_SETTLEMENT_BASE_BACKOFF_SEC,
+                    max_sec=_SETTLEMENT_TRANSIENT_MAX_SEC,
+                    deterministic=deterministic,
+                    deterministic_sec=_SETTLEMENT_CONFLICT_BACKOFF_SEC,
+                )
+                SLog.w(
+                    "ScoutResources",
+                    f"settlement retry session={row['session_id']} reason={type(exc).__name__} "
+                    f"attempt={attempts} next_retry_sec={int(delay)}",
+                )
     now = time.monotonic()
     for row in records.terminal_records_for_recovery():
         if not _recovery_due(row, now):
@@ -312,11 +419,37 @@ def repair_terminal_resources() -> None:
                 from mino_nexus.loop.scout_stop_evidence import fetch_stop_evidence
                 row, proof = fetch_stop_evidence(row)
                 if not records.web_stop_proof_valid(row, proof):
-                    SLog.w("ScoutResources", f"web stop evidence remains unconfirmed session={row['session_id']}")
+                    delay, attempts = _note_retry_failure(
+                        _RECOVERY_RETRY_STATE,
+                        row,
+                        now,
+                        base_sec=_RECOVERY_RETRY_AFTER_SEC,
+                        max_sec=_RECOVERY_TRANSIENT_MAX_SEC,
+                    )
+                    SLog.w(
+                        "ScoutResources",
+                        f"web stop evidence remains unconfirmed session={row['session_id']} "
+                        f"attempt={attempts} next_retry_sec={int(delay)}",
+                    )
                     continue
                 current = records.save_resource_stop(row["session_id"], proof)
                 project(current)
                 settle_terminal_task(row["task_id"], row["owner_user_id"])
+                _clear_retry_state(_RECOVERY_RETRY_STATE, row)
             except Exception as exc:
                 reason = str(getattr(exc, "reason_code", "") or str(exc) or type(exc).__name__)
-                SLog.w("ScoutResources", f"web stop recovery pending session={row['session_id']} reason={reason}")
+                manual_only = reason in _NON_AUTO_RECOVERABLE_REASONS
+                delay, attempts = _note_retry_failure(
+                    _RECOVERY_RETRY_STATE,
+                    row,
+                    now,
+                    base_sec=_RECOVERY_RETRY_AFTER_SEC,
+                    max_sec=_RECOVERY_TRANSIENT_MAX_SEC,
+                    deterministic=manual_only,
+                    deterministic_sec=_RECOVERY_MANUAL_REVIEW_BACKOFF_SEC,
+                )
+                SLog.w(
+                    "ScoutResources",
+                    f"web stop recovery pending session={row['session_id']} reason={reason} "
+                    f"attempt={attempts} next_retry_sec={int(delay)}",
+                )

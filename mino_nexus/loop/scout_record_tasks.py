@@ -71,6 +71,10 @@ def _project(row: dict[str, Any]) -> bool:
             fields["resource_isolated"] = True
         if row["context"].get("execution_deadline_at"):
             fields["attempt_deadline_at"] = row["context"]["execution_deadline_at"]
+        if row["context"].get("host_instance_id"):
+            fields["host_instance_id"] = row["context"]["host_instance_id"]
+        if row["context"].get("image_digest"):
+            fields["image_digest"] = row["context"]["image_digest"]
         fields.update(session_id=row["session_id"], attempt_id=row["attempt_id"],
                       scout_admission_wait=_receipt_wait(row) or {},
                       record_node_id=row["node_id"], record_source="scout",
@@ -159,6 +163,8 @@ def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) ->
     try:
         project(row)
     except Exception as exc:
+        from mino_nexus.loop.scout_resource_resolution import request_projection_repair
+        request_projection_repair()
         # The index is committed; its ACK is independent of retryable projection.
         SLog.e("ScoutRecords", f"projection pending node={node_id} session={row['session_id']} "
                f"attempt={row['attempt_id']} version={row['summary_version']}: {type(exc).__name__}")
@@ -243,6 +249,8 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
         return {"status": "blocked", "reason_code": "dynamic_account_retry_claim_mismatch",
                 "execution_started": "no", "summary": "原重排队尝试没有匹配的本地认领，未派发"}
     baseline_pg = str(getattr(node, "scout_process_generation", "") or "")
+    host_inst = str(getattr(node, "host_instance_id", "") or "")
+    img_digest = str(getattr(node, "image_digest", "") or "")
     context = {
         "resource_request": resource_request,
         "quality_binding": {key: value for key, value in (doc.get('quality_binding') or {}).items() if key != 'case_revisions'},
@@ -251,6 +259,8 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
         "provider_id": provider_id, "env_profile": ctx.env_profile, "env_surface": ctx.env_surface,
         "attempt_deadline_at": case.get("attempt_deadline_at") or 0,
         **({"baseline_process_generation": baseline_pg} if baseline_pg else {}),
+        **({"host_instance_id": host_inst} if host_inst else {}),
+        **({"image_digest": img_digest} if img_digest else {}),
         **({"dynamic_account_requeue": True} if dynamic_requeue else {}),
         **({P.SCRIPT_STORE_KEY: retry[P.SCRIPT_STORE_KEY], "dynamic_predecessor": retry["previous_session_id"]} if retry else {}),
         **({"scout_admission_deadline_at": admission_deadline, "scoped_store": True,
@@ -325,6 +335,8 @@ def _attempt_result(row):
     try:
         project(row)
     except Exception as exc:
+        from mino_nexus.loop.scout_resource_resolution import request_projection_repair
+        request_projection_repair()
         SLog.w("ScoutRecords", f"terminal projection retry session={row['session_id']} "
                f"version={row['summary_version']}: {type(exc).__name__}")
         return _pending_attempt(row)

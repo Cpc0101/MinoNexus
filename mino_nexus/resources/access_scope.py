@@ -33,12 +33,13 @@ def require_owned_node(node_id: str) -> str:
     return uid
 
 
-def _device_facts(sn: str, node_id: str = "") -> tuple[str, str, str]:
-    """→ (归一前平台, 当前节点, 落盘 owner)。一次把注册表和落盘读齐。"""
+def _device_facts(sn: str, node_id: str = "") -> tuple[str, str, str, str]:
+    """→ (归一前平台, 当前节点, 落盘 owner, device_kind)。一次把注册表和落盘读齐。"""
     from mino_nexus.resources.node_registry import get_registry
     from mino_nexus.resources.device_store import get_device
     stored = get_device(sn) or {}
-    live, _reason = get_registry().resolve(sn)
+    reg = get_registry()
+    live, _reason = getattr(reg, "resolve_inflight", reg.resolve)(sn)
     live_device = live.devices.get(sn) if live is not None else None
     nid = str(
         node_id
@@ -52,7 +53,12 @@ def _device_facts(sn: str, node_id: str = "") -> tuple[str, str, str]:
         or stored.get("type")
         or ""
     ).strip().lower()
-    return platform, nid, str(stored.get("owner_user_id") or "")
+    device_kind = str(
+        (getattr(live_device, "device_kind", "") if live_device is not None else "")
+        or stored.get("device_kind")
+        or ""
+    ).strip().lower()
+    return platform, nid, str(stored.get("owner_user_id") or ""), device_kind
 
 
 def device_platform(sn: str, node_id: str = "") -> str:
@@ -60,16 +66,19 @@ def device_platform(sn: str, node_id: str = "") -> str:
 
 
 def is_physical_device(sn: str, node_id: str = "") -> bool:
-    """实体手机是否插在某个 Scout 节点上；不判断它是否在线。"""
+    """实体手机是否插在某个 Scout 节点上；托管虚拟槽位不算实体手机。"""
     if not str(sn or "").strip():
         return False
-    return is_physical_platform(device_platform(sn, node_id))
+    platform, _nid, _owner, device_kind = _device_facts(sn, node_id)
+    if device_kind == "virtual_slot":
+        return False
+    return is_physical_platform(platform)
 
 
 def device_owner_id(sn: str, node_id: str = "") -> str:
-    """设备归属账号。实体设备永远返回空串：它们不参与账号隔离。"""
-    platform, nid, recorded_owner = _device_facts(sn, node_id)
-    if is_physical_platform(platform):
+    """设备归属账号。实体设备永远返回空串；虚拟槽位按节点认证账号隔离。"""
+    platform, nid, recorded_owner, device_kind = _device_facts(sn, node_id)
+    if device_kind != "virtual_slot" and is_physical_platform(platform):
         return ""
     owner = node_owner_id(nid) if nid else ""
     return owner if owner and (not recorded_owner or recorded_owner == owner) else ""

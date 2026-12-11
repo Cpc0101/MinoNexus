@@ -30,7 +30,16 @@ def _now() -> str:
 
 
 def _pick_online_sns() -> list[str]:
-    return [str(d.get("sn") or "") for d in ui_devices.ui_devices() if d.get("status") == "online" and d.get("sn")]
+    return [
+        str(d.get("sn") or "")
+        for d in ui_devices.ui_devices()
+        if (
+            d.get("status") == "online"
+            and not d.get("node_draining")
+            and not d.get("session_invalidation_pending")
+            and d.get("sn")
+        )
+    ]
 
 
 def _platform_of(sn: str, fallback: str = "android") -> str:
@@ -90,6 +99,7 @@ def run_cases(
     *,
     sn: str = "",
     sns: Optional[list[str]] = None,
+    pool_tags: Optional[list[str]] = None,
     coverage: str = "",
     platform: str = "android",
     case_ids: Optional[list[str]] = None,
@@ -216,7 +226,8 @@ def run_cases(
     device_sns, env_surface = normalize_target_sns(
         app, requested_sns, surface=env_surface, profile=env_profile,
     )
-    request_digest = digest({"app_id": app.get("id"), "sn": device_sns[0] if device_sns else "", "sns": device_sns, "coverage": coverage,
+    clean_pool_tags = [str(t or "").strip() for t in (pool_tags or []) if str(t or "").strip()]
+    request_digest = digest({"app_id": app.get("id"), "sn": device_sns[0] if device_sns else "", "sns": device_sns, **({"pool_tags": clean_pool_tags} if clean_pool_tags else {}), "coverage": coverage,
         "platform": platform, "case_ids": case_ids, "include_tags": include_tags, "exclude_tags": exclude_tags,
         "start_index": start_index, "run_type": run_type,
         "requirement_id": requirement_id, "release_id": release_id, "slot_id": slot_id,
@@ -293,7 +304,7 @@ def run_cases(
     mark("cases")
 
     from mino_nexus.resources.device_targets import select
-    device_sns, device_targets = select(app, device_sns, surface=env_surface, profile=env_profile,
+    device_sns, device_targets = select(app, device_sns, pool_tags=clean_pool_tags or None, surface=env_surface, profile=env_profile,
                                         headless=playwright_headless, action_scheme=action_scheme, allow_queue=not debug)
     platforms_by_sn = {dsn: str(device_targets[dsn]["platform"]) for dsn in device_sns}
     mark("devices")

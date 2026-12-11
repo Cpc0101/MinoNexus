@@ -260,6 +260,11 @@ class NodeConnection:
                     runtime_capabilities=(incoming.runtime_capabilities
                                           if incoming.runtime_capabilities is not None else prev_hb.runtime_capabilities),
                     executors=incoming.executors if incoming.executors is not None else prev_hb.executors,
+                    node_state=incoming.node_state or prev_hb.node_state,
+                    slot_managed=bool(incoming.slot_managed or prev_hb.slot_managed),
+                    slot_generation=incoming.slot_generation or prev_hb.slot_generation,
+                    host_instance_id=incoming.host_instance_id or prev_hb.host_instance_id,
+                    image_digest=incoming.image_digest or prev_hb.image_digest,
                 )
             self._pending_heartbeat = (incoming, binding)
             if self._heartbeat_task is None or self._heartbeat_task.done():
@@ -482,10 +487,19 @@ class NodeConnection:
                 connection.close(replaced=True)
                 asyncio.create_task(connection.close_transport(code=1008, reason="节点会话已失效"))
 
-        session, registration_warnings = await asyncio.to_thread(
-            reg.register_connection, reg_req, send=self.request, owner_user_id=owner_user_id,
-            on_replaced=lambda previous: loop.call_soon_threadsafe(retire_previous, previous),
-            can_publish=lambda: not self._closed)
+        try:
+            session, registration_warnings = await asyncio.to_thread(
+                reg.register_connection, reg_req, send=self.request, owner_user_id=owner_user_id,
+                on_replaced=lambda previous: loop.call_soon_threadsafe(retire_previous, previous),
+                can_publish=lambda: not self._closed)
+        except PermissionError as exc:
+            await self._reply(env, P.Registered(
+                accepted=False, nexus_version=NEXUS_VERSION,
+                reason=str(exc),
+            ))
+            SLog.w(TAG, f"拒绝槽位接管注册 node={assigned}：{exc}")
+            await self.close_transport(code=1008, reason=str(exc)[:100])
+            return
         warnings.extend(registration_warnings)
         if not self._is_current():
             await self.close_transport(code=1008, reason="节点会话已失效")

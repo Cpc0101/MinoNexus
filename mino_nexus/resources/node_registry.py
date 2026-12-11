@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 from mino_nexus.core import protocol as P
 from mino_nexus.core.callback_scope import callback_boundary
 from mino_nexus.core.keyed_locks import KeyedLocks
-from mino_nexus.resources.device_store import remember as remember_device, get_device
+from mino_nexus.resources.device_store import remember as remember_device, get_device, list_devices as stored_devices
 from mino_nexus.core.log import SLog
 from mino_nexus.resources.node_store import get_node as stored_node, sanitize_id, upsert as persist_node
 from mino_nexus.contract.execution.device import (
@@ -293,6 +293,12 @@ class NodeSession:
     active_runs: list[str] = field(default_factory=list)
     device_workload: list[P.DeviceWorkload] = field(default_factory=list)
     draining: bool = False
+    _shutting_down: bool = False
+    slot_managed: bool = False
+    slot_generation: int = 0
+    host_instance_id: str = ""
+    image_digest: str = ""
+    pending_stale_sns: list[str] = field(default_factory=list)
     update_job: dict[str, Any] = field(default_factory=dict)
     hostname: str = ""
     studio_id: str = ""
@@ -354,6 +360,11 @@ class NodeSession:
             "alive": self.alive,
             "busy": self.busy,
             "draining": self.draining,
+            "slot_managed": self.slot_managed,
+            "slot_generation": self.slot_generation,
+            "host_instance_id": self.host_instance_id,
+            "image_digest": self.image_digest,
+            "session_invalidation_pending": bool(self.pending_stale_sns),
             "active_runs": list(self.active_runs),
             "device_workload": [
                 {
@@ -397,6 +408,11 @@ class NodeSession:
             device_count=len(self.devices),
             last_seen=self.last_seen,
             host=dict(self.host or {}),
+            slot_managed=self.slot_managed,
+            slot_generation=self.slot_generation,
+            host_instance_id=self.host_instance_id,
+            image_digest=self.image_digest,
+            pending_stale_sns=list(self.pending_stale_sns),
         )
 
 
@@ -494,6 +510,62 @@ class NodeRegistry:
             studio_id = studio_id or sanitize_id(str(stored.get("studio_id") or ""))
             hostname = hostname or str(stored.get("hostname") or "").strip()
             owner = owner or sanitize_id(str(stored.get("owner_user_id") or ""))
+            node_state = str(getattr(reg, "node_state", "") or "").strip().lower()
+            slot_managed = bool(getattr(reg, "slot_managed", False))
+            raw_slot_gen = getattr(reg, "slot_generation", 0)
+            if isinstance(raw_slot_gen, bool) or not isinstance(raw_slot_gen, int) or raw_slot_gen < 0:
+                raise PermissionError("slot_generation_invalid")
+            slot_generation = int(raw_slot_gen)
+            host_instance_id = str(getattr(reg, "host_instance_id", "") or "").strip()[:128]
+            image_digest = str(getattr(reg, "image_digest", "") or "").strip()[:128]
+            is_managed_slot = bool(
+                slot_managed or (prev is not None and prev.slot_managed) or stored.get("slot_managed")
+            )
+            if slot_managed and not host_instance_id:
+                raise PermissionError("slot_host_instance_id_required")
+            prev_instance_id = (
+                (prev.host_instance_id if prev is not None else "")
+                or str(stored.get("host_instance_id") or "")
+            )
+            prev_generation = max(
+                int(prev.slot_generation if prev is not None else 0),
+                int(stored.get("slot_generation") or 0),
+            )
+            if prev_generation > 0:
+                if slot_generation < prev_generation:
+                    raise PermissionError("slot_generation_stale")
+                if (
+                    slot_generation == prev_generation
+                    and prev_instance_id
+                    and host_instance_id
+                    and host_instance_id != prev_instance_id
+                ):
+                    raise PermissionError("slot_instance_conflict")
+            effective_generation = max(slot_generation, prev_generation)
+            instance_rotated = bool(
+                is_managed_slot
+                and host_instance_id
+                and prev_instance_id
+                and host_instance_id != prev_instance_id
+            )
+            carried_pending = set(
+                str(s or "").strip()
+                for s in ((prev.pending_stale_sns if prev is not None else None) or stored.get("pending_stale_sns") or [])
+                if str(s or "").strip()
+            )
+            historical_sns: set[str] = set()
+            if instance_rotated:
+                try:
+                    for dev_sn, dev_row in (stored_devices() or {}).items():
+                        if str(dev_row.get("current_scout_id") or "") == reg.node_id:
+                            historical_sns.add(str(dev_sn))
+                except Exception:
+                    pass
+            stale_sns = (
+                sorted(carried_pending | (set(prev.devices) if prev is not None else set()) | incoming | historical_sns)
+                if (instance_rotated or carried_pending)
+                else []
+            )
             session = NodeSession(
                 node_id=reg.node_id,
                 platform=reg.host["os"],
@@ -502,6 +574,12 @@ class NodeRegistry:
                 record_api_version=_record_v1(reg.record_api_version),
                 executors={e.id: e for e in reg.executors},
                 devices=devices,
+                draining=(node_state == "draining"),
+                slot_managed=slot_managed,
+                slot_generation=effective_generation,
+                host_instance_id=host_instance_id,
+                image_digest=image_digest,
+                pending_stale_sns=list(stale_sns),
                 send=send,
                 hostname=hostname,
                 studio_id=studio_id,
@@ -524,6 +602,16 @@ class NodeRegistry:
                 session.plugins_reported.set()
         if prev is not None and on_replaced is not None:
             on_replaced(prev)
+        if stale_sns:
+            try:
+                from mino_nexus.resources.device_app_session_store import mark_sessions_stale_for_sns
+                marked = mark_sessions_stale_for_sns(stale_sns, reason="slot_host_instance_changed")
+                with self._lock:
+                    session.pending_stale_sns = []
+                SLog.i(TAG, f"逻辑槽位 {reg.node_id} 切换实例 {prev_instance_id} → {host_instance_id}，已标脏 {marked} 条机态会话")
+            except Exception as exc:
+                warnings.append("机态会话标脏暂未完成，已暂缓派单等待重试")
+                SLog.w(TAG, f"逻辑槽位 {reg.node_id} 标脏机态会话失败（已阻塞新派单待重试）: {exc!r}")
         stale_incumbent = False
         for device in accepted_devices:
             stale_incumbent |= not self._place_device(session, device)
@@ -546,8 +634,8 @@ class NodeRegistry:
     def _record_device(self, session: NodeSession, device: P.DeviceManifest, *, status: str = "") -> None:
         owner_name = ""
         uid = session.owner_user_id
-        if is_physical_platform(device.platform):
-            # 实体手机不归属账号；只落位置和硬件事实。
+        if is_physical_platform(device.platform) and str(getattr(device, "device_kind", "") or "") != "virtual_slot":
+            # 实体手机不归属账号；只落位置和硬件事实。虚拟槽位仍按节点账号隔离。
             uid = ""
         elif uid:
             try:
@@ -567,7 +655,11 @@ class NodeRegistry:
             owner_name=owner_name,
             channels=dict(device.channels or {}),
             status=status,
-            metadata={k: getattr(device, k) for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness")},
+            metadata={
+                k: getattr(device, k)
+                for k in ("os", "session_key", "session_generation", "desktop_state",
+                          "blocked_reason", "capabilities", "readiness", "device_kind", "pool_tags")
+            },
         )
 
     def _place_device(self, node: NodeSession, device: P.DeviceManifest) -> bool:
@@ -604,7 +696,7 @@ class NodeRegistry:
         if prev and prev != node_id:
             SLog.i(TAG, f"设备 {sn} 当前位置 {prev} → {node_id}")
         previous_owner = str(persisted.get("owner_user_id") or "")
-        if is_physical_platform(device.platform) and previous_owner:
+        if is_physical_platform(device.platform) and str(getattr(device, "device_kind", "") or "") != "virtual_slot" and previous_owner:
             SLog.i(TAG, f"实体设备不归属账号，已清除历史归属 sn={sn}")
         elif node.owner_user_id and previous_owner != node.owner_user_id:
             SLog.i(TAG, f"{'Web 槽位' if node_web_slot else '设备'} {sn} 归属随所在节点更新")
@@ -631,6 +723,27 @@ class NodeRegistry:
                     raise ValueError("executor_snapshot_version_required")
                 node.last_seen = time.time()
                 node.busy = hb.busy
+                hb_state = str(getattr(hb, "node_state", "") or "").strip().lower()
+                if hb_state == "draining":
+                    node.draining = True
+                elif hb_state == "online" and not node._shutting_down:
+                    node.draining = False
+                if getattr(hb, "slot_managed", False):
+                    node.slot_managed = True
+                hb_instance = str(getattr(hb, "host_instance_id", "") or "").strip()[:128]
+                if hb_instance:
+                    if node.host_instance_id and hb_instance != node.host_instance_id:
+                        raise ValueError("host_instance_changed_requires_registration")
+                    node.host_instance_id = hb_instance
+                hb_gen = getattr(hb, "slot_generation", 0)
+                if isinstance(hb_gen, int) and not isinstance(hb_gen, bool) and hb_gen > 0:
+                    if node.slot_generation > 0 and hb_gen != node.slot_generation:
+                        raise ValueError("slot_generation_changed_requires_registration")
+                    node.slot_generation = max(node.slot_generation, hb_gen)
+                hb_digest = str(getattr(hb, "image_digest", "") or "").strip()[:128]
+                if hb_digest:
+                    node.image_digest = hb_digest
+                pending_stale = list(node.pending_stale_sns)
                 node.record_api_version = _record_v1(hb.record_api_version)
                 node.active_runs = list(hb.active_runs or [])
                 node.device_workload = list(hb.device_workload or [])
@@ -661,6 +774,16 @@ class NodeRegistry:
                     SLog.w(TAG, "拒绝心跳中与节点身份不匹配的设备槽")
                     continue
                 self._place_device(node, device)
+            if pending_stale:
+                try:
+                    from mino_nexus.resources.device_app_session_store import mark_sessions_stale_for_sns
+                    marked = mark_sessions_stale_for_sns(pending_stale, reason="slot_host_instance_changed")
+                    with self._lock:
+                        if self._nodes.get(hb.node_id) is node:
+                            node.pending_stale_sns = []
+                    SLog.i(TAG, f"逻辑槽位 {hb.node_id} 重试标脏 {marked} 条机态会话成功，恢复可派单")
+                except Exception as exc:
+                    SLog.w(TAG, f"逻辑槽位 {hb.node_id} 重试标脏机态会话仍失败: {exc!r}")
             node.persist_snapshot()
 
     def _update_binding_epoch(self, node, announcement):
@@ -825,11 +948,16 @@ class NodeRegistry:
         # Registration publishes a new object; identity rechecks fence stale snapshots.
         return self._nodes.get(node_id)
 
-    def resolve(self, sn: str) -> tuple[Optional[NodeSession], str]:
+    def resolve_inflight(self, sn: str) -> tuple[Optional[NodeSession], str]:
+        """已在途任务回调/收尾解析：允许 draining（排空中）节点，仍拒绝 offline 与 shutting_down。"""
+        return self.resolve(sn, allow_draining=True)
+
+    def resolve(self, sn: str, *, allow_draining: bool = False) -> tuple[Optional[NodeSession], str]:
         """sn → 该设备所在的活节点。
 
         返回 (session, 拒绝原因)。session 为 None 时原因非空且**必须说清是哪一种**
         —— 派单失败时立刻明说，不要静默排队（NODE_REGISTRY.md §4）。
+        `allow_draining=True` 仅用于已在途任务的回调与收尾，新任务准入必须保持默认 False。
         """
         owner = self._owner.get(sn)
         if owner is None:
@@ -844,11 +972,63 @@ class NodeRegistry:
         if not node.alive:
             ago = round(time.time() - node.last_seen, 1)
             return None, f"设备 {sn} 所属节点 {owner} 心跳超时（{ago}s 未上报）"
-        if node.draining:
+        if node._shutting_down:
             return None, f"设备 {sn} 所属节点 {owner} 正在关闭"
+        if node.draining and not allow_draining:
+            return None, f"设备 {sn} 所属节点 {owner} 正在排空切换"
+        if node.pending_stale_sns and not allow_draining:
+            return None, f"设备 {sn} 所属节点 {owner} 正在等待机态会话失效收敛"
         if self._owner.get(sn) != owner or self._nodes.get(owner) is not node:
             return None, "设备所在节点正在变更"
         return node, ""
+
+    def resolve_pool(
+        self,
+        pool_tags: list[str],
+        *,
+        platform: str = "",
+        owner_user_id: str = "",
+    ) -> list[dict[str, Any]]:
+        """Find online, non-draining devices whose pool_tags satisfy all requested tags."""
+        required = {str(t or "").strip() for t in (pool_tags or []) if str(t or "").strip()}
+        want_plat = str(platform or "").strip().lower()
+        want_owner = sanitize_id(owner_user_id)
+        candidates: list[tuple[int, int, str, dict[str, Any]]] = []
+        with self._lock:
+            for sn, node_id in sorted(self._owner.items()):
+                node = self._nodes.get(node_id)
+                if node is None or not node.alive or node.draining or node._shutting_down or node.pending_stale_sns or node.send is None:
+                    continue
+                d = node.devices.get(sn)
+                if d is None or not _channel_connected(d.channels):
+                    continue
+                if want_plat and str(d.platform or "").lower() != want_plat:
+                    continue
+                is_virtual = str(getattr(d, "device_kind", "") or "") == "virtual_slot"
+                if want_owner and (is_virtual or not is_physical_platform(d.platform)) and node.owner_user_id != want_owner:
+                    continue
+                tags = {str(t or "").strip() for t in (getattr(d, "pool_tags", None) or []) if str(t or "").strip()}
+                if required and not required.issubset(tags):
+                    continue
+                active_on_sn = sum(1 for w in (node.device_workload or []) if w.sn == sn and w.run_id)
+                candidates.append((
+                    0 if active_on_sn == 0 else 1,
+                    len(node.active_runs or []),
+                    sn,
+                    {
+                        "sn": sn,
+                        "node_id": node_id,
+                        "platform": d.platform,
+                        "device_kind": str(getattr(d, "device_kind", "") or ""),
+                        "pool_tags": sorted(tags),
+                        "slot_managed": bool(node.slot_managed),
+                        "host_instance_id": node.host_instance_id,
+                        "image_digest": node.image_digest,
+                        "active_on_device": active_on_sn,
+                    },
+                ))
+        candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+        return [item[3] for item in candidates]
 
     def devices(self) -> list[dict[str, Any]]:
         """给 UI / 调试接口用的设备清单。连通性来自 Scout 上报。"""
@@ -862,11 +1042,17 @@ class NodeRegistry:
                         "sn": sn,
                         "node_id": node_id,
                         "node_alive": bool(node and node.alive),
+                        "node_draining": bool(node and node.draining),
+                        "slot_managed": bool(node and node.slot_managed),
+                        "slot_generation": int(node.slot_generation if node else 0),
+                        "host_instance_id": str(node.host_instance_id if node else ""),
+                        "image_digest": str(node.image_digest if node else ""),
+                        "session_invalidation_pending": bool(node and node.pending_stale_sns),
                         "platform": d.platform if d else "",
                         "model": d.model if d else "",
                         "channels": dict(d.channels) if d else {},
                         "last_seen": node.last_seen if node else 0,
-                        **({k: getattr(d, k) for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness")} if d else {}),
+                        **({k: getattr(d, k) for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness", "device_kind", "pool_tags")} if d else {}),
                     }
                 )
         return out
@@ -922,6 +1108,7 @@ def _ev_channel_changed(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEvent
 
 
 def _ev_shutting_down(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEventContext) -> NodeEventOutcome:
+    node._shutting_down = True
     node.draining = True
     node.busy = False
     interrupted = list(node.active_runs or [])

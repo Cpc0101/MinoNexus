@@ -192,6 +192,57 @@ def authenticate_node_credential(token: str, requested_node_id: str) -> dict[str
         return {"node_id": credential.node_id, "user_id": credential_owner}
 
 
+def issue_slot_node_credential(slot_node_id: str, *, user_id: str, rotate: bool = False) -> dict[str, Any]:
+    """Pre-issue or rotate a long-lived NodeCredential bound to a fixed 16-char logical slot_node_id."""
+    import re
+    from sqlalchemy import text
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.node import Node
+    from mino_nexus.models.token import NodeCredential
+    from mino_nexus.resources.node_store import sanitize_id
+
+    nid = str(slot_node_id or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9]{16}", nid):
+        raise ValueError("invalid_slot_node_id: must match ^[a-z0-9]{16}$")
+    owner = sanitize_id(user_id)
+    if not owner:
+        raise PermissionError("托管槽位凭证必须关联登录账号")
+    now = _now()
+    with session_scope() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        existing_node = db.get(Node, nid)
+        if existing_node is not None and existing_node.owner_user_id and sanitize_id(existing_node.owner_user_id) != owner:
+            raise PermissionError("该逻辑槽位已归属其他账号，拒绝签发凭证")
+        existing_cred = db.get(NodeCredential, nid)
+        if existing_cred is not None and existing_cred.user_id and sanitize_id(existing_cred.user_id) != owner:
+            raise PermissionError("该逻辑槽位凭证已归属其他账号，请先由管理员吊销")
+        if existing_node is None:
+            db.add(Node(node_id=nid, owner_user_id=owner, extra={"node_id": nid, "slot_managed": True}))
+        else:
+            extra = dict(existing_node.extra or {}) if isinstance(existing_node.extra, dict) else {}
+            extra["slot_managed"] = True
+            existing_node.owner_user_id = owner
+            existing_node.extra = extra
+        rotated = False
+        if existing_cred is None:
+            existing_cred = NodeCredential(
+                node_id=nid,
+                token=secrets.token_urlsafe(32),
+                user_id=owner,
+                created_at=now,
+                revoked_at=0,
+            )
+            db.add(existing_cred)
+        elif rotate or existing_cred.revoked_at:
+            existing_cred.token = secrets.token_urlsafe(32)
+            existing_cred.user_id = owner
+            existing_cred.created_at = now
+            existing_cred.revoked_at = 0
+            rotated = True
+        token = existing_cred.token
+    return {"node_id": nid, "node_token": token, "user_id": owner, "rotated": rotated}
+
+
 def revoke_node_credential(node_id: str, owner: str) -> bool:
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.node import Node

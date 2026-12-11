@@ -24,7 +24,8 @@ def _row_from_model(row) -> dict[str, Any]:
     extra["model"] = row.model or extra.get("model") or ""
     extra["status"] = row.status or extra.get("status") or ""
     extra["channels"] = row.channels if isinstance(row.channels, dict) else extra.get("channels") or {}
-    physical = is_physical_platform(str(extra["platform"]))
+    is_virtual = str(extra.get("device_kind") or "").strip().lower() == "virtual_slot"
+    physical = is_physical_platform(str(extra["platform"])) and not is_virtual
     extra["owner_user_id"] = "" if physical else (row.owner_user_id or extra.get("owner_user_id") or "")
     extra["owner_name"] = "" if physical else (row.owner_name or extra.get("owner_name") or "")
     extra["current_scout_id"] = row.node_id or extra.get("current_scout_id") or ""
@@ -131,7 +132,14 @@ def remember(
         row = dict(prev)
         row["sn"] = sid
         if isinstance(metadata, dict):
-            row.update({k: metadata[k] for k in ("os", "session_key", "session_generation", "desktop_state", "blocked_reason", "capabilities", "readiness") if k in metadata})
+            row.update({
+                k: metadata[k]
+                for k in (
+                    "os", "session_key", "session_generation", "desktop_state",
+                    "blocked_reason", "capabilities", "readiness", "device_kind", "pool_tags",
+                )
+                if k in metadata
+            })
         if platform:
             row["platform"] = str(platform)
         if model:
@@ -145,8 +153,9 @@ def remember(
         studio = sanitize_id(studio_id)
         if studio:
             row["current_studio_id"] = studio
-        if is_physical_platform(str(row.get("platform") or platform)):
-            # 实体手机不归属账号；顺手清掉历史版本留下的归属与显示名。
+        is_virtual = str(row.get("device_kind") or "").strip().lower() == "virtual_slot"
+        if is_physical_platform(str(row.get("platform") or platform)) and not is_virtual:
+            # 实体手机不归属账号；顺手清掉历史版本留下的归属与显示名。托管虚拟槽位保留节点归属。
             row["owner_user_id"] = ""
             row["owner_name"] = ""
         else:

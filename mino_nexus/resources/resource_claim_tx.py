@@ -96,7 +96,8 @@ def web_capacity(sn: str) -> dict:
             platform = str(getattr(stored, "platform", "") or "")
             if platform != "web" and not str(sn).startswith("web"):
                 return {}
-            node, _ = get_registry().resolve(sn)
+            reg = get_registry()
+            node, _ = getattr(reg, "resolve_inflight", reg.resolve)(sn)
             workloads = list(getattr(node, "device_workload", []) or []) if node else []
             capacity = next((item for item in workloads
                              if item.sn == sn and getattr(item, "lanes_total", None) is not None), None)
