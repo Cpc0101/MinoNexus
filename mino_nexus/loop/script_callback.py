@@ -27,7 +27,7 @@ HANDLED = frozenset({
     "asset.list", "asset.begin", "asset.upload", "asset.complete", "asset.download",
     "web_auth_get", "web_auth_save", "web_auth_invalidate", "defect.coordinate",
     "case.account_claim_get", "account_claim_get", "case.account", "case.note", "case.step", "case.fail",
-    "account", "note", "step", "fail", STEP_CAP, SESSION_CAP, LEASE_CAP, "record.sync",
+    "account", "note", "step", "fail", STEP_CAP, SESSION_CAP, LEASE_CAP, "record.sync", "repo.apps_sync",
 })
 
 _GUARD = threading.Lock()
@@ -93,6 +93,26 @@ def handle(node_id: str, req: P.Execute) -> P.Result:
                             summary="manual closure retained" if "ignored_summary_version" in row else "summary persisted",
                             executor_used="nexus", data={"attempt_id": row["attempt_id"],
                             "ack_version": row.get("ignored_summary_version", row["summary_version"])})
+        if cap == "repo.apps_sync":
+            from mino_nexus.platform.identity import execution_user
+            from mino_nexus.resources import repo_apps
+            from mino_nexus.resources.node_registry import get_registry
+            node = get_registry().get_node(node_id)
+            if node is None or not node.owner_user_id:
+                raise PermissionError("node_owner_required")
+            with execution_user(node.owner_user_id):
+                doc = repo_apps.sync_from_node(
+                    node_id,
+                    node.owner_user_id,
+                    project_id=str(params.get("project_id") or ""),
+                    repo_url=str(params.get("repo_url") or ""),
+                    revision=str(params.get("revision") or ""),
+                    branch=str(params.get("branch") or ""),
+                    apps=params.get("apps"),
+                    replace_all=bool(params.get("replace_all", True)),
+                )
+            return P.Result(run_id=req.run_id, step_idx=req.step_idx, status=P.EventStatus.PASS,
+                            summary="repo apps synced", executor_used="nexus", data=doc)
         if cap == "case.account_claim_get":
             from mino_nexus.resources import account_claim_receipts
             from mino_nexus.resources.node_registry import get_registry

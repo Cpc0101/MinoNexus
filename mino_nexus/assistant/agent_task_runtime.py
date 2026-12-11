@@ -271,7 +271,7 @@ def _end_standalone(uid, task_id, ok, summary):
 
 def _binding_error(code, message, state=None):
     payload = {"reason_code": code, "message": message, "operation_started": False,
-               "required_action": "agent_task_start → commentary startup_message（不能final）→ 同轮agent_task_event(startup_delivered=true, summary 含 board_url, phase, next_action) → 核验当前workflow绑定并推进；不得只登记/查询后结束"}
+               "required_action": "agent_task_start(include_readiness=true) → 核验当前workflow绑定并直接推进，在回复中自然附带 board_url；不得只登记/查询后结束"}
     if state:
         payload.update({key: state[key] for key in ("task_id", "board_url", "startup_message", "requires_visible_startup")})
     return {"isError": True, "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
@@ -279,7 +279,7 @@ def _binding_error(code, message, state=None):
 
 def _check_binding(uid, name, supplied, guarded):
     if guarded and not supplied:
-        return _binding_error("agent_task_binding_required", "测试及工作流动作必须绑定业务任务；不得创建独立调用代替任务看板")
+        return _binding_error("agent_task_binding_required", "正式测试及工作流动作必须绑定业务任务；不得创建独立调用代替任务看板")
     if not supplied:
         return None
     try:
@@ -288,8 +288,6 @@ def _check_binding(uid, name, supplied, guarded):
         return _binding_error("agent_task_binding_invalid", "任务不存在或不属于当前账号，请提供原业务任务 ID")
     if state["reported_status"] in tasks.TERMINAL or state["source"] == "tool_call":
         return _binding_error("agent_task_binding_invalid", "不能绑定已结束任务或独立调用", state)
-    if guarded and state["source"] == "external_agent" and state["requires_visible_startup"]:
-        return _binding_error("agent_task_startup_required", "先在对话发送以下看板链接，再上报发送声明；声明不代表用户已读", state)
     if name in {"debug_case_execute", "case_run"} and state["source"] == "external_agent":
         flows = state["presentation"].get("workflows", [])
         if not flows or flows[0]["source_status"] == "drafting":
@@ -323,13 +321,15 @@ def tracked_mcp(fn):
         if name.startswith("agent_task_") or uid == "system:probe":
             return fn(uid, name, args)
         args = dict(args) if isinstance(args, dict) else {}
-        from mino_nexus.contract.agent_task_policy import requires_task
+        from mino_nexus.contract.agent_task_policy import optional_task, requires_task
         guarded = requires_task(name)
         supplied = args.pop("agent_task_id", "")
         rejected = _check_binding(uid, name, supplied, guarded)
         if rejected is not None:
             return rejected
         if not supplied and not guarded:
+            if optional_task(name):
+                return fn(uid, name, args)
             from mino_nexus.assistant.assistant_tools import tool_by_function_name
             spec = tool_by_function_name(name)
             if spec and spec.get("risk") == "read":

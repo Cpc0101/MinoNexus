@@ -73,7 +73,9 @@ def view(row, db=None, *, include_presentation=True):
     runtime_status = (task_lifecycle if task_lifecycle in {"ended", "paused", "not_started"}
                       else "waiting_agent" if stale and state["source"] == "external_agent" else status)
     from mino_nexus.contract.agent_startup import startup_protocol
-    requires_startup = state['source'] != 'tool_call' and not state.get('startup_delivered', False)
+    # Startup announcement is no longer a hard gate blocking the first business tool call.
+    # startup_delivered remains accepted and recorded for backward compatibility.
+    requires_startup = False
     return {**state, "presentation": presentation, "task_id": row.task_id, "project_id": row.project_id, "revision": row.revision,
             "board_url": board_url, "board_url_source": config['source'],
             "startup_message": f"已开始：{state['title']}\n实时任务看板：{board_url or '入口未配置'}\n测试范围：{presentation.get('scope') or state['title']}\n环境：{presentation.get('environment') or '尚未上报'}\n当前阶段：{presentation.get('phase_label') or '尚未上报'}\n当前动作：{presentation.get('action') or '尚未上报'}\n下一步：{presentation.get('next_action') or '尚未上报'}\n任务 ID：{row.task_id}",
@@ -162,7 +164,16 @@ def _activity_payload_matches(previous, payload):
             {k: v for k, v in previous.payload.items() if k != 'activity_dependencies'} == payload)
 
 
-def create(owner, task_id, title, project_id="", source="external_agent", scope="", environment="", activity_plan=None, activity_dependencies=None, intent=None, resume_task_id=None):
+def _attach_readiness(owner, payload, include_readiness: bool):
+    if not include_readiness:
+        return payload
+    from mino_nexus.assistant.agent_guide import _readiness_snapshot
+    from mino_nexus.platform.identity import execution_user
+    with execution_user(owner):
+        return {**payload, 'readiness': _readiness_snapshot()}
+
+
+def create(owner, task_id, title, project_id="", source="external_agent", scope="", environment="", activity_plan=None, activity_dependencies=None, intent=None, resume_task_id=None, include_readiness=False):
     owner, task_id, title = text(owner, "owner", 128), text(task_id, "task_id", 128), text(title, "title", 500)
     if "/" in task_id or "\\" in task_id:
         raise ValueError("Agent task ID cannot contain path separators")
@@ -183,10 +194,10 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
                     or activity_plan is not None and activity_plan != row.state.get('activity_plan')
                     or activity_dependencies is not None and activity_dependencies != row.state.get('activity_dependencies')):
                 raise ValueError('agent_task_resume_scope_mismatch: preserve scope/plan; use audited reconfigure for changes')
-            return {**view(row, db), 'registration': {'mode': 'resumed_existing',
+            return _attach_readiness(owner, {**view(row, db), 'registration': {'mode': 'resumed_existing',
                 'created_at': row.state['started_at'], 'task_record_exists': True,
                 'project_bound': bool(row.project_id), 'new_task_created': False,
-                'execution_or_verdict_proven': False}}
+                'execution_or_verdict_proven': False}}, bool(include_readiness))
     if project_id:
         from mino_nexus.resources.project_store import require_project
         from mino_nexus.platform.identity import execution_user
@@ -247,11 +258,11 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
                             updated_at=timestamp, revision=0, next_seq=1)
             db.add(row)
             _append(db, row, "start", {"kind": "task_started", "summary": title}, timestamp)
-        return {**view(row, db), 'registration': {
+        return _attach_readiness(owner, {**view(row, db), 'registration': {
             'mode': 'created' if created else 'existing',
             'created_at': row.state['started_at'], 'task_record_exists': True,
             'project_bound': bool(row.project_id), 'new_task_created': created,
-            'execution_or_verdict_proven': False}}
+            'execution_or_verdict_proven': False}}, bool(include_readiness))
 
 
 def get(owner, task_id):
@@ -412,8 +423,8 @@ def mutate(owner, task_id, operation, args):
                     event_progress = activity_event(graph, event_progress, phase, "running")
             if (status == 'completed' and state['source'] == 'external_agent' and plan and len(plan) > 1
                     and set(plan) & {'preparation', 'authoring', 'verification', 'exploration'}):
-                if not state.get('startup_delivered') or not state.get('phase') or not state.get('next_action'):
-                    raise ValueError('agent_startup_incomplete: declaration, actual phase and next_action required before completion')
+                if not state.get('phase') or not state.get('next_action'):
+                    raise ValueError('agent_startup_incomplete: actual phase and next_action required before completion')
             if (status == 'completed' and state['source'] == 'external_agent' and plan and len(plan) > 1
                     and set(plan) & {'preparation', 'authoring', 'verification', 'exploration'}):
                 current = view(row, db)['startup_protocol']

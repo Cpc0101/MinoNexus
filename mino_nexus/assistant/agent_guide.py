@@ -50,7 +50,7 @@ def _full_guide() -> dict[str, Any]:
         "agent_execution": {
             "tools": ["agent_task_start", "agent_task_event", "agent_task_heartbeat", "agent_task_question",
                       "agent_task_answer", "agent_task_acknowledge", "agent_task_reconfigure", "agent_task_unlink", "agent_task_link", "agent_task_target", "agent_task_get", "agent_task_events", "agent_task_list"],
-            "contract": "仅用户明确要求的多步测试/QA任务开始先 agent_task_start，立即以 commentary 过程消息（绝非终结 final_answer）展示 startup_message/board_url，并在同一轮继续 agent_task_event(startup_delivered=true,summary 含 board_url) 声明发送后再执行业务；该声明不证明用户已读。上报 phase/summary/next_action/scope/environment（明确应用、端与环境）。已有真实需求 ID 时用 agent_task_target 挂载应用/端/环境节点；同节点可挂多个任务，禁止猜测归属。空地址报告入口未配置。后续 Mino 工具调用带 agent_task_id；Nexus 自动记录真实调用起止、耗时与引用。用例来源与已实现脚本固定版本均已确认、只要求执行时传 agent_task_start(intent='execute_only')，activity_plan 只列 execution 阶段；服务端拒绝 analysis/case_design/authoring，需求变化先走 impact。客户端本地分析、写文件与其他工具不可见，必须显式 event 和实际心跳。测试和工作流入口缺少业务 task_id 则拒绝；只读独立调用归入技术诊断，不推断 Agent 运行。",
+            "contract": "按请求分层：普通研发/只读诊断（Tier 0）与单步 debug_case/debug_case_execute 探查（Tier 1）免建看板直接执行（debug 不得宣称正式 PASS）；正式多步 QA/批跑（Tier 2）调用 agent_task_start(include_readiness=true) 一次完成建看板与就绪快照，在后续进度或回复中自然附带 board_url（空地址报告未配置），同轮直接绑定工作流并推进，无需额外 startup_delivered 往返。上报 phase/summary/next_action/scope/environment。已有真实需求 ID 时用 agent_task_target 挂载应用/端/环境节点；后续正式 Mino 工具带 agent_task_id。用例与已实现脚本固定版本已确认且只要求执行时传 intent='execute_only'，activity_plan 只列 execution 阶段。客户端本地分析、写文件与其他工具不可见，必须显式 event 和实际心跳。",
             "help": "question 立即登记问题；get 读取 answers 后 acknowledge，答案已读取不等于问题解决。Nexus 内置助手问题走原 request/revision 续接；外部 Agent 不可由服务端擅自唤醒。",
             "liveness": "心跳只表示 Agent 仍在本地推进，不证明设备动作或测试通过。状态 running 的宽限 600 秒、waiting_tool 的宽限 90 秒，超过后才记为 liveness=stale / status=unknown 并保留 reported_status；短暂本地推理或长工具调用不应被判失联。暂停只能由执行方确认，不用UI点击伪造停止。",
         },
@@ -98,8 +98,8 @@ def _full_guide() -> dict[str, Any]:
             "账号业务标签与资产记忆是选号线索，缺省、未知或未命中不得单独阻塞执行。申请账号时用 case.nexus.account(data_need=描述) 留存所需数据；resource_account_data_list/save/delete 管理独立对象引用记忆，不创建被测业务数据、不进行全量盘点。",
             "业务测试账号的唯一事实源是 Nexus 号池；账号元数据通过 resource_account_* 维护，执行时只由租约把本次所需字段交给 Scout。不要从 macOS Keychain、本地明文、环境变量或其他钥匙串读取业务测试账号。飞书 CLI、SMB、AI Provider、Scout Gmail 和插件密钥等本地专属或系统配置继续按各自现有边界保存，不进入号池。",
             "对象生产后绑定实际 ID 或区分特征，弹窗重绘、跨页和跨应用使用该变量重新定位并验证关联。业务阶段放 flows，原文映射和整例编排留用例。相同缺口无新观察时停止重复申请与整例重跑，Agent 选择有依据的准备路径；写结果未知先查同一任务。探针与准备用途排除正式统计；task_get.statistics 按执行次数、原文预期和辅助断言分列，completed 是已结束。通过率无判定为 null；blocked/declined/skipped/cancelled 不算 failed。报告绑定同一 task/session/attempt/revision/source_hash 和带时区记录时间；准备及续跑独立，不把历史局部通过拼成本次结论。缺完整证据时展示保存的摘要并说明证据暂不可用。",
-            "编写工作区由本机 agent 编辑；debug_case 直接在该目录调试，正式 case_run 使用 Git 固定版本与独立任务工作区。MCP 不编辑工作区文件。各仓库分工与 Scout 安装见 agent 技能 overview。",
-            "改了 config.yaml 的 apps 后必须 push 并调用 repo_apps_sync（Nexus 只保存 platform 与 package/bundle_id/url 身份；fixtures、权限选择器等非身份字段会被忽略并在 ignored_fields 回报，不要传 otp；可不传 app_id，Nexus 按 key 对齐或自动创建应用）；选应用前可先调 repo_apps_get。应用身份以 app 级为默认，envs.<env> 只写真实差异；已配置的应用不要再向用户索要包名/URL。Nexus 不保存 Git 令牌，也不拉取脚本仓库。",
+            "编写工作区由本机 agent 通过托管目录（~/.mino/authoring/ 基仓 + 任务级 git worktree）维护，不要求用户手工打开独立脚本项目，也不污染业务代码仓；debug_case 直接在该目录调试，正式 case_run 使用 Git 固定版本与独立任务工作区。MCP 不编辑工作区文件。各仓库分工与 Scout 安装见 agent 技能 overview。",
+            "改了 config.yaml 的 apps 后，使用 publish_repo.py 推送时会自动调用本机 mino-scout sync-repo-apps 把已提交的 config.yaml 应用身份同步到 Nexus（Nexus 只保存 platform 与 package/bundle_id/url 身份；fixtures、权限选择器等非身份字段会被忽略并在 ignored_fields 回报，不要传 otp；可不传 app_id，Nexus 按 key 对齐或自动创建应用）；无需手工调用 repo_apps_sync（保留作兼容/兜底），选应用前可先调 repo_apps_get。应用身份以 app 级为默认，envs.<env> 只写真实差异；已配置的应用不要再向用户索要包名/URL。Nexus 不保存 Git 令牌，也不拉取脚本仓库。",
             "开跑后整份脚本在 Scout 执行。账号、步骤和失败直接写入 Nexus。登录方式、验证码策略、Gmail 收件箱和自动新增序号由 Nexus 项目环境配置下发；只有 login.mode=auto 才会在缺号时自动补号，pool 只使用号池已有账号，hitl 转人工。应用级 login_policies 的 selected 优先于 all。脚本仓 config.yaml 保存应用 key、platform、package/bundle_id/url 以及 fixtures/权限选择器等环境数据；Nexus 只同步其中的应用身份字段。账号凭据不写脚本仓。otp.code 仅兼容旧仓库，不应作为新项目配置。模型在 Scout 本机完成。脚本里不要自己连接 adb、WDA、Playwright 或 Appium。",
         ],
         "quality_contract": {
@@ -133,8 +133,8 @@ def _full_guide() -> dict[str, Any]:
             },
             {
                 "name": "配置项目脚本仓库",
-                "tools": ["project_list", "project_script_repo_set", "repo_apps_sync"],
-                "then": "先用 project_script_repo_set 保存项目脚本仓库 URL 和分支；仓库地址不要带令牌，Nexus 不拉仓库也不保存 Git 凭据。修改 config.yaml 的 apps 并 push 后，调用 repo_apps_sync 同步新增、修改或删除的应用 key，revision 使用 push 后的 commit。",
+                "tools": ["project_list", "project_script_repo_set", "repo_apps_get", "repo_apps_sync"],
+                "then": "先用 project_script_repo_set 保存项目脚本仓库 URL 和分支；仓库地址不要带令牌，Nexus 不拉仓库也不保存 Git 凭据。本地用 authoring_workspace.py ensure 获取托管工作区，修改 config.yaml 并用 publish_repo.py 推送后，本机 mino-scout sync-repo-apps 会自动同步已提交的 config.yaml 到 Nexus（仅在无本机 Scout 或需兜底时手动调 repo_apps_sync）。",
             },
             {
                 "name": "编写或修改用例脚本",
@@ -220,10 +220,10 @@ BRIEF_WORKFLOW_CONTRACT = (
     "testing_closed=true 才允许 final=true 或结束为 completed。结论来自原 Scout task_id 的封存断言，不是工具成功。"
 )
 BRIEF_EXECUTION_CONTRACT = (
-    "明确测试/QA 的多步任务先 agent_task_start，立即以 commentary 过程消息展示 startup_message/board_url，不能作为终结回复；同一轮继续工具调用，再用 "
-    "agent_task_event(startup_delivered=true, summary 含 board_url) 声明已发送；声明不等于用户已读。同轮核验当前工作流绑定并推进已授权下一步；之后每次 Mino 调用带 "
-    "agent_task_id，并上报 phase/summary/next_action/scope/environment。本地分析、写文件与其他工具 Nexus 看不见，必须显式 event "
-    "加真实心跳；阶段/归属明确的当前workflow/实际接受的推进缺一不可，get/list/link/heartbeat不算推进；首个动作不代表完成，持续按当前范围权威next_action推进，收尾或事实非最终检查点才结束。运行中 600 秒、等待工具 90 秒内不判 unknown（liveness 只表示存活，不等于进度或通过）。"
+    "单步 debug_case/debug_case_execute（Tier 1）与只读诊断（Tier 0）免建看板直跑；正式多步测试/QA（Tier 2）先调 "
+    "agent_task_start(include_readiness=true) 一次建看板并拿就绪快照，在进度或回复中自然附带 board_url，同轮直接核验工作流绑定并推进已授权下一步（无需额外 startup_delivered 往返）；"
+    "之后正式 Mino 调用带 agent_task_id，并上报 phase/summary/next_action/scope/environment。本地分析、写文件与其他工具 Nexus 看不见，必须显式 event "
+    "加真实心跳；get/list/link/heartbeat 不算推进；首个动作不代表完成，持续按当前范围权威 next_action 推进，收尾或事实非最终检查点才结束。运行中 600 秒、等待工具 90 秒内不判 unknown。"
 )
 BRIEF_BOUNDARIES = [
     "读取飞书需求正文或用例表格必须用官方 Lark Agent Skill 机器读取原文，再用 source_deliver 接收完整快照；不得用 Computer Use、浏览器截图或手工抄录代替。读不完整就停下说明缺口，不能猜全集。",
@@ -380,7 +380,7 @@ def _brief(full: dict[str, Any]) -> dict[str, Any]:
             "canonical_endpoint": "https://nexus.minocc.top/mcp",
             "scope": "Nexus仅云端；不读本地Nexus、客户端鉴权/历史或浏览器状态，不探私网端口。401走onboarding修OAuth。"},
         "usage_contract": contract,
-        "startup_preflight": "新明确QA且hooks可信时先--activate-startup-session，核验workflow后--activate-session；首个QA先check_updates.py再本guide。多步任务agent_task_start→commentary发board_url→同轮event(startup_delivered=true)→继续推进；后续带原agent_task_id。",
+        "startup_preflight": "单步 debug 与只读诊断免建看板；正式多步 QA 调 agent_task_start(include_readiness=true) 一次建看板并取就绪快照（回复附带 board_url，无需二次 startup_delivered 确认），PostToolUse 自动按正式写入口挂守卫；更新检查走 24h 本地缓存不阻塞首步。",
         "long_task_startup": "上报phase/next_action；get/list/link/心跳不算推进或PASS。持续推进至收尾或非最终检查点；429退避，未知写只读核对不重放。",
         "agent_workflow": {"contract": BRIEF_WORKFLOW_CONTRACT},
         "visible_receipts": {"per_case": "testing_plan逐条证据留Workbench，对话发批次摘要与报告链接；接单/动作/静态检查不是PASS。"},

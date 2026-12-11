@@ -165,6 +165,33 @@ def authenticate_registration(token: str, requested: str) -> dict[str, Any]:
                 "node_token": credential.token, "warnings": warnings}
 
 
+def authenticate_node_credential(token: str, requested_node_id: str) -> dict[str, Any]:
+    """只读校验已注册节点的长期凭证，绝不接受短期安装凭证或改写归属。"""
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.node import Node
+    from mino_nexus.models.token import NodeCredential
+    from mino_nexus.resources.node_store import sanitize_id
+
+    tok = str(token or "").strip()
+    nid = sanitize_id(requested_node_id)
+    if not tok or not nid:
+        raise PermissionError("缺少节点身份或节点凭证")
+    with session_scope() as db:
+        credential = db.query(NodeCredential).filter_by(token=tok, revoked_at=0).first()
+        if credential is None:
+            raise PermissionError("节点凭证无效或已吊销")
+        if sanitize_id(credential.node_id) != nid:
+            raise PermissionError("节点凭证与 node_id 不匹配")
+        node = db.get(Node, credential.node_id)
+        if node is None:
+            raise PermissionError("节点尚未完成注册或归属无效")
+        credential_owner = sanitize_id(credential.user_id)
+        node_owner = sanitize_id(node.owner_user_id)
+        if not credential_owner or not node_owner or credential_owner != node_owner:
+            raise PermissionError("节点归属未绑定或不一致")
+        return {"node_id": credential.node_id, "user_id": credential_owner}
+
+
 def revoke_node_credential(node_id: str, owner: str) -> bool:
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.node import Node

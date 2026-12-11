@@ -6,7 +6,7 @@ import inspect
 import threading
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mino_nexus.platform import auth_store
@@ -1039,6 +1039,59 @@ class NodeToolTaskBody(BaseModel):
     operation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,100}$")
     tool_id: str = Field(pattern=r"^(chromium|adb\.keyboard|appium)$")
     action: str = Field(pattern=r"^(install|update)$")
+
+
+class NodeRepoAppsSyncBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str = Field(default="", max_length=120)
+    repo_url: str = Field(default="", max_length=500)
+    revision: str = Field(min_length=7, max_length=64)
+    branch: str = Field(default="", max_length=200)
+    apps: dict[str, Any]
+    replace_all: bool = True
+
+
+@router.put("/node/repo-apps")
+def sync_node_repo_apps(
+    body: NodeRepoAppsSyncBody,
+    x_mino_node_id: str = Header(default="", alias="X-Mino-Node-Id"),
+    x_mino_node_token: str = Header(default="", alias="X-Mino-Node-Token"),
+):
+    """由已认证本机 Scout 同步已提交的 config.yaml 应用清单，免除 Agent 手工调用 repo_apps_sync。"""
+    from mino_nexus.platform.identity import execution_user
+    from mino_nexus.resources import repo_apps
+    from mino_nexus.resources.runtime_tokens import authenticate_node_credential
+
+    try:
+        identity = authenticate_node_credential(x_mino_node_token, x_mino_node_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail={"reason_code": "node_auth_failed", "message": str(exc)}) from exc
+    try:
+        with execution_user(identity["user_id"]):
+            doc = repo_apps.sync_from_node(
+                identity["node_id"],
+                identity["user_id"],
+                project_id=body.project_id,
+                repo_url=body.repo_url,
+                revision=body.revision,
+                branch=body.branch,
+                apps=body.apps,
+                replace_all=body.replace_all,
+            )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail={"reason_code": "node_permission_denied", "message": str(exc)}) from exc
+    except KeyError as exc:
+        code = str(exc.args[0]) if exc.args else "project_not_found"
+        raise HTTPException(status_code=404, detail={"reason_code": code, "message": "未找到对应项目或未绑定脚本仓库"}) from exc
+    except ValueError as exc:
+        msg = str(exc)
+        code = "repo_apps_invalid"
+        for prefix in ("repo_url_mismatch", "project_repo_ambiguous"):
+            if msg.startswith(prefix):
+                code = prefix
+                break
+        raise HTTPException(status_code=422, detail={"reason_code": code, "message": msg}) from exc
+    return ok(doc, msg="已由 Scout 同步仓库应用清单")
 
 
 @router.get("/nodes/{node_id}/tools")

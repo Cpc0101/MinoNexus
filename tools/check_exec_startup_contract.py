@@ -26,7 +26,8 @@ def main():
         from mino_nexus.platform.llm.repo import load_all, list_assistant_tools
         load_all()  # Parse and validate the production catalog, not a hand-built YAML fixture.
         spec = next(item for item in list_assistant_tools() if item['id'] == 'agent.task.start')
-        assert 'commentary' in spec['description'] and 'final_answer' in spec['description']
+        assert 'include_readiness' in spec['params_schema']['properties']
+        assert 'board_url' in spec['description']
         assert spec['params_schema']['additionalProperties'] is False
         assert set(spec['params_schema']['required']) == {'task_id', 'title'}
         from mino_nexus.contract.agent_startup import startup_protocol
@@ -43,20 +44,24 @@ def main():
         with patch('mino_nexus.assistant.assistant_reports.configuration', return_value={
                 'effective_url': 'https://fixture.invalid', 'source': 'fixture'}):
             task = tasks.create('fixture-owner', 'fixture-exec', 'Offline execution startup',
-                intent='execute_only', activity_plan=['preparation', 'verification', 'report'])
+                intent='execute_only', activity_plan=['preparation', 'verification', 'report'],
+                include_readiness=True)
+            assert task['readiness']['section'] == 'readiness'
             protocol = task['startup_protocol']
             assert protocol['contract'] == 'agent_startup.v1'
-            assert protocol['required'] and protocol['continue_in_same_turn']
+            assert not protocol['required'] and protocol['continue_in_same_turn']
             assert protocol['progress_channel'] == 'commentary'
-            assert protocol['next_tool'] == 'agent_task_event'
+            assert protocol['next_tool'] is None
             assert protocol['task_id'] == task['task_id'] and protocol['board_url'] == task['board_url']
             assert protocol['requires_current_request_binding']
             assert not protocol['startup_is_completion']
             assert not protocol['execution_authorized'] and not protocol['automatic_resume']
             assert task['presentation']['workflows'] == []
+            # Bound debug_case_execute still requires a locked workflow (not blocked by startup_delivered).
             rejected = dispatch('fixture-owner', 'debug_case_execute', {'agent_task_id': task['task_id']})
             assert rejected['isError'] and not calls, rejected
-            assert json.loads(rejected['content'][0]['text'])['reason_code'] == 'agent_task_startup_required'
+            assert json.loads(rejected['content'][0]['text'])['reason_code'] == 'case_source_not_locked'
+            # Optional startup_delivered=True remains backward-compatible and recorded.
             declared = tasks.mutate('fixture-owner', task['task_id'], 'event', {
                 'event_id': 'fixture-startup', 'startup_delivered': True,
                 'summary': 'Displayed ' + task['board_url'], 'phase': 'preparation',

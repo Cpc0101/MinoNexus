@@ -80,6 +80,6 @@
 
 
 ## 可见交付完整性
-多步任务先登记 agent_task_start，立即以 commentary 将 startup_message 与 board_url 发到可见对话（不是 final_answer），同轮 event 声明并上报实际phase/next_action，核验当前归属工作流并完成接受的下一步；get/list/link/心跳不算推进，首个动作不完成长任务，持续推进到当前范围权威收尾或事实非最终检查点，不等待下一用户轮次；兼容传输将过程文字与下一 tool call 同响应，再开展业务；同一任务保持原链接。空地址明确提示入口未配置，不能拼猜 URL。回执优先完整输出 case_receipts[].text（模板2）：执行单元进度、用途/终态/耗时、task/case/设备/attempt/session/revision/source_hash、环境、原文预期、实际、证据引用及可用性、原因码、下一步、receipt_id。未知写未上报，回读原文与 Scout 记录再补充，不凭摘要推断根因。不把局部断言通过当整例通过，不把缺样本写成不适用，不把运行状态 pending 写成 RUNNING。按 receipt_id 去重，保留渠道、设备与重跑历史。共享阻塞说明影响 ID、已查来源、所需条件和独立分支计划；运行中心跳用真实字段。结束时交付固定六章报告及报告 ID 和看板链接，列出未验证原文项。服务端保存/校验不等于客户端已展示，不能宣称强制对话输出已经获确认。
+正式多步任务（Tier 2）调用 agent_task_start(include_readiness=true) 一次登记看板与就绪快照，在后续可见进度或回复中自然附带 board_url（空地址明确提示入口未配置，不能拼猜 URL），同轮上报实际 phase/next_action、核验当前归属工作流并完成接受的下一步，不等待额外 startup_delivered 往返或下一用户轮次；单步 debug_case/debug_case_execute 探查（Tier 1）免建看板直跑，但绝不宣称为正式 PASS。get/list/link/心跳不算推进，首个动作不完成长任务，持续推进到当前范围权威收尾或事实非最终检查点。回执优先完整输出 case_receipts[].text（模板2）：执行单元进度、用途/终态/耗时、task/case/设备/attempt/session/revision/source_hash、环境、原文预期、实际、证据引用及可用性、原因码、下一步、receipt_id。未知写未上报，回读原文与 Scout 记录再补充，不凭摘要推断根因。不把局部断言通过当整例通过，不把缺样本写成不适用，不把运行状态 pending 写成 RUNNING。按 receipt_id 去重，保留渠道、设备与重跑历史。共享阻塞说明影响 ID、已查来源、所需条件和独立分支计划；运行中心跳用真实字段。结束时交付固定六章报告及报告 ID 和看板链接，列出未验证原文项。
 
-多步任务保持同一个 agent_task_id。发送 startup_message 后用 agent_task_event(startup_delivered=true, summary 含原 board_url) 声明发送；测试/工作流入口在声明前拒绝执行。每次上报 phase、业务 summary、next_action、scope 与 environment。不得将发送声明描述为用户已读。空源用例先补写发布并回读锁定；上下文压缩后先 agent_task_get，不新建替代任务。
+多步任务保持同一个 agent_task_id。每次上报 phase、业务 summary、next_action、scope 与 environment；兼容客户端仍可上报 startup_delivered=true（声明不代表用户已读）。空源用例先补写发布并回读锁定；上下文压缩后先 agent_task_get，不新建替代任务。

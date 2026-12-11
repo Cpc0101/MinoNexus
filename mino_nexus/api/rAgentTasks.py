@@ -33,6 +33,7 @@ class AgentTaskBody(BaseModel):
     activity_plan: list[str] | None = None
     next_action: str | None = None
     startup_delivered: bool | None = None
+    include_readiness: bool | None = None
     project_id: str | None = None
     event_id: str | None = None
     status: str | None = None
@@ -99,7 +100,7 @@ def update_agent_task(task_id: str, operation: str, body: AgentTaskBody, sess: d
         from mino_nexus.assistant.requirement_board import bind
         return _call(bind, uid, task_id, args.get("requirement_id"), args.get("app_id"), args.get("platform"), args.get("environment"))
     if operation == "start":
-        return _call(agent_tasks.create, uid, task_id, args.get("title"), args.get("project_id", ""), "external_agent", args.get("scope", ""), args.get("environment", ""), args.get("activity_plan"), args.get("activity_dependencies"), args.get("intent"), args.get("resume_task_id"))
+        return _call(agent_tasks.create, uid, task_id, args.get("title"), args.get("project_id", ""), "external_agent", args.get("scope", ""), args.get("environment", ""), args.get("activity_plan"), args.get("activity_dependencies"), args.get("intent"), args.get("resume_task_id"), bool(args.get("include_readiness")))
     if operation == "link":
         return _call(agent_tasks.link, uid, task_id, args.get("kind"), args.get("reference"), args.get("relation"), args.get("event_id"), args.get("expected_revision"))
     if operation == "unlink":

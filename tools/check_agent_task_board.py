@@ -33,16 +33,23 @@ def main():
             calls.append((uid, name, args))
             return {'content': [{'type': 'text', 'text': '{"ok":true}'}]}
 
-        def rejected(args, reason):
+        def rejected(args, reason, tool_name='debug_case_execute'):
             previous = len(calls)
-            result = execute('fixture-owner', 'debug_case_execute', args)
+            result = execute('fixture-owner', tool_name, args)
             assert result['isError']
             assert json.loads(result['content'][0]['text'])['reason_code'] == reason
             assert len(calls) == previous, 'admission must precede side effects'
 
         with patch('mino_nexus.assistant.assistant_reports.configuration', return_value={'effective_url': 'https://fixture.invalid', 'source': 'fixture'}):
-            rejected({}, 'agent_task_binding_required')
-            task = tasks.create('fixture-owner', 'business', 'Fixture scope', scope='Requirement A', environment='pre')
+            # Tier 1: unattached debug_case_execute runs directly without creating a task board.
+            tier1 = execute('fixture-owner', 'debug_case_execute', {})
+            assert not tier1.get('isError') and len(calls) == 1
+            assert tasks.listing('fixture-owner', view_kind='all')['total'] == 0
+            # Tier 2: formal case_run without agent_task_id is still rejected.
+            rejected({}, 'agent_task_binding_required', tool_name='case_run')
+            task = tasks.create('fixture-owner', 'business', 'Fixture scope', scope='Requirement A', environment='pre', include_readiness=True)
+            assert task['requires_visible_startup'] is False
+            assert task['readiness']['section'] == 'readiness' and task['readiness']['owner_scoped'] is True
             assert task['presentation']['activities'] == []
             design = tasks.create('plan-owner', 'design-only', 'Design only',
                                   activity_plan=['analysis', 'case_design'])
@@ -194,7 +201,8 @@ def main():
                 raise AssertionError('Dependent activity started early')
             stage('preparation', 'completed')
             assert stage('verification', 'running')['presentation']['activities'][-1]['status'] == 'running'
-            rejected({'agent_task_id': 'business'}, 'agent_task_startup_required')
+            # No longer blocked by agent_task_startup_required; bound debug still enforces locked workflow.
+            rejected({'agent_task_id': 'business'}, 'case_source_not_locked')
             rejected({'agent_task_id': 'other-owner-task'}, 'agent_task_binding_invalid')
             try:
                 tasks.mutate('fixture-owner', 'business', 'event', {'event_id': 'bad', 'summary': 'no URL', 'startup_delivered': True})
@@ -539,7 +547,8 @@ def main():
             assert tasks.listing('fixture-owner')['total'] == 2
             assert tasks.listing('fixture-owner', view_kind='calls')['total'] == 0
             assert tasks.listing('other-owner')['total'] == 1
-            assert 'agent_task_id' in _task_schema({'id': 'debug.case.execute'})['required']
+            assert 'agent_task_id' in _task_schema({'id': 'case.run'})['required']
+            assert 'agent_task_id' not in _task_schema({'id': 'debug.case.execute'}).get('required', [])
             for i in range(105):
                 tasks.mutate('fixture-owner', 'business', 'event', {'event_id': f'e{i}', 'summary': f'Business progress {i}'})
             page = tasks.events('fixture-owner', 'business')

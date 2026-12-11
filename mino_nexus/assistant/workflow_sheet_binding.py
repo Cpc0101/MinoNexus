@@ -23,8 +23,7 @@ def _task(db, owner, task_id, state):
     task = db.get(AgentTask, (owner, task_id))
     if (not task or task.project_id != state.get('project_id')
             or task.state.get('source') == 'tool_call'
-            or task.state.get('status') not in {'running', 'waiting_tool'}
-            or task.state.get('requires_visible_startup')):
+            or task.state.get('status') not in {'running', 'waiting_tool'}):
         raise ValueError('sheet_output_task_binding_invalid')
     if not any(link.get('kind') == 'workflow' and link.get('id') == state['workflow_id']
                and link.get('relation', 'scope') == 'scope' for link in task.state.get('links', [])):

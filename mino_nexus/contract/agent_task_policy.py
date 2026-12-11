@@ -2,7 +2,8 @@
 PHASES = ('analysis', 'case_design', 'authoring', 'preparation', 'verification', 'report', 'exploration', 'impact_analysis')
 LIFECYCLES = frozenset({'not_started', 'running', 'paused', 'ended'})
 TASK_OUTCOMES = frozenset({'completed', 'failed', 'cancelled'})
-BOUND_TOOLS = frozenset({'debug_case', 'debug_case_execute', 'case_run', 'case_sheet_writeback',
+OPTIONAL_TASK_TOOLS = frozenset({'debug_case', 'debug_case_execute', 'debug_case_close', 'debug_case_cancel'})
+BOUND_TOOLS = frozenset({'case_run', 'case_sheet_writeback',
                         'agent_workflow_sheet_output_bind', 'agent_workflow_bootstrap', 'agent_workflow_init', 'agent_workflow_start',
                         'agent_workflow_draft', 'agent_workflow_finish', 'agent_workflow_report', 'agent_workflow_finding',
                         'agent_workflow_context', 'agent_workflow_resolve', 'agent_workflow_dependency', 'agent_workflow_plan', 'agent_workflow_schedule', 'agent_workflow_execution',
@@ -11,6 +12,10 @@ BOUND_TOOLS = frozenset({'debug_case', 'debug_case_execute', 'case_run', 'case_s
 
 def requires_task(name):
     return name.replace('.', '_') in BOUND_TOOLS
+
+
+def optional_task(name):
+    return name.replace('.', '_') in OPTIONAL_TASK_TOOLS
 
 
 def lifecycle(state):

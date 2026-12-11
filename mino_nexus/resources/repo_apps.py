@@ -116,9 +116,12 @@ def get(project_id: str) -> dict[str, Any]:
 
 
 def save(project_id: str, revision: str, branch: str, apps: Any, synced_by: str,
-         remove: Any = None, owner: dict[str, Any] | None = None) -> dict[str, Any]:
-    """按差异更新：apps 里的应用按 key 新增或整项替换，remove 里的 key 删除，其余原样保留。
+         remove: Any = None, owner: dict[str, Any] | None = None, *,
+         replace_all: bool = False) -> dict[str, Any]:
+    """保存脚本仓应用清单。
 
+    默认按差异更新：apps 里的应用按 key 新增或整项替换，remove 里的 key 删除，其余原样保留。
+    当 replace_all=True 时，以 apps 作为该提交下完整 config.yaml 快照覆盖清单（同时保留已有 key 的 app_id 绑定）。
     未带 app_id 的项会按 key 对齐项目里已有应用，或自动创建后再写入清单。
     """
     from mino_nexus.core.database import session_scope
@@ -129,15 +132,23 @@ def save(project_id: str, revision: str, branch: str, apps: Any, synced_by: str,
     if remove is not None and not isinstance(remove, (list, tuple)):
         raise ValueError("remove 必须是应用 key 的数组")
     ignored_fields: dict[str, list[str]] = {}
-    changed = validate_apps(apps, ignored=ignored_fields) if apps else {}
-    if not changed and not drop:
-        raise ValueError("apps 和 remove 不能同时为空")
-    overlap = sorted(set(changed) & set(drop))
-    if overlap:
-        raise ValueError(f"应用 {', '.join(overlap)} 同时出现在 apps 和 remove 里")
-    previous = {k: v for k, v in get(pid)["apps"].items() if k not in drop}
-    cleaned = dict(previous)
-    cleaned.update(changed)
+    if replace_all:
+        if drop:
+            raise ValueError("replace_all 模式下不能同时传 remove")
+        changed = validate_apps(apps, ignored=ignored_fields)
+        previous_all = get(pid)["apps"]
+        cleaned = dict(changed)
+        previous = {k: v for k, v in previous_all.items() if k in cleaned}
+    else:
+        changed = validate_apps(apps, ignored=ignored_fields) if apps else {}
+        if not changed and not drop:
+            raise ValueError("apps 和 remove 不能同时为空")
+        overlap = sorted(set(changed) & set(drop))
+        if overlap:
+            raise ValueError(f"应用 {', '.join(overlap)} 同时出现在 apps 和 remove 里")
+        previous = {k: v for k, v in get(pid)["apps"].items() if k not in drop}
+        cleaned = dict(previous)
+        cleaned.update(changed)
     if not cleaned:
         raise ValueError("同步后项目不能没有任何应用")
     if len(cleaned) > _MAX_APPS:
@@ -224,3 +235,107 @@ def key_for_app(project_id: str, app_id: str) -> str:
         if str((row or {}).get("app_id") or "") == wanted:
             return str(key)
     return ""
+
+
+_SCP_GIT_URL = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(.+)$")
+_SAFE_REVISION = re.compile(r"^[0-9a-fA-F]{7,64}$")
+
+
+def normalize_repo_url(url: Any) -> str:
+    """把 HTTPS/SSH Git 地址归一化成可比较的 `host/path`（剥离凭据、协议与尾部 .git）。"""
+    from urllib.parse import urlsplit
+
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    if "://" in text:
+        parts = urlsplit(text)
+        host = (parts.hostname or "").lower()
+        if parts.port and not ((parts.scheme == "https" and parts.port == 443)
+                               or (parts.scheme == "http" and parts.port == 80)
+                               or (parts.scheme == "ssh" and parts.port == 22)):
+            host = f"{host}:{parts.port}"
+        path = parts.path.strip("/")
+    else:
+        matched = _SCP_GIT_URL.match(text)
+        if not matched:
+            return text.rstrip("/").lower()
+        host = matched.group(1).lower()
+        path = matched.group(2).strip("/")
+    if path.lower().endswith(".git"):
+        path = path[:-4]
+    path = path.strip("/")
+    if not host or not path:
+        return ""
+    return f"{host}/{path}".lower()
+
+
+def sync_from_node(
+    node_id: str,
+    owner_user_id: str,
+    *,
+    project_id: str = "",
+    repo_url: str = "",
+    revision: str = "",
+    branch: str = "",
+    apps: Any = None,
+    replace_all: bool = True,
+) -> dict[str, Any]:
+    """由已认证 Scout 节点代表其归属账号同步已提交的 config.yaml 应用清单。"""
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.auth import User
+    from mino_nexus.models.project_script_repo import ProjectScriptRepo
+    from mino_nexus.resources.project_members import require_project_access, visible_project_ids
+
+    uid = str(owner_user_id or "").strip()
+    nid = str(node_id or "").strip()
+    if not uid or not nid:
+        raise PermissionError("node_owner_required")
+    rev = str(revision or "").strip()
+    if not rev or not _SAFE_REVISION.fullmatch(rev):
+        raise ValueError("revision 必须是已提交的 Git commit SHA（7-64 位十六进制）")
+    br = str(branch or "").strip()
+    if br and (br.startswith("-") or any(c.isspace() for c in br)):
+        raise ValueError("branch 不合法")
+    with session_scope() as db:
+        user = db.get(User, uid)
+        if user is None:
+            raise PermissionError("node_owner_account_missing")
+        owner_sess = {
+            "user_id": str(user.user_id),
+            "username": str(user.username or user.email or user.user_id),
+            "name": str(user.name or user.username or user.email or user.user_id),
+        }
+    norm_url = normalize_repo_url(repo_url)
+    pid = str(project_id or "").strip()
+    if pid:
+        require_project_access(pid, owner_sess)
+        with session_scope() as db:
+            bound = db.get(ProjectScriptRepo, pid)
+            bound_norm = normalize_repo_url(bound.url) if bound and bound.url else ""
+        if norm_url and bound_norm and norm_url != bound_norm:
+            raise ValueError("repo_url_mismatch: 仓库地址与该项目绑定的脚本仓库不一致")
+    else:
+        if not norm_url:
+            raise ValueError("未指定 project_id 时必须提供 repo_url")
+        visible = visible_project_ids(owner_sess)
+        with session_scope() as db:
+            matches = [
+                str(row.project_id)
+                for row in db.query(ProjectScriptRepo).all()
+                if row.project_id in visible and normalize_repo_url(row.url) == norm_url
+            ]
+        if not matches:
+            raise KeyError("project_repo_not_bound")
+        if len(matches) > 1:
+            raise ValueError(f"project_repo_ambiguous: 多个项目绑定了同一脚本仓库，请显式传入 project_id（{', '.join(sorted(matches))}）")
+        pid = matches[0]
+    return save(
+        pid,
+        rev,
+        br,
+        apps,
+        synced_by=f"scout:{nid}:{uid}",
+        owner=owner_sess,
+        replace_all=bool(replace_all),
+    )
