@@ -586,7 +586,10 @@ def exchange(form: dict[str, str], resource_expected: str, remote: str) -> dict[
     grant = str(form.get("grant_type") or "")
     client = _client_record(str(form.get("client_id") or ""))
     _check_secret(client, str(form.get("client_secret") or ""))
-    resource = str(form.get("resource") or "")
+    resource = str(form.get("resource") or "").strip()
+    # RFC 8707 §2.2: omitting `resource` on refresh_token retains the bound resource.
+    if grant == "refresh_token" and not resource:
+        resource = resource_expected
     if not same_resource(resource, resource_expected):
         raise OAuthPage("invalid_target", "resource 必须是这个 MCP 地址")
     if grant == "authorization_code":

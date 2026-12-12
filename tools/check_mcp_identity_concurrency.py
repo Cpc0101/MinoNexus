@@ -155,6 +155,20 @@ async def check_mcp():
         assert len({response.json()["refresh_token"] for response in requests}) == 1
         assert len({response.json()["access_token"] for response in requests}) == 1
 
+        # RFC 8707 §2.2: refresh_token without `resource` falls back to canonical resource; mismatched resource still rejected.
+        rotated_token = requests[0].json()["refresh_token"]
+        bad_refresh = await client.post("/oauth/token", data={
+            "grant_type": "refresh_token", "client_id": CLIENT["client_id"],
+            "resource": "https://other.example.invalid/mcp", "refresh_token": rotated_token})
+        assert bad_refresh.status_code == 400 and bad_refresh.json()["error"] == "invalid_target"
+        missing_code_resource = await client.post("/oauth/token", data={
+            "grant_type": "authorization_code", "client_id": CLIENT["client_id"], "code": "fixture-code"})
+        assert missing_code_resource.status_code == 400 and missing_code_resource.json()["error"] == "invalid_target"
+        omitted_refresh = await client.post("/oauth/token", data={
+            "grant_type": "refresh_token", "client_id": CLIENT["client_id"], "refresh_token": rotated_token})
+        assert omitted_refresh.status_code == 200, omitted_refresh.text
+        assert mcp_oauth.resolve_access_token(omitted_refresh.json()["access_token"], RESOURCE) == OWNER
+
         def headers(sid="", bearer=token):
             return {"Authorization": f"Bearer {bearer}", **({"Mcp-Session-Id": sid} if sid else {})}
 
