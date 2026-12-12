@@ -66,6 +66,32 @@ while (( SECONDS < deadline )); do
             ((.value.stages // [])[]? |
               "    stage \(.name // .id // "unknown"): \(.status // "unknown")"))
         ' "$response_file" >&2 || true
+        while IFS=$'\t' read -r pipeline_id stage_id stage_name; do
+          [[ -n "$pipeline_id" && -n "$stage_id" ]] || continue
+          stage_file=$(mktemp)
+          if curl --fail --silent --show-error \
+            --connect-timeout 20 \
+            --max-time 60 \
+            --request GET \
+            --url "https://api.cnb.cool/$CNB_REPOSITORY/-/build/logs/stage/$CNB_BUILD_SN/$pipeline_id/$stage_id" \
+            --header 'Accept: application/vnd.cnb.api+json' \
+            --header "Authorization: $CNB_API_TOKEN" \
+            --output "$stage_file"; then
+            echo "--- Failed stage log: $pipeline_id / $stage_name ($stage_id) ---" >&2
+            jq -r '
+              ((.error // .data.error // empty) | select(length > 0) | "error: \(.)"),
+              ((.content // .data.content // [])[-120:][]?)
+            ' "$stage_file" >&2 || true
+          else
+            echo "Unable to fetch CNB stage log for $pipeline_id / $stage_id." >&2
+          fi
+          rm -f "$stage_file"
+        done < <(jq -r '
+          ((.pipelinesStatus // .data.pipelinesStatus // {}) | to_entries[]?) as $p
+          | ($p.value.stages // [])[]?
+          | select((.status // "") | ascii_downcase | IN("error","failed","failure","timeout","timed_out"))
+          | [$p.key, (.id // ""), (.name // .id // "unknown")] | @tsv
+        ' "$response_file" 2>/dev/null || true)
         echo "CNB build failed: $CNB_BUILD_SN" >&2
         exit 1
         ;;
