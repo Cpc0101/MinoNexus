@@ -231,7 +231,14 @@ jobs:
               export DOCKER_CONFIG=\$(mktemp -d)
               trap 'rm -rf -- \"\$DOCKER_CONFIG\"' EXIT
               docker login '$TCR_REGISTRY' --username '$TCR_USERNAME' --password-stdin > /dev/null
-              timeout 3m docker pull --platform linux/amd64 '$image'
+              for attempt in 1 2 3; do
+                if timeout 5m docker pull --platform linux/amd64 '$image'; then
+                  exit 0
+                fi
+                echo \"Direct registry pull attempt \$attempt failed\" >&2
+                sleep 5
+              done
+              exit 1
             "; then
             echo 'Direct registry pull failed; relaying the same immutable image over SSH.'
             export DOCKER_CONFIG
@@ -240,8 +247,8 @@ jobs:
             printf '%s' "$TCR_PASSWORD" | docker login "$TCR_REGISTRY" --username "$TCR_USERNAME" --password-stdin > /dev/null
             timeout 10m docker pull --platform linux/amd64 "$image"
             expected_id=$(docker image inspect --format '{{.Id}}' "$image")
-            timeout 10m bash -o pipefail -c 'docker image save "$1" | gzip -1' _ "$image" | \
-              ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" 'timeout 12m docker image load'
+            timeout 25m bash -o pipefail -c 'docker image save "$1" | gzip -6' _ "$image" | \
+              ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" 'timeout 27m docker image load'
             actual_id=$(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
               "docker image inspect --format '{{.Id}}' '$image'")
             test "$actual_id" = "$expected_id"
