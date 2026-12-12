@@ -20,15 +20,15 @@ def web_target_sn(physical_sn: str, app_id: str, surface: str) -> str:
 
 
 def parse_web_target_sn(sn: str) -> dict[str, str] | None:
-    """解析 `<physical_sn>:<app_id>:<surface>`；普通物理 SN 与 `vdev:` 虚拟槽位 SN 返回 None。"""
+    """解析 `<physical_sn>:<app_id>:<surface>`；非 Web 物理 SN（如 win:/mac:/desktop:/vdev:/ip:port）返回 None。"""
     value = str(sn or "").strip()
-    if not value or ":" not in value or value.startswith("vdev:"):
+    if not value or ":" not in value or not value.startswith("web"):
         return None
     parts = value.split(":")
     if len(parts) != 3 or any(not part.strip() for part in parts):
         raise ValueError("device_target_invalid")
     physical, app_id, surface = (part.strip() for part in parts)
-    if not physical.startswith("web"):
+    if physical == "web":
         raise ValueError("device_target_invalid")
     return {
         "sn": value,

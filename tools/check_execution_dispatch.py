@@ -35,6 +35,34 @@ def main():
         from mino_nexus.resources import node_registry
 
         app = {'id': 'fixture-app', 'project_id': 'fixture-project', 'name': 'Synthetic app'}
+        for physical_sn in (
+            'win:92865fda27dc21de:console',
+            'mac:92865fda27dc21de:console',
+            'desktop:92865fda27dc21de:console',
+            'vdev:slot-1',
+            '192.168.1.5:5555',
+            'web92865fda27dc21de',
+        ):
+            assert device_targets.parse_web_target_sn(physical_sn) is None, physical_sn
+        parsed_web = device_targets.parse_web_target_sn('web92865fda27dc21de:APP001:web.app_APP001')
+        assert parsed_web is not None and parsed_web['physical_sn'] == 'web92865fda27dc21de'
+        assert parsed_web['app_id'] == 'APP001' and parsed_web['env_surface'] == 'web.app_APP001'
+        for malformed in ('web92865fda27dc21de:APP001', 'web92865fda27dc21de::web.app_APP001', 'web:APP001:web.app_APP001'):
+            try:
+                device_targets.parse_web_target_sn(malformed)
+            except ValueError as exc:
+                assert str(exc) == 'device_target_invalid'
+            else:
+                raise AssertionError(f'malformed web target was accepted: {malformed}')
+        norm_sns, norm_surface = device_targets.normalize_target_sns(
+            {'id': 'APP013', 'project_id': 'PRJ001'},
+            ['win:92865fda27dc21de:console'],
+            surface='win.app_APP013',
+            profile='test',
+        )
+        assert norm_sns == ['win:92865fda27dc21de:console'] and norm_surface == 'win.app_APP013'
+        checks.append('colon-delimited native/virtual/adb physical SNs pass target normalization while malformed web SNs fail')
+
         with patch.object(ps, 'require_app', return_value=app), patch.object(http, 'require_project_write'), \
              patch.object(repo_apps, 'has_app', return_value=True), patch.object(http, '_plugin_user', return_value='fixture-owner'), \
              patch.object(runner, 'run_cases', return_value={'task_id': 'accepted'}) as forward:
