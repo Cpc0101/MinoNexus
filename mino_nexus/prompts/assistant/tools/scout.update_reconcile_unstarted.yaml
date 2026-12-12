@@ -1,0 +1,18 @@
+id: scout.update_reconcile_unstarted
+title: "Fence an unstarted Scout update"
+description: "Only when the original status reports can_reconcile_unstarted: explicitly request a durable veto for this original operation. Does not install, retry, or stop a process. Release requires a verified unstarted fence or a verified original terminal receipt."
+route: POST /runtime/nodes/{node_id}/updates/{operation_id}/reconcile-unstarted
+risk: write
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    node_id: {type: string, minLength: 1, pattern: '^[a-z0-9]+$'}
+    operation_id: {type: string, pattern: '^[A-Za-z0-9_-]{8,100}$'}
+  required: [node_id, operation_id]
+param_resolvers: {}
+result_pick: [data]
+card: answer
+surfaces: [mcp]
+enabled: true
+async: false

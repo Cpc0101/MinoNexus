@@ -283,7 +283,7 @@ def http_contracts(base):
         call('POST', task_path + '/event', {'event_id': 'late-progress', 'status': 'running', 'summary': 'Late progress fixture'})
         check('late progress without expected_revision keeps pause', call('GET', task_path)['reported_status'] == 'paused')
         current_rev = call('GET', task_path)['revision']
-        call('POST', task_path + '/event', {'event_id': 'resume', 'status': 'running', 'expected_revision': current_rev, 'summary': 'Resume fixture'})
+        call('POST', task_path + '/resume', {'event_id': 'resume', 'status': 'running', 'expected_revision': current_rev, 'summary': 'Resume fixture'})
         agent_tasks.tool_begin(OWNER, 'http', 'one', 'fixture.read', 'One')
         agent_tasks.tool_begin(OWNER, 'http', 'two', 'fixture.read', 'Two')
         agent_tasks.tool_end(OWNER, 'http', 'one', 'fixture.read', True, 1)

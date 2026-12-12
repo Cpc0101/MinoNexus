@@ -97,6 +97,16 @@ def upsert(node_id: str, **fields: Any) -> dict[str, Any]:
         if existing is not None:
             row.update(studio_id=existing.studio_id, owner_user_id=existing.owner_user_id,
                        first_seen=existing.first_seen)
+        # A delayed snapshot must not lower the durable fence after a Nexus restart.
+        if row.get("slot_managed") and "slot_generation" in fields:
+            accepted = int(row.get("slot_generation") or 0)
+            if not fields.get("slot_managed"):
+                raise PermissionError("slot_managed_required")
+            if fields["slot_generation"] < accepted:
+                raise PermissionError("slot_generation_stale")
+            if (fields["slot_generation"] == accepted and row.get("host_instance_id")
+                    and fields.get("host_instance_id") != row["host_instance_id"]):
+                raise PermissionError("slot_instance_conflict")
         row["node_id"] = nid
         for key, value in fields.items():
             if value is not None:

@@ -231,7 +231,7 @@ def _visible_devices(user_id: str) -> list[dict[str, Any]]:
         node = get_registry().get_node(node_id)
         snapshot = node.brief() if node else (get_node(node_id) or {})
         # 实体手机不归节点账号所有：插在哪台 Scout 上就对该用户可见。
-        if is_physical_platform(device.get("platform")) or node_visible(snapshot, sess):
+        if is_physical_platform(device.get("platform"), device.get("device_kind")) or node_visible(snapshot, sess):
             rows.append(device)
     return rows
 
@@ -328,6 +328,9 @@ def resolve_args(spec: dict[str, Any], args: dict[str, Any], *, user_id: str = "
     """解析本次调用参数。返回 args, ask, options, 名称解析说明。"""
     notes: list[str] = []
     out = dict(args or {})
+    pooled = spec.get("id") == "case.run" and bool(out.get("pool_tags"))
+    if pooled and (out.get("sn") or out.get("sns")):
+        raise ValueError("sn/sns 与 pool_tags 互斥，不能同时指定")
     from mino_nexus.resources.project_store import list_projects
     projects = list_projects() if out.get("project_id") or out.get("app_id") else []
     apps = [(p, a) for p in projects for a in p.get("apps") or []]
@@ -349,7 +352,7 @@ def resolve_args(spec: dict[str, Any], args: dict[str, Any], *, user_id: str = "
             out["project_id"] = str(projects[0]["id"])
             notes.append("默认占位值已替换为唯一可访问项目")
     raw_channel = str(out.get("env_surface") or "")
-    if raw_channel and out.get("app_id"):
+    if raw_channel and out.get("app_id") and not pooled:
         devices = [d for d in _visible_devices(user_id) if raw_channel in {str(d.get("sn") or ""), str(d.get("physical_sn") or "")}]
         if len(devices) == 1 and str(out.get("sn") or raw_channel) in {raw_channel, str(devices[0].get("sn"))}:
             out["sn"] = str(devices[0]["sn"])
@@ -581,7 +584,7 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
         scope = str(context.get("assistant_mutation_scope") or "")
         if scope:
             args["operation_id"] = hashlib.sha256(scope.encode()).hexdigest()[:32]
-    if spec.get("id") in {"scout.list", "scout.update", "scout.update_status", "scout.update_cancel", "scout.update_diagnostics"}:
+    if spec.get("id") in {"scout.list", "scout.update", "scout.update_status", "scout.update_cancel", "scout.update_reconcile_unstarted", "scout.update_diagnostics"}:
         if set(args) - set(props):
             return ToolOutcome(ok=False, status=400, summary="Scout 工具含不支持的参数；更新须指定固定 release_tag/build_id，仅使用节点配置的发布源，不接受任意下载地址。", tool_id=str(spec["id"]))
         node_id = args.get("node_id")
@@ -626,7 +629,7 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
                 tool_id="case.run", args=args, data={"preflight": preflight_data})
     question_field = str(args.pop("_clarification_field", ""))
     if ask:
-        if question_field == "env_surface" and spec.get("id") == "case.run":
+        if question_field == "env_surface" and spec.get("id") == "case.run" and not args.get("pool_tags"):
             from mino_nexus.assistant.assistant_targets import channel_candidates, compatible_devices, device_brief
 
             choices = []
@@ -664,7 +667,8 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
         if key in props and target and target.get(key) and args.get(key) != target[key]:
             msg = "工具选择的项目、应用或渠道与本次用户明确指定的目标不一致，请按本次目标重新选择。"
             return ToolOutcome(ok=False, ask=msg, summary=msg, tool_id=str(spec.get("id") or ""))
-    if "sn" in props and spec.get("risk") == "write":
+    if ("sn" in props and spec.get("risk") == "write"
+            and not (spec.get("id") == "case.run" and args.get("pool_tags"))):
         from mino_nexus.assistant.assistant_targets import compatible_devices, device_brief
 
         device_args = dict(args)

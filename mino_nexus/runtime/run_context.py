@@ -359,7 +359,7 @@ def from_node(
     return ctx
 
 
-def build_run_context(sn: str, **kwargs: Any) -> RunContext:
+def build_run_context(sn: str, *, inflight: bool = False, **kwargs: Any) -> RunContext:
     """按 sn 找节点再构造，缺失平台保持未知。
 
     找不到节点时返回一个**通道全空**的 RunContext —— `has_control_channel` 为 False，
@@ -367,7 +367,8 @@ def build_run_context(sn: str, **kwargs: Any) -> RunContext:
     """
     from mino_nexus.resources.node_registry import get_registry
 
-    node, why = get_registry().resolve(sn)
+    registry = get_registry()
+    node, why = (registry.resolve_inflight if inflight else registry.resolve)(sn)
     if node is None:
         SLog.w(TAG, f"构造 RunContext 失败：{why}")
         ctx = RunContext(sn=sn, platform=kwargs.get("platform") or None,

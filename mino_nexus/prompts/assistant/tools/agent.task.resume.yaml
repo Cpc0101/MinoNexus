@@ -1,0 +1,20 @@
+id: agent.task.resume
+title: "Resume the original paused Agent task"
+description: "Resume only after an explicit resume request. Read the current task revision first. Reuse its original task ID, workflow and source; this transition does not create or replay executions."
+route: POST /assistant/agent-tasks/{task_id}/resume
+risk: write
+async: false
+params_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    task_id: {type: string, minLength: 1, maxLength: 128}
+    event_id: {type: string, minLength: 1, maxLength: 128}
+    expected_revision: {type: integer, minimum: 0}
+    summary: {type: string, minLength: 1, maxLength: 2000}
+  required: [task_id, event_id, expected_revision]
+result_pick: [data]
+param_resolvers: {}
+card: answer
+surfaces: [mcp]
+enabled: true

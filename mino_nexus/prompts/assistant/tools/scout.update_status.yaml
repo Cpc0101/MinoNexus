@@ -1,6 +1,6 @@
 id: scout.update_status
 title: "Query a Scout update operation"
-description: "Read the original operation_id's last confirmed state, persistent gates, and running-version verification. Offline/disconnected does not imply failure; installation is not automatically resubmitted. For needs_operator, repair the original operation on Scout and query with the original operation_id to recheck its receipt; only a confirmed terminal receipt releases the gate."
+description: "Read the original operation_id's last confirmed state, persistent gates, and running-version verification. Offline/disconnected does not imply failure; installation is not automatically resubmitted. If can_reconcile_unstarted is true, explicitly invoke scout_update_reconcile_unstarted with the same node and operation. Otherwise for needs_operator, repair the original operation on Scout and query with the original operation_id to recheck its receipt; only a confirmed terminal receipt releases the gate."
 route: GET /runtime/nodes/{node_id}/update-status
 risk: read
 params_schema:

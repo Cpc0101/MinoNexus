@@ -27,7 +27,10 @@ def main():
             ensure_db()
             live = SimpleNamespace(alive=True, owner_user_id='owner', draining=False,
                                    runtime_capabilities=[{'id': 'node.update', 'contract_version': 1}])
-            registry = SimpleNamespace(get_node=lambda _: live)
+            registry = node_registry.NodeRegistry()
+            for nid in ('node', 'empty', 'recovery-not_attempted', 'recovery-rejected_busy', 'recovery-unknown'):
+                registry._nodes[nid] = SimpleNamespace(**vars(live), node_id=nid, send=AsyncMock(),
+                    node_connection_generation='conn', scout_process_generation='pg')
             params = {'build_id': 'fixture-build', 'release_tag': 'v0.fixture', 'wait_seconds': 1800}
             with sqlite3.connect(DB_PATH) as writer:
                 writer.execute('CREATE TABLE diagnostic_writer_fixture (value INTEGER)')

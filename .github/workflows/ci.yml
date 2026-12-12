@@ -85,6 +85,7 @@ jobs:
           python -B tools/check_mcp_boundaries.py
           python -B tools/check_mcp_identity_concurrency.py
           python -B tools/check_scout_maintenance.py
+          python -B tools/check_scout_update_worker.py
           python -B tools/check_scout_update_diagnostic_lock.py
           python -B tools/check_progressive_mcp.py
           python -B tools/check_mcp_worker_isolation.py
@@ -100,6 +101,7 @@ jobs:
       - name: Check Agent task board contracts
         run: |
           python -B tools/check_agent_task_board.py
+          python -B tools/check_resume_discovery.py
           python -B tools/check_task_recovery.py
           python -B tools/check_exec_startup_contract.py
           python -B tools/check_testing_plan.py

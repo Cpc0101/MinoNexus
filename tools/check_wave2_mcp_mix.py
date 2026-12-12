@@ -12,6 +12,7 @@ from capture_case_run_contract import capture
 
 
 async def exercise(client, token, task):
+    from mino_nexus.assistant import agent_tasks
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.run import AppRegressionRun
 
@@ -38,6 +39,21 @@ async def exercise(client, token, task):
     for n in (8, 16, 32):
         _, snapshot, _ = await call(0, 100+n, "task_snapshot", {"task_id": task, "view": "summary"})
         version = snapshot["version"]
+        if n == 32:
+            owner = "fixtureowner"
+            original = agent_tasks.mutate(owner, "contract-board", "event",
+                {"event_id": "pause", "summary": "Pause fixture", "status": "paused"})
+            assert any(link['kind'] == 'execution' and link['id'] == task for link in original['links'])
+            agent_tasks.create(owner, "other-board", "Unrelated board")
+            agent_tasks.mutate(owner, "other-board", "event", {"event_id": "pause", "summary": "Pause fixture", "status": "paused"})
+            unrelated = await client.post("/mcp", headers=headers[0], json={"id": "wrong-board", "jsonrpc": "2.0",
+                "method": "tools/call", "params": {"name": "task_cancel", "arguments": {
+                    "task_id": task, "agent_task_id": "other-board"}}})
+            refused = json.loads(unrelated.json()["result"]["content"][0]["text"])
+            assert refused["reason_code"] == "agent_task_stop_target_not_bound" and refused["operation_started"] is False
+            with session_scope() as db:
+                active = db.get(AppRegressionRun, task)
+                assert not active.payload.get("cancel_requested") and active.status != "cancelled"
         requests = []
         for i in range(n):
             if i == n-1 and n == 32:
@@ -61,6 +77,17 @@ async def exercise(client, token, task):
         run = db.get(AppRegressionRun, task)
         assert run and (run.status == "cancelled" or run.payload.get("cancel_requested")), run.status
         assert db.query(AppRegressionRun).count() == 1
+    assert agent_tasks.get("fixtureowner", "contract-board")["lifecycle_status"] == "paused"
+    other = agent_tasks.get("fixtureowner", "other-board")
+    _, progress, _ = await call(0, "late-running", "agent_task_event", {
+        "task_id": "other-board", "event_id": "late-running", "summary": "Late progress", "status": "running",
+        "expected_revision": other["revision"]})
+    assert progress["lifecycle_status"] == "paused"
+    _, resumed, _ = await call(1, "resume-control", "agent_task_resume", {
+        "task_id": "other-board", "event_id": "resume-control", "expected_revision": progress["revision"]})
+    assert resumed["lifecycle_status"] == "running"
+    print("PASS: matching-revision progress stays paused; dedicated MCP resume reopens original board")
+    print("PASS: paused board can cancel only its original run; unrelated same-owner cancellation did not start")
     print("PASS: mixed real ASGI controls, one durable run and original cancellation; no device execution")
 
 

@@ -423,17 +423,48 @@ def main():
             still_paused = tasks.mutate('state-owner', 'states', 'event', {'event_id': 'note-paused', 'summary': 'Note'})
             assert still_paused['status'] == still_paused['lifecycle_status'] == 'paused'
             late = tasks.mutate('state-owner', 'states', 'event', {
-                'event_id': 'late-running', 'summary': 'Late running update', 'status': 'running'})
+                'event_id': 'late-running', 'summary': 'Late running update', 'status': 'running',
+                'expected_revision': still_paused['revision']})
             assert late['status'] == late['lifecycle_status'] == 'paused'
             resume = {'event_id': 'resume', 'summary': 'Resume', 'status': 'running'}
             try:
-                tasks.mutate('state-owner', 'states', 'event', {**resume, 'expected_revision': still_paused['revision']})
+                tasks.mutate('state-owner', 'states', 'resume', {**resume, 'expected_revision': still_paused['revision']})
             except ValueError as exc:
                 assert str(exc) == 'agent_task_revision_conflict', exc
             else:
                 raise AssertionError('Stale revision resumed a paused task')
-            resumed = tasks.mutate('state-owner', 'states', 'event', {**resume, 'expected_revision': late['revision']})
+            resumed = tasks.mutate('state-owner', 'states', 'resume', {**resume, 'expected_revision': late['revision']})
             assert resumed['status'] == resumed['lifecycle_status'] == 'running'
+            repeated = tasks.mutate('state-owner', 'states', 'resume', {**resume, 'expected_revision': late['revision']})
+            assert repeated['revision'] == resumed['revision']
+            # Full admission of normal calls still leaves two slots for a linked original stop.
+            from mino_nexus.models.scout_record import ScoutRecord
+            with session_scope() as db:
+                db.add(ScoutRecord(session_id="debug-seat", attempt_id="attempt-seat", task_id="run-seat",
+                    owner_user_id="state-owner", node_id="local", case_id="C", sn="fixture", updated_at=tasks.now()))
+            tasks.link('state-owner', 'states', 'debug', 'debug-seat')
+            for n in range(64):
+                tasks.tool_begin('state-owner', 'states', f'active-{n}', 'fixture.read', 'Read')
+            tasks.mutate('state-owner', 'states', 'event', {'event_id':'saturated-pause', 'status':'paused', 'summary':'Pause'})
+            for op, args, expected in (
+                ('debug.case.cancel', {'session_id':'not-linked'}, 'agent_task_stop_target_not_bound'),
+                ('debug.case.close', {'session_id':'debug-seat','review_unknown':True}, 'agent_task_paused'),
+                ('fixture.read', {}, 'Agent active call limit reached'),
+            ):
+                try:
+                    tasks.tool_begin('state-owner','states','refused',op,'Refused',args=args,allow_paused=op=='fixture.read')
+                except ValueError as exc:
+                    assert str(exc) == expected, exc
+                else:
+                    raise AssertionError(op)
+            for n, op in enumerate(('debug.case.cancel', 'debug.case.close')):
+                tasks.tool_begin('state-owner','states',f'stop-{n}',op,'Stop',args={'session_id':'debug-seat'})
+            try:
+                tasks.tool_begin('state-owner','states','extra','debug.case.cancel','Stop',args={'session_id':'debug-seat'})
+            except ValueError as exc:
+                assert str(exc) == 'Agent active call limit reached', exc
+            else:
+                raise AssertionError('unbounded cancellation reserve')
             for outcome in ('completed', 'failed', 'cancelled'):
                 tasks.create('state-owner', outcome, outcome)
                 args = {'event_id': 'end', 'summary': outcome, 'status': outcome}

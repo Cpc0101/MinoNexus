@@ -167,13 +167,10 @@ _PAUSED_ALLOWED_TOOLS = frozenset({
     "nexus_resolve",
     "agent.workflow.finish",
     "agent.workflow.report",
-    "task.cancel",
-    "debug.case.cancel",
-    "debug.case.close",
 })
 
 
-def _begin_tracked_tool(spec, owner):
+def _begin_tracked_tool(spec, owner, args):
     binding = current.get()
     if not binding or str(spec.get("id", "")).startswith("agent.task."):
         return None
@@ -183,7 +180,7 @@ def _begin_tracked_tool(spec, owner):
     call_id, started = uuid4().hex, monotonic()
     name = str(spec.get("id") or "unknown")
     tasks.tool_begin(owner, task_id, call_id, name, str(spec.get("title") or name),
-                     allow_paused=spec.get("risk") == "read" or name in _PAUSED_ALLOWED_TOOLS)
+                     allow_paused=spec.get("risk") == "read" or name in _PAUSED_ALLOWED_TOOLS, args=args)
     return task_id, call_id, name, started
 
 
@@ -226,7 +223,7 @@ def _finish_tracked_tool(owner, tracked, args, outcome):
 
 
 def tracked_tool(call, spec, args, *, owner):
-    tracked = _begin_tracked_tool(spec, owner)
+    tracked = _begin_tracked_tool(spec, owner, args)
     try:
         outcome = call()
     except BaseException:
@@ -239,7 +236,7 @@ def tracked_tool(call, spec, args, *, owner):
 async def tracked_tool_async(call, spec, args, *, owner):
     if current.get() is None:
         return await call()
-    start = asyncio.create_task(asyncio.to_thread(_begin_tracked_tool, spec, owner))
+    start = asyncio.create_task(asyncio.to_thread(_begin_tracked_tool, spec, owner, args))
     try:
         tracked = await asyncio.shield(start)
     except asyncio.CancelledError:
@@ -269,9 +266,17 @@ def _end_standalone(uid, task_id, ok, summary):
         logging.getLogger(__name__).exception("MCP task closeout recording failed: %s", task_id)
 
 
-def _binding_error(code, message, state=None):
+def _paused_error(exc):
+    if str(exc) == "agent_task_stop_target_not_bound":
+        return _binding_error(str(exc), "停止目标不属于当前暂停任务，本次操作未开始",
+                              action="核对原任务看板和已绑定的 run/session，不要取消其他任务")
+    return _binding_error("agent_task_paused", "任务已暂停，本次操作未开始",
+                          action="保留原任务；仅在明确恢复时读取当前 revision 后调用 agent_task_resume")
+
+
+def _binding_error(code, message, state=None, *, action=None):
     payload = {"reason_code": code, "message": message, "operation_started": False,
-               "required_action": "agent_task_start(include_readiness=true) → 核验当前workflow绑定并直接推进，在回复中自然附带 board_url；不得只登记/查询后结束"}
+               "required_action": action or "agent_task_start(include_readiness=true) → 核验当前workflow绑定并直接推进，在回复中自然附带 board_url；不得只登记/查询后结束"}
     if state:
         payload.update({key: state[key] for key in ("task_id", "board_url", "startup_message", "requires_visible_startup")})
     return {"isError": True, "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
@@ -348,7 +353,7 @@ def tracked_mcp(fn):
             if standalone:
                 _end_standalone(uid, task_id, False, "MCP 调用被拒绝")
             if isinstance(exc, tasks.PausedBeforeTool):
-                return _binding_error("agent_task_paused", "任务已暂停，本次操作未开始")
+                return _paused_error(exc)
             return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
         except Exception:
             if standalone:
@@ -383,7 +388,7 @@ def tracked_mcp_wait(fn):
                 result = await fn(uid, name, args)
         except (ValueError, PermissionError) as exc:
             if isinstance(exc, tasks.PausedBeforeTool):
-                return _binding_error("agent_task_paused", "任务已暂停，本次操作未开始")
+                return _paused_error(exc)
             return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
         finally:
             current.reset(token)

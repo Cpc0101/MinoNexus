@@ -122,7 +122,7 @@ async def lifespan(app: FastAPI):
     notification_worker = NotificationWorker().start()
     from mino_nexus.loop.allure_reports import ReportWorker
     report_worker = ReportWorker().start()
-    from mino_nexus.resources.scout_updates import worker as scout_update_worker
+    from mino_nexus.resources.scout_updates import UPDATE_DB_WORKERS, worker as scout_update_worker
     scout_update_task = asyncio.create_task(scout_update_worker())
     from mino_nexus.loop.run_recovery import start_recovered_runs
     start_recovered_runs()
@@ -159,12 +159,16 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         from mino_nexus.core.bounded_workers import drain_pools
-        pools = (*rMcp.request_pools(), rOAuth.token_pool())
+        scout_update_task.cancel()
+        pools = (*rMcp.request_pools(), rOAuth.token_pool(), UPDATE_DB_WORKERS)
         drained = await drain_pools(pools)
         await ui_ws.stop()
-        for task in (policy_task, scout_update_task, delivery_task):
+        for task in (policy_task, delivery_task):
             task.cancel()
-        await asyncio.gather(policy_task, scout_update_task, delivery_task, return_exceptions=True)
+        await asyncio.gather(policy_task, delivery_task, return_exceptions=True)
+        await asyncio.wait((scout_update_task,), timeout=1.0)
+        if scout_update_task.done() and not scout_update_task.cancelled() and scout_update_task.exception():
+            SLog.w(TAG, "Scout update scheduler exited with an error; preserving durable operations")
         notification_closed = await asyncio.to_thread(notification_worker.close)
         if not notification_closed:
             SLog.w(TAG, "IM outbox is draining an unconfirmed send; preserve its claim for recovery")
@@ -176,7 +180,7 @@ async def lifespan(app: FastAPI):
         await unregister_beacon(handle)
         try:
             if (not (drained or all(pool.drained for pool in pools))
-                    or not all([notification_closed, report_closed, reconciler_closed, *deadlines_closed])):
+                    or not all([scout_update_task.done(), notification_closed, report_closed, reconciler_closed, *deadlines_closed])):
                 SLog.w(TAG, "Workers still draining; leaving SQLite and server lock to process exit")
             elif not await close_database_on_shutdown():
                 SLog.w(TAG, "SQLite WAL checkpoint busy; keeping WAL for recovery")

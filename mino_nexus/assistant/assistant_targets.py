@@ -121,7 +121,7 @@ def device_brief(row: dict[str, Any]) -> dict[str, Any]:
     out = {k: row.get(k) for k in (
         "sn", "physical_sn", "resource_sn", "app_id", "app_name", "env_surface", "target_surface",
         "target_env_profile", "platform", "os", "model", "node_name", "status", "executable",
-        "blocking_code", "blocked_reason",
+        "blocking_code", "blocked_reason", "device_kind", "pool_tags",
     ) if row.get(k) is not None}
     platform = str(row.get("platform") or "")
     family = {"desktop": "PC 桌面", "web": "Web 浏览器", "android": "Android", "ios": "iOS"}.get(platform, platform)

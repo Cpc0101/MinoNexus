@@ -179,7 +179,7 @@ def restore_admission(node_id: str, session_id: str):
         return None
     data, payload = row["context"], row["payload"]
     with execution_user(row["owner_user_id"]):
-        ctx = build_run_context(row["sn"], run_id=row["task_id"], app_id=data.get("app_id", ""),
+        ctx = build_run_context(row["sn"], inflight=True, run_id=row["task_id"], app_id=data.get("app_id", ""),
                                 provider_id=data.get("provider_id", ""), target_package=data.get("package", ""))
         ctx.session_id, ctx.case_id, ctx.scout_run_id = session_id, row["case_id"], session_id
         ctx.project_id, ctx.env_profile = data.get("project_id", ""), data.get("env_profile", "test")
@@ -253,6 +253,8 @@ def dispatch(*, run_id, case, sn, app_id, package, provider_id, platform, projec
     img_digest = str(getattr(node, "image_digest", "") or "")
     context = {
         "resource_request": resource_request,
+        "device_kind": getattr((getattr(node, "devices", {}) or {}).get(sn), "device_kind", ""),
+        "slot_generation": getattr(node, "slot_generation", 0),
         "quality_binding": {key: value for key, value in (doc.get('quality_binding') or {}).items() if key != 'case_revisions'},
         "quality_case_revision": case.get('quality_case_revision') or {},
         "app_id": app_id, "project_id": project_id, "package": package,
@@ -362,7 +364,7 @@ def wait_attempt(row: dict[str, Any]) -> dict[str, Any]:
 
 def _reconcile_once(row):
     from mino_nexus.casework import run_store
-    from mino_nexus.resources.node_registry import get_registry
+    from mino_nexus.resources.node_registry import get_registry, matches_dispatch_instance, new_work_blocker
     if receipt_check.active(row["context"]):
         if receipt_check.note(row):
             row = records.get(row["session_id"]) or row
@@ -436,6 +438,10 @@ def _reconcile_once(row):
                     and (scoped_absence or not store_id and error == "record_not_found")):
                 if cancelling and not admission_fenced:
                     row = records.reject_unstarted(row["session_id"], "task_cancelled", status="cancelled")
+                    return
+                if not cancelling and (new_work_blocker(node)
+                        or not matches_dispatch_instance(node, row["context"].get("host_instance_id"), row["context"].get("slot_generation"))):
+                    _project_capacity_wait(row, "waiting_for_original_scout")
                     return
                 if (not cancelling and not run_store.cancel_requested(row["task_id"])
                         and not (admission_fenced and deadline and time.time() >= deadline)

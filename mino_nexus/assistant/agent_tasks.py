@@ -194,10 +194,11 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
                     or activity_plan is not None and activity_plan != row.state.get('activity_plan')
                     or activity_dependencies is not None and activity_dependencies != row.state.get('activity_dependencies')):
                 raise ValueError('agent_task_resume_scope_mismatch: preserve scope/plan; use audited reconfigure for changes')
-            return _attach_readiness(owner, {**view(row, db), 'registration': {'mode': 'resumed_existing',
+            receipt = {**view(row, db), 'registration': {'mode': 'resumed_existing',
                 'created_at': row.state['started_at'], 'task_record_exists': True,
                 'project_bound': bool(row.project_id), 'new_task_created': False,
-                'execution_or_verdict_proven': False}}, bool(include_readiness))
+                'execution_or_verdict_proven': False}}
+        return _attach_readiness(owner, receipt, bool(include_readiness))
     if project_id:
         from mino_nexus.resources.project_store import require_project
         from mino_nexus.platform.identity import execution_user
@@ -220,34 +221,43 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
         if row:
             if row.state["title"] != title or row.project_id != project_id or row.state["source"] != source:
                 raise ValueError("Agent task identity differs")
-            if plan is not None and row.state.get("activity_plan") != plan:
-                stored = row.state.get("activity_plan") or []
-                # An execute_only re-registration may narrow a legacy plan by
-                # dropping the design stages it no longer performs. Any other
-                # difference still conflicts: the plan is otherwise immutable.
-                if not (intent == "execute_only" and stored
-                        and plan == [step for step in stored if step not in {"analysis", "case_design", "authoring"}]):
-                    raise ValueError("Agent task activity plan differs")
-                row.state = {**row.state, "activity_plan": plan}
-                row.revision += 1
-                row.updated_at = timestamp
-            if graph is not None and row.state.get("activity_dependencies") != graph:
-                raise ValueError("Agent task activity dependencies differ")
-            # Intent only tightens. A task registered as execute_only never
-            # re-enters design, so a later start call cannot widen it.
-            if intent == "execute_only" and row.state.get("intent") != "execute_only":
-                row.state = {**row.state, "intent": "execute_only"}
-                row.revision += 1
-                row.updated_at = timestamp
-            if intent == "execute_only" and row.state.get("phase") in {"analysis", "case_design", "authoring"}:
-                # The design position of a legacy task is no longer true once
-                # the task is execute_only; its action text described the
-                # dropped work, so clear it rather than replay it as history.
-                steps = row.state.get("activity_plan") or [""]
-                row.state = {**row.state, "phase": steps[0],
-                             "current_action": "", "next_action": ""}
-                row.revision += 1
-                row.updated_at = timestamp
+            if any(value and value != row.state.get(field) for field, value in
+                   (("scope", scope), ("environment", environment))):
+                raise ValueError("agent_task_registration_scope_mismatch")
+            if row.state["status"] in TERMINAL:
+                if ((intent and intent != row.state.get("intent")) or
+                        (plan is not None and plan != row.state.get("activity_plan")) or
+                        (graph is not None and graph != row.state.get("activity_dependencies"))):
+                    raise ValueError("agent_task_registration_ended")
+            else:
+                if plan is not None and row.state.get("activity_plan") != plan:
+                    stored = row.state.get("activity_plan") or []
+                    # An execute_only re-registration may narrow a legacy plan by
+                    # dropping the design stages it no longer performs. Any other
+                    # difference still conflicts: the plan is otherwise immutable.
+                    if not (intent == "execute_only" and stored
+                            and plan == [step for step in stored if step not in {"analysis", "case_design", "authoring"}]):
+                        raise ValueError("Agent task activity plan differs")
+                    row.state = {**row.state, "activity_plan": plan}
+                    row.revision += 1
+                    row.updated_at = timestamp
+                if graph is not None and row.state.get("activity_dependencies") != graph:
+                    raise ValueError("Agent task activity dependencies differ")
+                # Intent only tightens. A task registered as execute_only never
+                # re-enters design, so a later start call cannot widen it.
+                if intent == "execute_only" and row.state.get("intent") != "execute_only":
+                    row.state = {**row.state, "intent": "execute_only"}
+                    row.revision += 1
+                    row.updated_at = timestamp
+                if intent == "execute_only" and row.state.get("phase") in {"analysis", "case_design", "authoring"}:
+                    # The design position of a legacy task is no longer true once
+                    # the task is execute_only; its action text described the
+                    # dropped work, so clear it rather than replay it as history.
+                    steps = row.state.get("activity_plan") or [""]
+                    row.state = {**row.state, "phase": steps[0],
+                                 "current_action": "", "next_action": ""}
+                    row.revision += 1
+                    row.updated_at = timestamp
         else:
             row = AgentTask(owner_user_id=owner, task_id=task_id, project_id=project_id,
                             state={"title": title, "scope": scope, "environment": environment, "intent": intent or "full", "phase": "", "activity_plan": plan, "activity_dependencies": graph, "next_action": "", "startup_delivered": False, "source": source, "status": "running", "current_action": "",
@@ -258,11 +268,13 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
                             updated_at=timestamp, revision=0, next_seq=1)
             db.add(row)
             _append(db, row, "start", {"kind": "task_started", "summary": title}, timestamp)
-        return _attach_readiness(owner, {**view(row, db), 'registration': {
+        receipt = {**view(row, db), 'registration': {
             'mode': 'created' if created else 'existing',
             'created_at': row.state['started_at'], 'task_record_exists': True,
             'project_bound': bool(row.project_id), 'new_task_created': created,
-            'execution_or_verdict_proven': False}}, bool(include_readiness))
+            'execution_or_verdict_proven': False}}
+    # Inventory uses separate readers and the node registry; never hold the registration writer.
+    return _attach_readiness(owner, receipt, bool(include_readiness))
 
 
 def get(owner, task_id):
@@ -344,7 +356,11 @@ def mutate(owner, task_id, operation, args):
                 row.state, row.updated_at = state, timestamp
             return view(row, db)
         event_id = text(args.get("event_id"), "event_id", 128)
-        if operation == "event":
+        if operation in {"event", "resume"}:
+            resume = operation == "resume"
+            if resume and (args.get("expected_revision") is None or args.get("status", "running") != "running"
+                           or set(args) - {"event_id", "expected_revision", "status", "summary"}):
+                raise ValueError("agent_task_resume_control_invalid")
             expected_revision = args.get("expected_revision")
             if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
                 raise ValueError("expected_revision must be a nonnegative integer")
@@ -353,15 +369,8 @@ def mutate(owner, task_id, operation, args):
                 raise ValueError("Invalid agent task status")
             if state["active_calls"] and status in TERMINAL:
                 raise ValueError("Reconcile active tool calls before ending agent task")
-            # Only an explicit revision-checked resume may leave paused; late ordinary
-            # progress events with status="running" must not silently re-authorize writes.
-            explicit_resume = (
-                lifecycle(state) == "paused"
-                and args.get("status") == "running"
-                and expected_revision is not None
-            )
             effective_status = ("paused" if lifecycle(state) == "paused" and status not in TERMINAL
-                                and not explicit_resume else status)
+                                and not resume else status)
             from mino_nexus.contract.agent_task_policy import PHASES, normalize_activity_plan, activity_event
             extra = {}
             plan = state.get("activity_plan")
@@ -398,6 +407,8 @@ def mutate(owner, task_id, operation, args):
                 extra["startup_delivered"] = True
             payload = {**extra, "kind": "agent_activity", "summary": text(args.get("summary"), "summary"),
                        "status": status, "evidence": facts(args.get("evidence", []))}
+            if resume:
+                payload.update(control="resume", expected_revision=expected_revision)
             if state["status"] in TERMINAL:
                 previous = db.query(AgentTaskEvent).filter_by(owner_user_id=owner, task_id=task_id, event_id=event_id).first()
                 if _activity_payload_matches(previous, payload):
@@ -408,6 +419,8 @@ def mutate(owner, task_id, operation, args):
                 return view(row, db)
             if expected_revision is not None and expected_revision != row.revision:
                 raise ValueError("agent_task_revision_conflict")
+            if resume and lifecycle(state) != "paused":
+                raise ValueError("agent_task_not_paused")
             if "phase" in extra:
                 blocked = _design_not_required(db, owner, state, extra["phase"])
                 if blocked:
@@ -794,17 +807,35 @@ class PausedBeforeTool(ValueError):
     pass
 
 
-def tool_begin(owner, task_id, call_id, name, label, *, allow_paused=False):
+_ACTIVE_CALL_LIMIT = 64
+_STOP_CALL_RESERVE = 2
+_STOP_SCOPES = {"task.cancel": ("execution", "task_id"),
+                "debug.case.cancel": ("debug", "session_id"),
+                "debug.case.close": ("debug", "session_id")}
+
+
+def tool_begin(owner, task_id, call_id, name, label, *, allow_paused=False, args=None):
     timestamp = now()
     with session_scope() as db:
         db.execute(sql("BEGIN IMMEDIATE"))
         row = _row(db, owner, task_id)
         if row.state["status"] in TERMINAL:
             raise ValueError("Ended agent task cannot start a tool")
-        if row.state["status"] == "paused" and not allow_paused:
+        bound_stop = False
+        if name in _STOP_SCOPES:
+            kind, field = _STOP_SCOPES[name]
+            target = (args or {}).get(field)
+            bound_stop = bool(target and any(link["kind"] == kind and link["id"] == target
+                              and link.get("relation", "scope") == "scope" for link in row.state["links"]))
+            if row.state["status"] == "paused" and not bound_stop:
+                raise PausedBeforeTool("agent_task_stop_target_not_bound")
+            if name == "debug.case.close" and (args or {}).get("review_unknown", False) is not False:
+                bound_stop = False  # Explicit review can authorize resource reuse; it is not just a stop.
+        if row.state["status"] == "paused" and not (allow_paused or bound_stop):
             raise PausedBeforeTool("agent_task_paused")
         state = deepcopy(row.state)
-        if len(state["active_calls"]) >= 64:
+        # A full board must still have admission for original stop requests.
+        if len(state["active_calls"]) >= _ACTIVE_CALL_LIMIT + (_STOP_CALL_RESERVE if bound_stop else 0):
             raise ValueError("Agent active call limit reached")
         _append(db, row, call_id + ":start", {"kind": "tool_started", "tool": name, "call_id": call_id, "summary": label}, timestamp)
         state['last_tool_activity_at'] = timestamp

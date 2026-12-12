@@ -10,6 +10,85 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+async def crash_before_send(updates, node_registry, fixed):
+    from fastapi import HTTPException
+    from mino_nexus.core import protocol as P
+    from mino_nexus.resources.node_registry import NodeRegistry
+
+    registry = NodeRegistry()
+    node, owner, op = "crashfixture", "fixture-owner", "original-operation"
+    sent = []
+    async def respond(_type, req, **kwargs):
+        sent.append(req.params["action"])
+        if sent[-1] == "status":
+            reply = {"state": "not_found"}
+        else:
+            assert sent[-1] == "fence_unstarted" and req.params["baseline_process_generation"] == "pg1"
+            assert req.params["original_params"] == {k: fixed[k] for k in ("build_id", "release_tag", "action", "rollback_of")}
+            reply = {"state": "failed", "phase": "unstarted_fenced", "execution_started": "no",
+                     "previous_build_id": "baseline", "build_id": fixed["build_id"]}
+        return SimpleNamespace(extra={"update": {"operation_id": op, **reply},
+            "execution_identity": {"node_id": node, "scout_process_generation": "pg1",
+                "node_connection_generation": "new-connection", "build": {"build_id": "baseline", "dirty": False}}})
+    feature = {"id": "node.update", "contract_version": 1, "features": [P.SCOUT_UPDATE_FENCE_FEATURE]}
+    live = SimpleNamespace(alive=True, owner_user_id=owner, node_id=node, draining=False, send=respond,
+        scout_process_generation="pg1", node_connection_generation="new-connection", runtime_capabilities=[feature])
+    registry._nodes[node] = live
+    with patch.object(node_registry, "get_registry", return_value=registry):
+        updates.request(node, owner, op, fixed)
+        assert updates._prepare_tick(op)[1] == "submit"
+        # Process dies after committing the handoff but before sending submit.
+        await updates.tick(op)
+        status = updates.get(node, op, owner=owner)
+        assert status["can_reconcile_unstarted"] and status["update_hold"] and sent == ["status"]
+        for field, value in (("scout_process_generation", "replacement"), ("runtime_capabilities", [])):
+            with patch.object(live, field, value):
+                assert not updates.get(node, op, owner=owner)["can_reconcile_unstarted"]
+                try:
+                    await updates.reconcile_unstarted(node, op, owner)
+                except HTTPException as exc:
+                    assert exc.status_code == 409
+                else:
+                    raise AssertionError("fenced without process generation/feature")
+        final = await updates.reconcile_unstarted(node, op, owner)
+        assert final["state"] == "failed" and not final["update_hold"] and final["result"]["phase"] == "unstarted_fenced"
+        assert (await updates.reconcile_unstarted(node, op, owner))["state"] == "failed"
+        assert sent == ["status", "fence_unstarted"]
+
+
+async def stale_update_replies(updates, node_registry, fixed):
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.scout_update import ScoutUpdate
+    owner, target = "fixture-owner", fixed["build_id"]
+    registry = node_registry.NodeRegistry()
+    persist = updates._persist_reply
+    for state in ("busy", "succeeded"):
+        nid, op = "node" + state, "retired-reply-" + state
+        async def send(_kind, payload, **_kwargs):
+            status = payload.params["action"] == "status"
+            receipt = ({"state": "not_found"} if status else
+                       {"state": state, "build_id": target, "running_build_id": target, "running_version_verified": True})
+            return SimpleNamespace(extra={"update": {**receipt, "operation_id": op}, "execution_identity": {
+                "node_id": nid, "scout_process_generation": "pg", "node_connection_generation": "conn",
+                "build": {"build_id": "old" if status else target, "dirty": False}}})
+        live = SimpleNamespace(node_id=nid, owner_user_id=owner, alive=True, draining=False, send=send,
+            node_connection_generation="conn", scout_process_generation="pg",
+            runtime_capabilities=[{"id": "node.update", "contract_version": 1}])
+        registry._nodes[nid] = live
+        def disconnect_before_commit(*args):
+            # _send already verified live; replace it while the DB phase was queued.
+            registry._nodes[nid] = SimpleNamespace(**{**vars(live), "node_connection_generation": "replacement"})
+            persist(*args)
+        with patch.object(node_registry, "get_registry", return_value=registry), \
+                patch.object(updates, "_persist_reply", side_effect=disconnect_before_commit):
+            updates.request(nid, owner, op, fixed)
+            await updates.tick(op)
+            with session_scope() as db:
+                row = db.get(ScoutUpdate, op)
+                assert row.state == "installing" and row.slot == nid and row.dispatched_at
+                assert row.result["last_submit_observation"]["outcome"] == "unknown"
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='mino-scout-maintenance-') as directory:
         with patch.dict(os.environ, {'MINO_NEXUS_DATA_DIR':directory,'MINO_NEXUS_DEV_DATA_DIR':directory,
@@ -27,7 +106,7 @@ def main():
                 result.pop('current_idle_observation',None)
                 return result
             catalog={x['name']:x for x in rMcp._catalog_payload()}
-            for name in ('scout_update','scout_update_status','scout_update_cancel'):
+            for name in ('scout_update','scout_update_status','scout_update_cancel','scout_update_reconcile_unstarted'):
                 assert name in catalog, name
                 assert 'agent_task_id' not in catalog[name]['inputSchema'].get('required',[])
             assert 'resume_expired_deadline' in catalog['scout_update']['inputSchema']['properties']
@@ -54,7 +133,10 @@ def main():
                 assert owned.call_count==1
             live=SimpleNamespace(alive=True,owner_user_id='test-owner',draining=False,
                 runtime_capabilities=[{'id':'node.update','contract_version':1}])
-            registry=SimpleNamespace(get_node=lambda node_id:live if node_id=='testnode' else None)
+            live.node_id, live.send = 'testnode', AsyncMock()
+            live.node_connection_generation, live.scout_process_generation = 'conn', 'pg'
+            registry = node_registry.NodeRegistry()
+            registry._nodes[live.node_id] = live
             fixed={'build_id':'0.1.192-fixed','release_tag':'v0.1.192','action':'update','rollback_of':'',
                    'wait_seconds':1800,'reason':'explicit self-update request'}
             op='maintenance-test-0001'
@@ -231,7 +313,7 @@ def main():
                         asyncio.run(updates.tick(busy_op));send.assert_awaited_once()
                     row=updates.get('testnode',busy_op)
                     assert row['dispatched_at'] is None and row['state']=='waiting_idle'
-                    assert row['result']['last_submit_observation']=={'submitted_at':30000,'outcome':'rejected_busy',
+                    assert row['result']['last_submit_observation']=={'submitted_at':30000,'outcome':'rejected_busy','baseline_process_generation':'pg',
                         'busy_reason':{'reason_code':'active_script','reason':'fixture script still running'}}
                 with patch.object(updates.time,'time',return_value=32000):
                     row=updates.get('testnode',busy_op)
@@ -253,6 +335,9 @@ def main():
                     assert row['result']['last_submit_observation']['busy_reason']['reason_code']=='scout_busy_reason_unavailable'
                     with patch.object(updates,'_send',new_callable=AsyncMock) as send:
                         asyncio.run(updates.tick(legacy_op));send.assert_not_called()
+            asyncio.run(stale_update_replies(updates, node_registry, fixed))
+            asyncio.run(crash_before_send(updates, node_registry, fixed))
+            print("PASS: lost pre-send handoff, unknown hold, same-process fenced recovery, no install replay")
             print('PASS: MCP maintenance exposed; no QA binding; MCP-only; ownership; busy wait; original-operation anti-replay; runtime build verification; expiration releases admission; explicit CAS recovery; duplicate recovery; active hold conflict; late receipt frozen; owner-scoped occupancy diagnostics; retained expiry evidence; Scout busy-submit distinguished')
 
 

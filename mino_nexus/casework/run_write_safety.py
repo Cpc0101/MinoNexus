@@ -225,15 +225,14 @@ async def recover_stopped(task_id: str):
             outcomes.append({"action_ref": {}, "recovered": False, "stop_confirmed": False,
                              "reason_code": "stop_action_identity_unavailable"})
             continue
-        node, _ = get_registry().resolve(sn)
+        node, _ = get_registry().resolve_inflight(sn)
         generation = str(item.get("scout_process_generation") or "")
         current_generation = str(getattr(node, "scout_process_generation", "") or "")
-        from mino_nexus.contract.execution.device import is_physical_platform
         from mino_nexus.resources.access_scope import is_physical_device
 
         # 实体手机不归账号：换个账号的节点接手后仍能核对停止证据。
         owned = (node is not None and str(node.owner_user_id or "") == actor) or \
-            is_physical_platform(str(doc.get("platform") or "")) or is_physical_device(str(sn or ""))
+            is_physical_device(str(sn or ""))
         if node is None or not node.send or not owned or node.node_id != item.get("node_id") or not current_generation:
             outcomes.append({"action_ref": ref, "recovered": False, "reason_code": "stop_evidence_unavailable"})
             continue
@@ -259,7 +258,7 @@ async def recover_stopped(task_id: str):
             current = run_store.get(task_id)
             key = f"{ref['run_id']}:{ref['step_idx']}"
             stored = ((current or {}).get("write_safety") or {}).get(key)
-            live_node, _ = get_registry().resolve(sn)
+            live_node, _ = get_registry().resolve_inflight(sn)
             settled_ok = (not run_store.task_is_live(current)) or bool(retired)
             if valid and current and settled_ok and stored == item and live_node is node and node.scout_process_generation == current_generation:
                 # A stopped worker does not prove business data was reset. Record the

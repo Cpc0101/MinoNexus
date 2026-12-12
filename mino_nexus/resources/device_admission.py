@@ -515,7 +515,7 @@ def target_wait_reason(db, doc, sn):
     manifest = node.devices.get(sn)
     if manifest is None or (target.get("platform") in {"desktop", "mac", "win"} and manifest.desktop_state != "ready"):
         return "waiting_for_original_scout"
-    if not is_physical_platform(target.get("platform") or "") and node.owner_user_id != require_user_id():
+    if not is_physical_platform(getattr(manifest, "platform", ""), getattr(manifest, "device_kind", "")) and node.owner_user_id != require_user_id():
         return "waiting_for_original_scout"
     return "blocked_by_update" if hold(db, node.node_id) is not None else ""
 

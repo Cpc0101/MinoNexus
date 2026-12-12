@@ -6,7 +6,7 @@ from typing import Any, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from mino_nexus.resources.device_admission import ResourceBusy
 from mino_nexus.resources.queue_deadline import DEFAULT_QUEUE_TIMEOUT_SEC, MAX_QUEUE_TIMEOUT_SEC
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mino_nexus.resources import project_store as ps
 from mino_nexus.casework import run_store
@@ -238,6 +238,15 @@ class RunRequest(BaseModel):
     queue_timeout_sec: int = Field(default=DEFAULT_QUEUE_TIMEOUT_SEC, ge=1, le=MAX_QUEUE_TIMEOUT_SEC, strict=True)
     max_parallelism: int = Field(default=0, ge=0, le=64)
     phase_budgets: dict[str, int] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_pool_selection(self):
+        if self.pool_tags:
+            if self.sn.strip() or any(value.strip() for value in self.sns or []):
+                raise ValueError("sn/sns 与 pool_tags 互斥，不能同时指定")
+            if any(not tag or len(tag) > 64 or any(c.isspace() for c in tag) for tag in self.pool_tags):
+                raise ValueError("pool_tag_invalid")
+        return self
 
 
 class ScriptTarget(BaseModel):

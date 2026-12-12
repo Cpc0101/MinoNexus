@@ -205,7 +205,7 @@ def resolve_live(requirements, target_context):
     if app.get('project_id') != requirements.get('project_id'):
         raise BindingAdmissionError('binding_project_mismatch')
     snapshot = get_registry().execution_snapshot(sn)
-    physical = bool(snapshot) and is_physical_platform(snapshot['device'].get('platform'))
+    physical = bool(snapshot) and is_physical_platform(snapshot['device'].get('platform'), snapshot['device'].get('device_kind'))
     # 实体手机跟随当前接入节点，不比较节点认证账号；虚拟槽仍按账号隔离。
     if not snapshot or (not physical and snapshot.get('owner_user_id') != uid):
         return _unavailable('blocked', 'binding_target_unavailable', 'runtime')

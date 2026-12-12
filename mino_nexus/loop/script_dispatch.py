@@ -219,6 +219,8 @@ def dispatch_script_case(
                         case_id=cid,
                         sn=sn,
                         node_id=str(node.node_id),
+                        host_instance_id=getattr(node, "host_instance_id", ""),
+                        slot_generation=getattr(node, "slot_generation", None),
                         project_id=project_id,
                         app_id=app_id,
                         provider_id=str(provider_id or ""),

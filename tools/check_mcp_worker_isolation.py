@@ -72,8 +72,13 @@ async def exercise():
                     response = await asyncio.wait_for(client.post('/mcp', headers=headers, json=msg), 1)
                     assert response.status_code == 200
                     return response.json()
+                initialized = await asyncio.wait_for(client.post('/mcp', headers=headers,
+                    json={'jsonrpc': '2.0', 'id': 0, 'method': 'initialize'}), 1)
+                initialized.raise_for_status()
+                headers['Mcp-Session-Id'] = initialized.headers['Mcp-Session-Id']
                 assert (await call('agent_guide'))['result']['ok']
-                print('PASS: authenticated MCP guide returns while every default-executor worker is held')
+                assert (await call('task_cancel', 11, {'task_id': 'fixture'}))['result']['ok']
+                print('PASS: MCP session issuance, validation and cancel dispatch survive default-executor saturation')
                 for rid in (2, 3):
                     data = (await call('device_list', rid))['error']['data']
                     assert data['reason_code'] == 'mcp_outcome_unknown' and not data['retryable']
@@ -94,7 +99,7 @@ async def exercise():
                     # Auth capacity is still held by the timed-out worker.
                     response = await client.post('/mcp', headers=headers, json={'id': 8})
                     assert response.status_code == 503
-                assert len(executed) == 5
+                assert len(executed) == 7
                 print('PASS: auth timeout/overload is explicit 503, not a fabricated 401 or dispatched operation')
             assert original_budget({'method': 'tools/call', 'params': {'name': 'cli_query', 'arguments': {'timeout_sec': 1800}}})[1] == 1815
             def wait_message(name, arguments):

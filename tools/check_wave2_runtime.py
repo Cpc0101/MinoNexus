@@ -63,15 +63,25 @@ def durable_load(root):
     print(json.dumps({"writers": records, "all_general_connections_held": len(general), "wal_auth_read": True}))
 
 
-async def lifespan_child(*, block):
+async def lifespan_child(*, block, block_update=False):
     from mino_nexus.app import app, lifespan
     from mino_nexus.api import rMcp, rOAuth
     from mino_nexus.core.bounded_workers import WorkerOverloaded, WorkerDeadline
 
+    from mino_nexus.resources.scout_updates import UPDATE_DB_WORKERS
     pool = rMcp._TOOL_WORKERS
     async with lifespan(app):
         for live in (*rMcp.request_pools(), rOAuth.token_pool()):
             assert await live.run(lambda: True, timeout=1, label="lifespan-admission")
+        if block_update:
+            # Never release this thread. The child process must still exit under
+            # the outer hard timeout, without disposing SQLite under the worker.
+            started = threading.Event()
+            def stuck_update_phase():
+                started.set()
+                threading.Event().wait()
+            UPDATE_DB_WORKERS.submit(stuck_update_phase, label="permanent-fixture")
+            assert await asyncio.to_thread(started.wait, 2)
         if block:
             try:
                 await pool.run(threading.Event().wait, timeout=.05, label="blocked")
@@ -79,6 +89,7 @@ async def lifespan_child(*, block):
                 pass
             else:
                 raise AssertionError("worker did not block")
+    assert UPDATE_DB_WORKERS.drained == (not block_update)
     try:
         await pool.run(lambda: False, timeout=.1, label="late")
     except WorkerOverloaded:
@@ -120,7 +131,9 @@ async def operator_check():
         db.add(ScoutUpdate(operation_id=op, node_id="node", owner_user_id=owner, slot="node",
             state="waiting_idle", params={"build_id": target, "action": "update"},
             result={}, created_at=1, deadline=time.time()+600))
-    with patch.object(node_registry, "get_registry", return_value=SimpleNamespace(get_node=lambda _: live)):
+    registry = node_registry.NodeRegistry()
+    registry._nodes["node"] = live
+    with patch.object(node_registry, "get_registry", return_value=registry):
         await update.tick(op)
         with session_scope() as db:
             row = db.get(ScoutUpdate, op)
@@ -191,15 +204,19 @@ class SimpleNamespaceSocket:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 2 and sys.argv[1] in {"--blocked-worker", "--successor"}:
-        asyncio.run(lifespan_child(block=sys.argv[1] == "--blocked-worker"))
+    if len(sys.argv) == 2 and sys.argv[1] in {"--blocked-worker", "--blocked-update", "--successor"}:
+        from mino_nexus.core import database
+        with patch.object(database, "close_database_on_shutdown", wraps=database.close_database_on_shutdown) as close:
+            asyncio.run(lifespan_child(block=sys.argv[1] == "--blocked-worker", block_update=sys.argv[1] == "--blocked-update"))
+            if sys.argv[1] == "--blocked-update":
+                close.assert_not_awaited()
     else:
         with tempfile.TemporaryDirectory(prefix="nexus-wave2-") as root:
             os.environ.update(MINO_NEXUS_DATA_DIR=root, MINO_NEXUS_DEV_DATA_DIR=root, MINO_NEXUS_MDNS="0")
             durable_load(root)
             asyncio.run(operator_check())
             asyncio.run(observer_check())
-            for mode in ("--blocked-worker", "--successor"):
+            for mode in ("--blocked-worker", "--blocked-update", "--successor"):
                 subprocess.run([sys.executable, __file__, mode], check=True, timeout=20)
             from mino_nexus.core.platform_runtime import file_lock
             with file_lock(Path(root) / ".nexus-server.lock", blocking=False):

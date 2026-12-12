@@ -94,6 +94,15 @@ def list_devices() -> dict[str, dict[str, Any]]:
     return out
 
 
+def sns_for_node(node_id: str) -> set[str]:
+    from mino_nexus.core.database import SessionLocal, ensure_db
+    from mino_nexus.models.device import Device
+
+    ensure_db()
+    with SessionLocal() as db:
+        return {sn for (sn,) in db.query(Device.sn).filter(Device.node_id == node_id)}
+
+
 def get_device(sn: str) -> dict[str, Any] | None:
     sid = str(sn or "").strip()
     if not sid:
@@ -184,7 +193,7 @@ def remember(
 def public_device(row: dict[str, Any]) -> dict[str, Any]:
     item = dict(row)
     item["sn"] = str(item.get("sn") or "")
-    if is_physical_platform(str(item.get("platform") or item.get("type") or "")):
+    if is_physical_platform(str(item.get("platform") or item.get("type") or ""), item.get("device_kind")):
         item["owner_user_id"] = ""
         item["owner_name"] = ""
     else:

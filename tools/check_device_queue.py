@@ -20,6 +20,7 @@ def main():
         from mino_nexus.casework import run_store
         from mino_nexus.casework.task_snapshot import snapshot
         from mino_nexus.core.database import DB_PATH, ensure_db, session_scope
+        from mino_nexus.core.protocol import DeviceManifest
         from mino_nexus.loop import case_runner
         from mino_nexus.models.device_reservation import DeviceReservation
         from mino_nexus.models.execution_resource import ExecutionResource
@@ -34,7 +35,9 @@ def main():
         app = {"id": "queue-fixture-app", "project_id": "queue-fixture-project", "name": "Device queue fixture"}
         roster = [{"sn": sn, "platform": "android", "status": "online", "node_id": "fixture-scout",
                    "owner_user_id": owner, "node_alive": True} for sn in ("A", "B")]
-        node = SimpleNamespace(node_id="fixture-scout", owner_user_id=owner, devices={"A": object(), "B": object()})
+        node = SimpleNamespace(node_id="fixture-scout", owner_user_id=owner, devices={
+            row["sn"]: DeviceManifest(sn=row["sn"], platform=row["platform"], channels={"adb": "connected"})
+            for row in roster})
         registry = SimpleNamespace(resolve=lambda sn: (node, "") if sn in node.devices else (None, "offline"))
         marks = []
         ran_b, ran_a = Event(), Event()

@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional
 from mino_nexus.core import protocol as P
 from mino_nexus.core.callback_scope import callback_boundary
 from mino_nexus.core.keyed_locks import KeyedLocks
-from mino_nexus.resources.device_store import remember as remember_device, get_device, list_devices as stored_devices
+from mino_nexus.resources.device_store import remember as remember_device, get_device, sns_for_node
 from mino_nexus.core.log import SLog
 from mino_nexus.resources.node_store import get_node as stored_node, sanitize_id, upsert as persist_node
 from mino_nexus.contract.execution.device import (
@@ -33,11 +33,39 @@ TAG = "NodeRegistry"
 
 # 协议 §1：Scout 每 15s 心跳，Nexus 45s 未收到视为掉线
 HEARTBEAT_TIMEOUT_SEC = 45.0
-_ONLINE_CHANNEL = frozenset({"connected", "online", "available"})
 
 
 def _record_v1(version):
     return 1 if type(version) is int and version >= 1 else 0
+
+
+def matches_dispatch_instance(node, host_instance_id, slot_generation=None) -> bool:
+    """Old records may have only an instance ID; unbound work cannot move onto a managed VM."""
+    if not host_instance_id:
+        return not getattr(node, "slot_managed", False)
+    return (host_instance_id == getattr(node, "host_instance_id", "")
+            and (slot_generation is None or slot_generation == getattr(node, "slot_generation", 0)))
+
+
+def new_work_blocker(node) -> str:
+    if getattr(node, "_shutting_down", False):
+        return "node_shutting_down"
+    if getattr(node, "draining", False):
+        return "node_draining"
+    if getattr(node, "pending_stale_sns", ()):
+        return "session_invalidation_pending"
+    if getattr(node, "slot_managed", False) and not getattr(node, "slot_state_seq", 0):
+        return "slot_state_unconfirmed"
+    return ""
+
+
+ADMISSION_REASONS = {
+    "node_shutting_down": "所属 Scout 节点正在关闭",
+    "node_draining": "所属 Scout 节点正在排空切换",
+    "session_invalidation_pending": "所属 Scout 节点正在等待机态会话失效收敛",
+    "slot_state_unconfirmed": "托管槽位已连接，正在等待当前连接的就绪确认",
+    "channel_offline": "设备执行通道未连接",
+}
 
 
 def heartbeat_liveness_window_sec(interval_sec: Any = None) -> float:
@@ -83,16 +111,9 @@ class NodeEventOutcome:
     persist: Callable[[], None] | None = field(default=None, repr=False)
 
 
-def _channel_value(value: Any) -> str:
-    if isinstance(value, dict):
-        return str(value.get("state") or value.get("status") or "").strip().lower()
-    return str(value or "").strip().lower()
-
-
 def _channel_connected(channels: Any) -> bool:
-    if not isinstance(channels, dict):
-        return False
-    return any(_channel_value(v) in _ONLINE_CHANNEL for v in channels.values())
+    from mino_nexus.core.platform_contract import channel_connected
+    return isinstance(channels, dict) and any(channel_connected(v) for v in channels.values())
 
 
 def _device_identity_valid(device: P.DeviceManifest, node_id: str, host_platform: str) -> bool:
@@ -293,6 +314,8 @@ class NodeSession:
     active_runs: list[str] = field(default_factory=list)
     device_workload: list[P.DeviceWorkload] = field(default_factory=list)
     draining: bool = False
+    slot_state_seq: int = 0
+    slot_state_request: str = ""
     _shutting_down: bool = False
     slot_managed: bool = False
     slot_generation: int = 0
@@ -360,6 +383,7 @@ class NodeSession:
             "alive": self.alive,
             "busy": self.busy,
             "draining": self.draining,
+            "admission_blocker": new_work_blocker(self),
             "slot_managed": self.slot_managed,
             "slot_generation": self.slot_generation,
             "host_instance_id": self.host_instance_id,
@@ -521,8 +545,14 @@ class NodeRegistry:
             is_managed_slot = bool(
                 slot_managed or (prev is not None and prev.slot_managed) or stored.get("slot_managed")
             )
+            if is_managed_slot and not slot_managed:
+                raise PermissionError("slot_managed_required")
+            if type(reg.slot_managed) is not bool or (slot_managed != (slot_generation > 0)):
+                raise PermissionError("slot_generation_invalid")
             if slot_managed and not host_instance_id:
                 raise PermissionError("slot_host_instance_id_required")
+            if slot_managed and node_state not in {"", "online", "draining"}:
+                raise PermissionError("slot_node_state_invalid")
             prev_instance_id = (
                 (prev.host_instance_id if prev is not None else "")
                 or str(stored.get("host_instance_id") or "")
@@ -553,14 +583,9 @@ class NodeRegistry:
                 for s in ((prev.pending_stale_sns if prev is not None else None) or stored.get("pending_stale_sns") or [])
                 if str(s or "").strip()
             )
-            historical_sns: set[str] = set()
-            if instance_rotated:
-                try:
-                    for dev_sn, dev_row in (stored_devices() or {}).items():
-                        if str(dev_row.get("current_scout_id") or "") == reg.node_id:
-                            historical_sns.add(str(dev_sn))
-                except Exception:
-                    pass
+        # The per-node callback lock keeps prev stable while SQLite is read.
+        historical_sns = sns_for_node(reg.node_id) if instance_rotated else set()
+        with self._lock:
             stale_sns = (
                 sorted(carried_pending | (set(prev.devices) if prev is not None else set()) | incoming | historical_sns)
                 if (instance_rotated or carried_pending)
@@ -597,6 +622,11 @@ class NodeRegistry:
             self._update_binding_epoch(session, reg)
             if can_publish is not None and not can_publish():
                 raise ConnectionError("registration_connection_closed")
+        # Persist the epoch and outstanding invalidations before it becomes routable.
+        # The per-node registration lock also serializes disconnects and heartbeats.
+        if slot_managed:
+            session.persist_snapshot()
+        with self._lock:
             self._nodes[reg.node_id] = session
             if session.plugins:
                 session.plugins_reported.set()
@@ -702,6 +732,36 @@ class NodeRegistry:
             SLog.i(TAG, f"{'Web 槽位' if node_web_slot else '设备'} {sn} 归属随所在节点更新")
         return True
 
+    def acknowledge_slot_state(self, node_id: str, params: dict) -> dict:
+        from mino_nexus.core.callback_scope import current_connection
+        binding = current_connection()
+        if not binding or binding["node_id"] != node_id:
+            raise PermissionError("slot_callback_connection_required")
+        with callback_boundary(), self._lock:
+            node = self._nodes.get(node_id)
+            if (node is None or node._shutting_down
+                    or node.node_connection_generation != binding["connection_generation"]
+                    or params.get("node_connection_generation") != binding["connection_generation"]
+                    or params.get("host_instance_id") != node.host_instance_id
+                    or type(params.get("slot_generation")) is not int
+                    or params["slot_generation"] != node.slot_generation):
+                raise PermissionError("slot_callback_identity_mismatch")
+            seq, state, request = (params.get(k) for k in ("state_seq", "node_state", "drain_request_id"))
+            if (type(seq) is not int or not 0 < seq < 2**63 or state not in ("online", "draining")
+                    or not isinstance(request, str) or len(request) > 160 or state == "draining" and not request):
+                raise ValueError("slot_state_invalid")
+            if seq < node.slot_state_seq or (seq == node.slot_state_seq and (
+                    (state == "draining") != node.draining or request != node.slot_state_request)):
+                raise ValueError("slot_state_stale")
+            if state == "online" and node.draining and node.slot_state_request and request != node.slot_state_request:
+                raise ValueError("slot_drain_request_mismatch")
+            if state == "online" and node.pending_stale_sns:
+                raise ValueError("slot_sessions_invalidation_pending")
+            node.slot_state_seq, node.slot_state_request, node.draining = seq, request, state == "draining"
+            return {"host_instance_id": node.host_instance_id, "slot_generation": node.slot_generation,
+                    "node_state": state, "state_seq": seq, "drain_request_id": request,
+                    "node_connection_generation": node.node_connection_generation}
+
     def heartbeat(self, hb: P.Heartbeat, *, send=None) -> None:
         with callback_boundary(), self._callback_lock(hb.node_id):
             with self._lock:
@@ -721,25 +781,15 @@ class NodeRegistry:
                     raise ValueError("host_os_changed_requires_registration")
                 if type(hb.executor_snapshot_version) is not int or hb.executor_snapshot_version != 1 or hb.executors is None:
                     raise ValueError("executor_snapshot_version_required")
+                if (type(hb.slot_managed) is not bool or hb.slot_managed != node.slot_managed or type(hb.slot_generation) is not int
+                        or hb.slot_generation != node.slot_generation
+                        or node.slot_managed and hb.host_instance_id != node.host_instance_id):
+                    raise ValueError("slot_identity_changed_requires_registration")
                 node.last_seen = time.time()
                 node.busy = hb.busy
-                hb_state = str(getattr(hb, "node_state", "") or "").strip().lower()
-                if hb_state == "draining":
-                    node.draining = True
-                elif hb_state == "online" and not node._shutting_down:
-                    node.draining = False
-                if getattr(hb, "slot_managed", False):
-                    node.slot_managed = True
-                hb_instance = str(getattr(hb, "host_instance_id", "") or "").strip()[:128]
-                if hb_instance:
-                    if node.host_instance_id and hb_instance != node.host_instance_id:
-                        raise ValueError("host_instance_changed_requires_registration")
-                    node.host_instance_id = hb_instance
-                hb_gen = getattr(hb, "slot_generation", 0)
-                if isinstance(hb_gen, int) and not isinstance(hb_gen, bool) and hb_gen > 0:
-                    if node.slot_generation > 0 and hb_gen != node.slot_generation:
-                        raise ValueError("slot_generation_changed_requires_registration")
-                    node.slot_generation = max(node.slot_generation, hb_gen)
+                if not node.slot_state_seq and not node._shutting_down:
+                    if hb.node_state in ("online", "draining"):
+                        node.draining = hb.node_state == "draining"
                 hb_digest = str(getattr(hb, "image_digest", "") or "").strip()[:128]
                 if hb_digest:
                     node.image_digest = hb_digest
@@ -974,10 +1024,13 @@ class NodeRegistry:
             return None, f"设备 {sn} 所属节点 {owner} 心跳超时（{ago}s 未上报）"
         if node._shutting_down:
             return None, f"设备 {sn} 所属节点 {owner} 正在关闭"
-        if node.draining and not allow_draining:
-            return None, f"设备 {sn} 所属节点 {owner} 正在排空切换"
-        if node.pending_stale_sns and not allow_draining:
-            return None, f"设备 {sn} 所属节点 {owner} 正在等待机态会话失效收敛"
+        if not allow_draining:
+            blocker = new_work_blocker(node)
+            device = node.devices.get(sn)
+            if not blocker and (device is None or not _channel_connected(device.channels)):
+                blocker = "channel_offline"
+            if blocker:
+                return None, f"设备 {sn}: {ADMISSION_REASONS[blocker]}"
         if self._owner.get(sn) != owner or self._nodes.get(owner) is not node:
             return None, "设备所在节点正在变更"
         return node, ""
@@ -997,7 +1050,7 @@ class NodeRegistry:
         with self._lock:
             for sn, node_id in sorted(self._owner.items()):
                 node = self._nodes.get(node_id)
-                if node is None or not node.alive or node.draining or node._shutting_down or node.pending_stale_sns or node.send is None:
+                if node is None or not node.alive or new_work_blocker(node) or node.send is None:
                     continue
                 d = node.devices.get(sn)
                 if d is None or not _channel_connected(d.channels):
@@ -1042,6 +1095,7 @@ class NodeRegistry:
                         "sn": sn,
                         "node_id": node_id,
                         "node_alive": bool(node and node.alive),
+                        "admission_blocker": new_work_blocker(node) if node else "",
                         "node_draining": bool(node and node.draining),
                         "slot_managed": bool(node and node.slot_managed),
                         "slot_generation": int(node.slot_generation if node else 0),

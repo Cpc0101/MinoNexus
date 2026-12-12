@@ -115,9 +115,8 @@ def update_agent_task(task_id: str, operation: str, body: AgentTaskBody, sess: d
         state = _call(agent_tasks.get, uid, task_id)["data"]
         if state["source"] == "nexus_agent":
             raise HTTPException(409, "Nexus Agent state is captured by its runtime; answer through the original request")
-        return _call(agent_tasks.mutate, uid, task_id, "event", {
+        return _call(agent_tasks.mutate, uid, task_id, "resume", {
             **args,
-            "status": "running",
             "summary": args.get("summary") or "Explicitly resumed paused agent task",
         })
     if operation not in {"event", "heartbeat", "question", "answer", "acknowledge", "verify_answer"}:

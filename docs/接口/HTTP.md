@@ -212,6 +212,8 @@ Nexus 在每次发现项目、发现会话和读取用例时注入该地址；�
 `PUT /project/{project_id}/requirements/{requirement_id}` 接收 `{app_id, source_url, title}`，
 用来改链接或名称。`GET` 在原字段外返回 `source_url` 和 `app_id`。
 
+`POST /case-runner/run` 的设备选择可以是明确的 `sn`/`sns`，或 `pool_tags`（最多 16 项，各项不超过 64 个字符且不含空白）。两种选法不能混用。标签采用全匹配，只在当前账号可执行的兼容虚拟槽位中按负载选一台；允许排队时没有空闲候选才考虑占用中的兼容槽位。`GET /device/pool` 仅列资源，不代替应用/渠道准入。
+
 `POST /case-runner/run` 增加可选 `script_targets: [{requirement_id, case_ids}]`。
 带上这个字段时按脚本直接下发，不再读取用例正文。`case_ids` 为空时，由持有设备的 Scout
 列出 `tests/<需求ID>/*.py` 后逐条执行。指定了用例 ID 时路径为 `tests/<需求ID>/<用例ID>.py`。
@@ -679,7 +681,7 @@ Workbench 的“预检所选用例”按当前完整选择逐条调用；选择�
 
 - MCP `scout_list` / `scout_update` / `scout_update_status` 复用当前 owner 的节点接口。`scout_update` 必须指定固定 `operation_id` 及已发布的固定 `release_tag` 和 `build_id`，不接受 latest、任意本地包路径或 URL；离线不能宣称升级成功，须通过原操作回执核对运行 build。
 - `GET /runtime/nodes/{node_id}/update-status?operation_id=…` 返回原操作的 `deadline`、`dispatched_at`、`update_hold` 与 `can_reconcile_unstarted`。普通重复提交只返回原操作，不重新安装或延长等待；状态查询不恢复操作。
-- `POST /runtime/nodes/{node_id}/updates/{operation_id}/reconcile-unstarted` 仅对 `needs_operator` 且节点仍处于派发前同一 `baseline_process_generation` 的原操作可用；向 Scout 发送 `fence_unstarted` 在 `install.lock` 内写入 `unstarted_fenced`（`execution_started=no`）终止围栏防延迟重放，核验通过后转为 `failed` 并释放门禁。
+- `POST /runtime/nodes/{node_id}/updates/{operation_id}/reconcile-unstarted` （同名 MCP 工具 `scout_update_reconcile_unstarted`）仅对明确报告原操作缺失、`can_reconcile_unstarted=true` 且节点声明 `fence_unstarted_v1` 并仍处于派发前同一 `baseline_process_generation` 的原操作可用；向 Scout 发送 `fence_unstarted` 在 `install.lock` 内写入 `unstarted_fenced`（`execution_started=no`）终止围栏防延迟重放，核验通过后转为 `failed` 并释放门禁。
 - `POST /runtime/nodes/{node_id}/update`（MCP `scout_update`）可显式携带 `resume_expired_deadline`，值必须来自原操作已确认的 `deadline`。只有 `expired`、`dispatched_at=null`、无维护槽位且持久 `result.last_submit_observation.outcome=not_attempted` 的操作可以恢复；缺失/未知历史或明确 busy 拒绝均返回 409，不续期、不改变状态；账号、节点、operation_id 和全部原参数均保持不变，重新核对节点合同和其他维护占用。续期使用原 `wait_seconds`，不打断运行中的任务。原 deadline 是 CAS 令牌，同一恢复请求重复或迟到不再次续期；令牌已被消费时仅返回原操作当前状态。安装中、未知结果、失败、取消均不能借此恢复。该字段只控制 Nexus 本地等待窗口，不进入 Scout wire。详见 [Scout 过期更新恢复](../排查/Scout过期更新恢复.md)。
 - `POST /case-runner/tasks/{task_id}/write-safety/recheck`（MCP `task_write_safety_recheck`）：仅当前 owner 的已结束任务可显式复核；其他账号任务 404、在途任务 409。只重新获取 Scout 停止证明，不重放原设备写动作。证明缺失仍 `resource_isolated=true`；成功返回逐动作 `recovered`、`mode`、`reason_code`、`baseline_required`，并明确 `business_result_unchanged=true`。跨进程必须有旧代际退役证明，新进程在线本身不是停止证明。停止证明不等于资源复位：只更新停止状态并保留隔离，不提前清空设备会话，也不释放号池。历史失败或阻断不改成通过。要解除隔离并让这台设备重新可调度，用 `POST /case-runner/tasks/{task_id}/write-safety/baseline`（MCP `task_write_safety_baseline`）：先拍当前画面；截图失败则保持隔离，也不释放账号。截图成功后同一次提交把该任务在这些设备上的写隔离标为已复核，设备会话置 unknown，并一起释放执行资源、设备租约、预约和号池账号租约（任务、动作 run_id 与用例 report_run_id）。不能先放设备再单独放号。不改变原任务结论。普通 `release()` 遇到 isolated/protected 仍保持隔离，删账本不能代替这次退出。迟到的有效停止回执只更新停止状态，不走这次退出；普通迟到写回执仅追加对账。资源领取被拒绝时，`reason` 仍是 `resource_isolated` / `resource_busy`，并额外返回账本上的 `reason_code` 与 `reason_detail`（持有任务、资源键、动作引用）。设备准入 409 在原有 `busy_task_id` / `sn` 上增加同样的 `reason`、`reason_code`、`reason_detail`。
 - 文案检查点冻结 `rules.text_match=exact|intent`。作者指定固定文案仍精确检查；明确跨语言意图按原用例含义核验，保留 `observed_text`、`observed_language`、`evidence` 与逐项 `semantic_checks`。新策略通过新编译/草稿生效，不改写历史发布。缺原文、缺逐项证据、输出语言标签非法等仍拒绝，不能退化成普通布尔断言。
@@ -748,7 +750,7 @@ Workbench 的完整恢复仍是这三条，助手和 MCP 调用同一路由。`t
 | 出口 | 路由 | 作用 |
 |---|---|---|
 | `nexus_forward` | `POST /forward/call` | `capability_id` + `params` 原样转给持有目标的 Scout，结果原样返回 |
-| `nexus_resolve` | `POST /forward/resolve` | 只寻址：`sn`/`node_id` → 节点与在线状态，不执行 |
+| `nexus_resolve` | `POST /forward/resolve` | 只寻址，不执行。分别返回节点连接状态 `online`、当前路由能否接新工作 `dispatch_ready` 及 `blocking_code`。连接在线不代表设备通道就绪；它不替代应用/渠道准入。 |
 
 - **没有能力白名单。** `capability_id` 由调用方给，Scout 不认识就自己回 FAIL，Nexus 按 502 透出 `code=scout_rejected`，不改写业务结论。传错名字由 Scout 报，Nexus 不再预先拦一遍。
 - **节点管理指令照常转发。** `node.stop` / `node.restart` / `node.update` / `node.config_import` / `node.plugin_install` / `node.plugin_remove` 既可从 Workbench 的 `/runtime/nodes/...` 调，也可经 `/forward/call` 转给 Scout —— 两处不再互相限制。
@@ -849,8 +851,8 @@ Agent任务与测试工作流、Scout执行任务分开。真源是 agent_tasks 
 | GET | `/assistant/agent-tasks` | 当前账号列表；project_id 可选、limit≤100、offset、view=tasks/calls/all（默认业务 tasks 排除 tool_call）；活跃业务优先；返回真实 total；无项目表示本人全部，不混入他人 |
 | GET | `/assistant/agent-tasks/{task_id}` | lifecycle_status/runtime_status/task_outcome 与兼容 reported_status/status；当前动作、真实心跳、调用回执、问题与关联；active 状态按宽限派生 unknown（running 600 秒、waiting_tool 90 秒），旧调用不豁免超时；保留 last_heartbeat_at/liveness/heartbeat_state/heartbeat_grace_sec |
 | GET | `/assistant/agent-tasks/{task_id}/events` | limit≤200；缺省最近事件倒序；before_seq 读取更早，after_seq 读取之后事件升序；两游标不能同时使用 |
-| POST | `/assistant/agent-tasks/{task_id}/start` | title/project_id/scope/environment；外部Agent任务登记，重复ID不得改变身份；项目必须真实可见 |
-| POST | `/assistant/agent-tasks/{task_id}/event` | event_id/summary/status/evidence/phase/next_action/scope/environment/startup_delivered/expected_revision；当前动作、等待、暂停、结束等显式客户端事件；处于 `paused` 时不带当前 `expected_revision` 的普通 `status=running` 进度记入历史但不得解除暂停；暂停后仍允许已绑定 run/debug 的取消停止与只读核对；活跃工具未核对不能宣称结束 |
+| POST | `/assistant/agent-tasks/{task_id}/start` | title/project_id/scope/environment；外部Agent任务登记，重复 ID 的显式范围/环境必须匹配；终态任务只能重读，不得修改意图或计划。可选 readiness 在提交登记、释放写锁后读取；项目必须真实可见 |
+| POST | `/assistant/agent-tasks/{task_id}/event` | event_id/summary/status/evidence/phase/next_action/scope/environment/startup_delivered/expected_revision；当前动作、等待、暂停、结束等显式客户端事件；处于 `paused` 时，普通 `status=running` 进度即使携带当前版本也只记入历史；暂停后仍允许原看板 scope 关联的 run/debug 的取消停止与只读核对，不允许附带 review_unknown 释放隔离；普通调用满 64 个时，原目标的停止另有 2 个准入名额；活跃工具未核对不能宣称结束 |
 | POST | `/assistant/agent-tasks/{task_id}/resume` | event_id/expected_revision（必填）/summary；显式恢复处于 `paused` 的外部 Agent 任务，版本不匹配返回 409 `agent_task_revision_conflict` |
 | POST | `/assistant/agent-tasks/{task_id}/heartbeat` | 实际仍执行时续报；不代表有业务进展或Scout动作停止 |
 | POST | `/assistant/agent-tasks/{task_id}/question` | event_id/question_id/question/missing/evidence，另有业务分类、影响范围及 blocks_task；仅全任务阻塞时 waiting_user，独立用例可继续 |
@@ -880,7 +882,7 @@ Nexus内置Agent由 handle_utterance / continue_request / run_tool 的真实执�
 
 记录不保存完整参数、模型私密思维链或Scout图片。工具回执保存起止、耗时、状态码、reason_code、已核实对象引用；调用返回成功不代表测试通过。外部客户端本地分析、写文件和其他工具必须显式上报；工作流观测只能标识阶段已开始，不能证明本地操作或阶段完成。服务端不能擅自唤醒外部Agent。
 
-任务生命周期 `lifecycle_status=not_started|running|paused|ended` 独立于执行动态 `runtime_status`；start 即进入 running。工具等待、等待回答及会话失联不自动暂停或结束。只有显式 paused/running 事件暂停/恢复；省略 status 的进度事件、问题及工具回调不恢复已暂停任务。终态 `task_outcome=completed|failed|cancelled` 单独保留结果，已结束不等于测试通过。旧记录按原始 status/started_at 兼容投影，不需迁移；status/reported_status 仍供原消费者使用。列表（含 summary）与需求节点中的 Agent 条目同样返回三个字段，Scout 执行任务仍使用自身执行/结果状态。
+任务生命周期 `lifecycle_status=not_started|running|paused|ended` 独立于执行动态 `runtime_status`；start 即进入 running。工具等待、等待回答及会话失联不自动暂停或结束。只有显式 paused 事件暂停，只有带当前版本的 /resume（MCP: agent_task_resume）恢复；省略 status 的进度事件、问题及工具回调不恢复已暂停任务。终态 `task_outcome=completed|failed|cancelled` 单独保留结果，已结束不等于测试通过。旧记录按原始 status/started_at 兼容投影，不需迁移；status/reported_status 仍供原消费者使用。列表（含 summary）与需求节点中的 Agent 条目同样返回三个字段，Scout 执行任务仍使用自身执行/结果状态。
 
 `in_flight_tools` 只包含心跳未过期且调用起始时间有效的未返回调用；其余保留在 `active_calls` 并以 `unconfirmed_tools` 标识。心跳过期的外部任务为 running + waiting_agent（待接管），`resume_required=true`，不自动唤醒、清除回执、重放请求、取消执行或释放资源。
 

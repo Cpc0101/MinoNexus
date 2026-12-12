@@ -238,6 +238,10 @@ def evaluate(row: dict, *, app: dict | None = None, surface="", profile="", head
         code, reason = "platform_unsupported", "设备平台没有对应执行通道"
     elif row.get("status") != "online":
         code, reason = "channel_offline", "设备执行通道未连接"
+    if not code and row.get("admission_blocker"):
+        from mino_nexus.resources.node_registry import ADMISSION_REASONS
+        code = row["admission_blocker"]
+        reason = ADMISSION_REASONS.get(code, "节点暂不接受新任务")
     if not code and app is not None:
         try:
             channel = target_channel(app, row, surface=surface, profile=profile)
@@ -279,6 +283,8 @@ def select(app: dict, sns: list[str], *, pool_tags: list[str] | None = None, **k
             if r.get("platform") in {"desktop", "mac", "win"}:
                 continue
             if required_tags:
+                if r.get("device_kind") != "virtual_slot":
+                    continue
                 row_tags = {str(t or "").strip() for t in (r.get("pool_tags") or []) if str(t or "").strip()}
                 if not required_tags.issubset(row_tags):
                     continue

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 from sqlalchemy import text
 
+from mino_nexus.core.bounded_workers import BoundedWorkers
 from mino_nexus.core.database import session_scope
 from mino_nexus.core import protocol as P
 from mino_nexus.models.scout_update import ScoutUpdate
@@ -17,17 +18,24 @@ from mino_nexus.models.scout_update import ScoutUpdate
 TERMINAL = {"succeeded", "failed", "rolled_back", "cancelled", "expired"}
 
 
-def public(row):
-    submit_obs = (row.result or {}).get("last_submit_observation") or {}
-    can_reconcile_unstarted = bool(
-        row.state == "needs_operator"
-        and row.slot is not None
-        and submit_obs.get("baseline_process_generation")
-    )
-    recovery = ({"required_action": "repair_original_operation_then_query_status",
+def _can_fence(row, live):
+    baseline = ((row.result or {}).get("last_submit_observation") or {}).get("baseline_process_generation")
+    return bool(row.state == "needs_operator" and row.slot == row.node_id and baseline
+        and (row.result or {}).get("reason_code") == "update_receipt_not_found"
+        and live and live.alive and live.owner_user_id == row.owner_user_id
+        and getattr(live, "scout_process_generation", "") == baseline
+        and any(c.get("id") == "node.update" and c.get("contract_version") == 1
+                and P.SCOUT_UPDATE_FENCE_FEATURE in (c.get("features") or [])
+                for c in live.runtime_capabilities or []))
+
+
+def public(row, live=None):
+    can_fence = _can_fence(row, live)
+    recovery = ({"required_action": "scout_update_reconcile_unstarted" if can_fence else "repair_original_operation_then_query_status",
                  "operation_id": row.operation_id, "build_id": row.params.get("build_id"),
-                 "can_reconcile_unstarted": can_reconcile_unstarted,
-                 "reason": "使用原操作的独立 helper 恢复并核验运行版本，再携原 operation_id 查询；不重发更新"}
+                 "can_reconcile_unstarted": can_fence,
+                 "reason": ("使用同一节点和原 operation_id 核验未开始围栏，不重新安装" if can_fence else
+                            "使用原操作的独立 helper 恢复并核验运行版本，再携原 operation_id 查询；不重发更新")}
                 if row.state == "needs_operator" else {})
     return {**recovery, "operation_id": row.operation_id, "node_id": row.node_id,
             "state": row.state, "status": row.state, "params": row.params,
@@ -185,7 +193,7 @@ def get(node_id, opid="", *, owner_user_id=None, owner=None):
             row = _select_update_row(db, node_id, opid, owner_user_id)
             if not row:
                 return None
-            result = public(row)
+            result = public(row, live)
             snapshot = SimpleNamespace(node_id=row.node_id, owner_user_id=row.owner_user_id, state=row.state)
     if needs_expiry:
         with session_scope() as db:
@@ -194,7 +202,7 @@ def get(node_id, opid="", *, owner_user_id=None, owner=None):
             row = _select_update_row(db, node_id, opid, owner_user_id)
             if not row:
                 return None
-            result = public(row)
+            result = public(row, live)
             snapshot = SimpleNamespace(node_id=row.node_id, owner_user_id=row.owner_user_id, state=row.state)
     # Lifecycle convergence commits before potentially expensive read-only diagnostics.
     with session_scope() as db:
@@ -378,6 +386,16 @@ def _pin_baseline(opid, live, build_id):
         row.result = {**(row.result or {}), "last_submit_observation": observation}
 
 
+# One scan, eight polling phases, plus explicit original-operation recovery.
+UPDATE_DB_WORKERS = BoundedWorkers("scout-update-db", 12)
+
+
+async def _db_phase(fn, *args):
+    # Deadline/cancellation stops the coroutine before its next network send.
+    # A still-running transaction retains capacity and is tracked by lifespan.
+    return await UPDATE_DB_WORKERS.run(fn, *args, timeout=45.0, label="update-phase")
+
+
 async def _send(live, action, opid, params=None):
     from mino_nexus.resources.node_registry import get_registry
     registry = get_registry()
@@ -391,7 +409,7 @@ async def _send(live, action, opid, params=None):
             before = None
         if (before and before.get("state") == "not_found" and before["_loaded_build_id"]
                 and registry.get_node(live.node_id) is live):
-            await asyncio.to_thread(_pin_baseline, opid, live, before["_loaded_build_id"])
+            await _db_phase(_with_live_reply, live, _pin_baseline, opid, live, before["_loaded_build_id"])
     if registry.get_node(live.node_id) is not live:
         return None
     receipt = await _exchange(live, action, opid, params)
@@ -462,7 +480,7 @@ def _persist_tick(opid, action, receipt):
             return
         if state == "not_found":
             row.state = "needs_operator"
-            row.result = {**diagnostic_fields(row), "reason": "执行端没有此操作回执；派发结果未知，不自动重发"}
+            row.result = {**diagnostic_fields(row), "reason_code": "update_receipt_not_found", "reason": "执行端没有此操作回执；派发结果未知，不自动重发"}
         elif state == "busy" and action == "submit":
             row.state, row.dispatched_at = "waiting_idle", None
             busy_reason = {key: receipt[key] for key in ("reason_code", "reason")
@@ -496,6 +514,7 @@ def _persist_tick(opid, action, receipt):
                     fenced_unstarted = (loaded and receipt.get("execution_started") == "no"
                                         and phase == "unstarted_fenced"
                                         and bool(baseline_pg) and live_pg == baseline_pg
+                                        and loaded == receipt.get("previous_build_id")
                                         and (not baseline or loaded == baseline))
                     proven = fenced_launch or fenced_unstarted
                 else:
@@ -513,8 +532,30 @@ def _persist_tick(opid, action, receipt):
                 row.slot = None
 
 
+def _with_live_reply(live, persist, *args):
+    from mino_nexus.core.callback_scope import bind_callback_scope
+    from mino_nexus.resources.node_registry import get_registry
+
+    registry = get_registry()
+    deadline = time.monotonic() + 5
+    def scope():
+        return registry.callback_scope(node_id=live.node_id, send=live.send,
+            owner_user_id=live.owner_user_id, connection_generation=live.node_connection_generation,
+            process_generation=live.scout_process_generation, revoked=lambda: False, deadline=deadline)
+    try:
+        # Recheck and hold the socket generation across the database commit.
+        with bind_callback_scope(scope):
+            persist(*args)
+    except PermissionError:
+        pass  # Displaced connection or expired fence; a fresh status must reconcile.
+
+
+def _persist_reply(live, opid, action, receipt):
+    _with_live_reply(live, _persist_tick, opid, action, receipt)
+
+
 async def tick(opid):
-    prepared = await asyncio.to_thread(_prepare_tick, opid)
+    prepared = await _db_phase(_prepare_tick, opid)
     if prepared is None:
         return
     live, action, op_params = prepared
@@ -523,7 +564,7 @@ async def tick(opid):
     except Exception:
         return  # last confirmed state survives disconnect; hold remains
     if isinstance(receipt, dict) and receipt.get("operation_id") == opid:
-        await asyncio.to_thread(_persist_tick, opid, action, receipt)
+        await _db_phase(_persist_reply, live, opid, action, receipt)
 
 
 async def reconcile_operator_receipt(node_id, opid, owner):
@@ -538,7 +579,7 @@ async def reconcile_operator_receipt(node_id, opid, owner):
     except Exception:
         return
     if isinstance(receipt, dict) and receipt.get("operation_id") == opid:
-        await asyncio.to_thread(_persist_tick, opid, "status", receipt)
+        await _db_phase(_persist_reply, live, opid, "status", receipt)
 
 
 async def reconcile_unstarted(node_id, opid, owner):
@@ -549,59 +590,93 @@ async def reconcile_unstarted(node_id, opid, owner):
     install.lock so any delayed submit can never execute.
     """
     from mino_nexus.resources.node_registry import get_registry
-    live = get_registry().get_node(node_id)
-    if not _supports(live) or live.owner_user_id != owner:
-        raise HTTPException(409, "节点不在线、归属不符或不支持固定版本更新合同 v1")
+    registry = get_registry()
+    live = registry.get_node(node_id)
+    result, params = await _db_phase(_fence_parameters, live, node_id, opid, owner)
+    if result is not None:
+        return result
+    receipt = await _send(live, "fence_unstarted", opid, params)
+    if not isinstance(receipt, dict) or receipt.get("operation_id") != opid:
+        raise HTTPException(502, "节点未返回有效的未开始围栏回执，门禁保持生效")
+    await _db_phase(_persist_reply, live, opid, "fence_unstarted", receipt)
+    return await _db_phase(lambda: get(node_id, opid, owner_user_id=owner))
+
+
+def _fence_parameters(live, node_id, opid, owner):
     with session_scope() as db:
         row = db.get(ScoutUpdate, opid)
         if not row or row.node_id != node_id or row.owner_user_id != owner:
             raise HTTPException(404, "没有这个账号和节点的更新操作")
         if row.state in TERMINAL:
-            return public(row)
-        if row.state != "needs_operator":
-            raise HTTPException(409, "仅可对处于 needs_operator 的原操作执行未开始围栏核验")
-        submit_obs = (row.result or {}).get("last_submit_observation") or {}
-        baseline_pg = submit_obs.get("baseline_process_generation") or ""
-        target_build = (row.params or {}).get("build_id") or ""
-    if not baseline_pg or getattr(live, "scout_process_generation", "") != baseline_pg:
-        raise HTTPException(409, "节点进程代次已变化或缺少派发前代次基线，无法证明从未开始；请现场核验后使用原 helper 恢复")
-    receipt = await _exchange(live, "fence_unstarted", opid, {"build_id": target_build}, timeout=20)
-    if not isinstance(receipt, dict) or receipt.get("operation_id") != opid:
-        raise HTTPException(502, "节点未返回有效的未开始围栏回执，门禁保持生效")
-    await asyncio.to_thread(_persist_tick, opid, "fence_unstarted", receipt)
-    return get(node_id, opid, owner_user_id=owner)
+            return public(row), None
+        if not _can_fence(row, live):
+            raise HTTPException(409, "须由原进程明确报告无回执且支持未开始围栏；不能凭离线、超时或版本变化解锁")
+        identity = {k: row.params[k] for k in ("build_id", "release_tag", "action", "rollback_of")}
+        return None, {"original_params": identity, "build_id": identity["build_id"],
+                  "baseline_process_generation": live.scout_process_generation}
 
 
-def _active_operations():
+def _eligible_ids(db):
+    return db.query(ScoutUpdate.operation_id).filter(
+        ScoutUpdate.slot.is_not(None), ScoutUpdate.state != "needs_operator")
+
+
+def _sweep_end():
     with session_scope() as db:
-        return [r.operation_id for r in db.query(ScoutUpdate.operation_id).filter(
-            ScoutUpdate.slot.is_not(None), ScoutUpdate.state != "needs_operator")]
+        row = _eligible_ids(db).order_by(ScoutUpdate.operation_id.desc()).first()
+        return row.operation_id if row else None
+
+
+def _active_operations(after=None, through=None, limit=None):
+    with session_scope() as db:
+        query = _eligible_ids(db)
+        if after is not None:
+            query = query.filter(ScoutUpdate.operation_id > after)
+        if through is not None:
+            query = query.filter(ScoutUpdate.operation_id <= through)
+        query = query.order_by(ScoutUpdate.operation_id)
+        if limit is not None:
+            query = query.limit(limit)
+        return [r.operation_id for r in query]
+
+
+_UPDATE_CONCURRENCY = 8
+_UPDATE_POLL_SECONDS = 2
 
 
 async def worker():
-    inflight: dict[str, asyncio.Task] = {}
-    semaphore = asyncio.Semaphore(8)
+    inflight = {}
 
-    async def _run_one(opid: str):
+    async def run_one(opid):
         try:
-            async with semaphore:
-                await tick(opid)
+            await tick(opid)
         except Exception as exc:
             from mino_nexus.core.log import SLog
             SLog.w("ScoutUpdate", f"tick failed: {type(exc).__name__}")
-        finally:
-            inflight.pop(opid, None)
 
-    while True:
-        try:
-            ids = await asyncio.to_thread(_active_operations)
-            # Independent nodes run under a sliding-window cap of 8 so one slow
-            # node never stalls unrelated ready nodes waiting in a later batch.
-            for opid in ids:
-                existing = inflight.get(opid)
-                if existing is None or existing.done():
-                    inflight[opid] = asyncio.create_task(_run_one(opid))
-        except Exception as exc:
-            from mino_nexus.core.log import SLog
-            SLog.w("ScoutUpdate", type(exc).__name__)
-        await asyncio.sleep(2)
+    try:
+        while True:
+            try:
+                end = await _db_phase(_sweep_end)
+                after = None
+                while end is not None and after != end:
+                    if len(inflight) == _UPDATE_CONCURRENCY:
+                        await asyncio.wait(inflight.values(), return_when=asyncio.FIRST_COMPLETED)
+                    inflight = {key: job for key, job in inflight.items() if not job.done()}
+                    # Keyset order advances even past inflight nodes. An idle
+                    # prefix never monopolizes slots; only this page is loaded.
+                    ids = await _db_phase(_active_operations, after, end, _UPDATE_CONCURRENCY - len(inflight))
+                    if not ids:
+                        break
+                    for opid in ids:
+                        if opid not in inflight:
+                            inflight[opid] = asyncio.create_task(run_one(opid))
+                    after = ids[-1]
+            except Exception as exc:
+                from mino_nexus.core.log import SLog
+                SLog.w("ScoutUpdate", type(exc).__name__)
+            await asyncio.sleep(_UPDATE_POLL_SECONDS)
+    finally:
+        for job in inflight.values():
+            job.cancel()
+        await asyncio.gather(*inflight.values(), return_exceptions=True)

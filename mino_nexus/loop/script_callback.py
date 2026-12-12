@@ -27,7 +27,7 @@ HANDLED = frozenset({
     "asset.list", "asset.begin", "asset.upload", "asset.complete", "asset.download",
     "web_auth_get", "web_auth_save", "web_auth_invalidate", "defect.coordinate",
     "case.account_claim_get", "account_claim_get", "case.account", "case.note", "case.step", "case.fail",
-    "account", "note", "step", "fail", STEP_CAP, SESSION_CAP, LEASE_CAP, "record.sync", "repo.apps_sync",
+    "account", "note", "step", "fail", STEP_CAP, SESSION_CAP, LEASE_CAP, "record.sync", "repo.apps_sync", "slot.state_ack",
 })
 
 _GUARD = threading.Lock()
@@ -54,6 +54,8 @@ class ScriptAdmission:
     step_open: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
     local_lease: Callable[..., None] | None = None
+    host_instance_id: str = ""
+    slot_generation: int | None = None
 
 
 def register(admission: ScriptAdmission) -> None:
@@ -79,6 +81,11 @@ def handle(node_id: str, req: P.Execute) -> P.Result:
     from mino_nexus.core.callback_scope import require_callback_current
     try:
         require_callback_current()
+        if cap == "slot.state_ack":
+            from mino_nexus.resources.node_registry import get_registry
+            data = get_registry().acknowledge_slot_state(node_id, params)
+            return P.Result(run_id=req.run_id, step_idx=req.step_idx, status=P.EventStatus.PASS,
+                            summary="slot state accepted", executor_used="nexus", data=data)
         if cap == "defect.coordinate":
             from mino_nexus.resources.defect_creation import coordinate
             # Coordination survives the business admission being retired at task end.
@@ -174,7 +181,7 @@ def _require(node_id: str, params: dict[str, Any]) -> ScriptAdmission:
     if str(node_id or "") != admission.node_id:
         raise PermissionError("调用方不是这台设备所在节点")
     from mino_nexus.casework import run_store
-    from mino_nexus.resources.node_registry import get_registry
+    from mino_nexus.resources.node_registry import get_registry, matches_dispatch_instance
     from mino_nexus.resources.scout_record_store import for_node, TERMINAL
     record = for_node(session_id, node_id)
     if record and record["status"] in TERMINAL:
@@ -190,10 +197,14 @@ def _require(node_id: str, params: dict[str, Any]) -> ScriptAdmission:
     from mino_nexus.contract.execution.device import is_physical_platform
     from mino_nexus.resources.access_scope import is_physical_device
 
+    context = (record or {}).get("context") or {}
+    if node is not None and not matches_dispatch_instance(node, context.get("host_instance_id") or admission.host_instance_id,
+                                                           context.get("slot_generation", admission.slot_generation)):
+        raise PermissionError("slot_callback_instance_replaced")
     node_devices = getattr(node, "devices", None)
     live_dev = node_devices.get(admission.sn) if isinstance(node_devices, dict) else None
     is_virtual = str(getattr(live_dev, "device_kind", "") or "") == "virtual_slot"
-    physical = (not is_virtual) and (is_physical_platform(admission.platform) or is_physical_device(admission.sn))
+    physical = not is_virtual and (is_physical_platform(live_dev.platform) if live_dev else is_physical_device(admission.sn))
     if (node is None or str(node.node_id) != str(node_id or "")
             or (not physical and node.owner_user_id != admission.owner_user_id)):
         raise PermissionError(reason or "设备所在节点已变化")

@@ -102,7 +102,7 @@ def ui_devices(
         secrets = lock_password_public(sn)
         persisted = get_device(sn) or {}
         platform = str(row.get("platform") or persisted.get("platform") or "")
-        physical = is_physical_platform(platform)
+        physical = is_physical_platform(platform, row.get("device_kind") or persisted.get("device_kind"))
         # 实体手机插在电脑上就对所有登录用户可见，不按账号归属过滤。
         owner_id = "" if physical else device_owner_id(
             sn, str(row.get("node_id") or persisted.get("current_scout_id") or ""))
@@ -127,6 +127,7 @@ def ui_devices(
             "current_scout_id": row.get("node_id") or persisted.get("current_scout_id") or "",
             "node_alive": bool(row.get("node_alive")),
             "node_draining": bool(row.get("node_draining")),
+            "admission_blocker": row.get("admission_blocker") or "",
             "slot_managed": bool(row.get("slot_managed")),
             "slot_generation": int(row.get("slot_generation") or 0),
             "host_instance_id": str(row.get("host_instance_id") or ""),
@@ -140,7 +141,7 @@ def ui_devices(
         sn = str(persisted.get("sn") or "")
         if not sn or sn in seen:
             continue
-        physical = is_physical_platform(str(persisted.get("platform") or persisted.get("type") or ""))
+        physical = is_physical_platform(str(persisted.get("platform") or persisted.get("type") or ""), persisted.get("device_kind"))
         if uid and not physical and device_owner_id(sn) != uid:
             continue
         node_id = str(persisted.get("current_scout_id") or "")
@@ -185,7 +186,7 @@ def _isolation_index() -> dict[str, dict[str, str]]:
 def _offline_device_row(persisted: dict[str, Any], *, node_alive: bool = False, node_name: str = "") -> dict[str, Any]:
     row = public_device(persisted)
     from mino_nexus.resources.access_scope import device_owner_id
-    physical = is_physical_platform(str(row.get("platform") or row.get("type") or ""))
+    physical = is_physical_platform(str(row.get("platform") or row.get("type") or ""), row.get("device_kind"))
     owner_id = "" if physical else device_owner_id(
         str(row.get("sn") or ""), str(row.get("current_scout_id") or ""))
     owner_name = "" if physical else _resolve_owner(owner_id, row.get("owner_name") or "")

@@ -48,7 +48,7 @@ def _full_guide() -> dict[str, Any]:
         "formal_sheet_writeback": "外部回写由 Agent 的官方原生 skill 执行；仅回写已正式判定条目，source_write_receipt 登记原写入与回读哈希。未知写先用原生工具只读核对；Nexus 不执行远端读写。",
         "context_budget": "每会话一次 brief guide，按需 full；续接只读原 task/workflow 的摘要与游标增量，不重复全量日志和技能。429 按等待提示退避，持续限流保留任务并报告，禁止重放写操作。",
         "agent_execution": {
-            "tools": ["agent_task_start", "agent_task_event", "agent_task_heartbeat", "agent_task_question",
+            "tools": ["agent_task_start", "agent_task_event", "agent_task_resume", "agent_task_heartbeat", "agent_task_question",
                       "agent_task_answer", "agent_task_acknowledge", "agent_task_reconfigure", "agent_task_unlink", "agent_task_link", "agent_task_target", "agent_task_get", "agent_task_events", "agent_task_list"],
             "contract": "按请求分层：普通研发/只读诊断（Tier 0）与单步 debug_case/debug_case_execute 探查（Tier 1）免建看板直接执行（debug 不得宣称正式 PASS）；正式多步 QA/批跑（Tier 2）调用 agent_task_start(include_readiness=true) 一次完成建看板与就绪快照，在后续进度或回复中自然附带 board_url（空地址报告未配置），同轮直接绑定工作流并推进，无需额外 startup_delivered 往返。上报 phase/summary/next_action/scope/environment。已有真实需求 ID 时用 agent_task_target 挂载应用/端/环境节点；后续正式 Mino 工具带 agent_task_id。用例与已实现脚本固定版本已确认且只要求执行时传 intent='execute_only'，activity_plan 只列 execution 阶段。客户端本地分析、写文件与其他工具不可见，必须显式 event 和实际心跳。",
             "help": "question 立即登记问题；get 读取 answers 后 acknowledge，答案已读取不等于问题解决。Nexus 内置助手问题走原 request/revision 续接；外部 Agent 不可由服务端擅自唤醒。",

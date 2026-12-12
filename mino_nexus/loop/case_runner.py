@@ -35,6 +35,7 @@ def _pick_online_sns() -> list[str]:
         for d in ui_devices.ui_devices()
         if (
             d.get("status") == "online"
+            and not d.get("admission_blocker")
             and not d.get("node_draining")
             and not d.get("session_invalidation_pending")
             and d.get("sn")
@@ -465,6 +466,7 @@ def run_cases(
         "requested_sn": requested_sn,
         "requested_sns": requested_sns,
         "requested_device_targets": requested_sns,
+        **({"requested_pool_tags": clean_pool_tags} if clean_pool_tags else {}),
         "coverage": cov,
         "platform": task_platform,
         "platforms_by_sn": platforms_by_sn,

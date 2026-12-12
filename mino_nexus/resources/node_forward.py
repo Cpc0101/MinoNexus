@@ -26,7 +26,7 @@ from typing import Any
 from mino_nexus.core import protocol as P
 from mino_nexus.core.async_util import run_sync as _run_sync
 from mino_nexus.core.log import SLog
-from mino_nexus.resources.node_registry import get_registry
+from mino_nexus.resources.node_registry import ADMISSION_REASONS, get_registry, new_work_blocker
 
 TAG = "Forward"
 
@@ -63,6 +63,8 @@ def is_package_cap(capability_id: str) -> bool:
 
 _INFLIGHT_FORWARD_CAPS = frozenset({
     "record.status",
+    "record.wait",
+    "record.resource_status",
     "record.events",
     "record.artifact",
     "record.manifest",
@@ -71,6 +73,11 @@ _INFLIGHT_FORWARD_CAPS = frozenset({
     "defect.status",
     "write_stop_status",
     "debug.capabilities",
+    "debug.status",
+    "debug.wait",
+    "debug.cancel",
+    "debug.close",
+    "cancel_run",
 })
 
 
@@ -103,12 +110,17 @@ def resolve_target(sn: str, node_id: str, *, allow_draining: bool = False):
         resolve_fn = getattr(reg, "resolve_inflight", reg.resolve) if allow_draining else reg.resolve
         node, reason = resolve_fn(physical_sn)
         if node is None:
-            raise ForwardError(OFFLINE_DEVICE if "未登记" in reason else OFFLINE_NODE, reason)
+            raise ForwardError(OFFLINE_DEVICE if "未登记" in reason or ADMISSION_REASONS["channel_offline"] in reason else OFFLINE_NODE, reason)
+        if node_id and node.node_id != node_id:
+            raise ForwardError("device_target_changed", "设备已不在指定的节点上")
         return node, physical_sn, identity
     if node_id:
         node = reg.get_node(node_id)
         if node is None or not node.alive or node.send is None:
             raise ForwardError(OFFLINE_NODE, f"节点 {node_id} 不在线")
+        blocker = new_work_blocker(node)
+        if blocker and (not allow_draining or blocker == "node_shutting_down"):
+            raise ForwardError(OFFLINE_NODE, ADMISSION_REASONS[blocker])
         return node, "", identity
     raise ForwardError(OFFLINE_UNKNOWN)
 
@@ -118,6 +130,8 @@ def require_owner(node: Any, user_id: str, *, sn: str = "") -> None:
     from mino_nexus.contract.execution.device import is_physical_platform
     from mino_nexus.resources.access_scope import node_owner_id
 
+    if not user_id:
+        raise ForwardError("authentication_required", "请先登录", status=401)
     device = node.devices.get(sn) if sn and getattr(node, "devices", None) else None
     if device is not None and is_physical_platform(device.platform) and str(getattr(device, "device_kind", "") or "") != "virtual_slot":
         return
@@ -340,28 +354,25 @@ def forward_sync(*, user_id: str = "", **kwargs: Any) -> dict[str, Any]:
     raise ForwardError("target_unresolved", "当前线程已有事件循环：请直接用 forward_async", status=500)
 
 
-def resolve_async(*, sn: str = "", node_id: str = "", user_id: str = "") -> dict[str, Any]:
-    """只查目标落在哪个节点、是否在线，不执行。"""
-    allow_draining = cap in _INFLIGHT_FORWARD_CAPS
-    node, physical_sn, identity = resolve_target(
-        str(sn or "").strip(), str(node_id or "").strip(), allow_draining=allow_draining
-    )
-    require_owner(node, user_id, sn=physical_sn)
+def resolve_sync(*, sn: str = "", node_id: str = "", user_id: str = "") -> dict[str, Any]:
+    """只读寻址不派单，不需要经过 WebSocket 事件循环。"""
+    from mino_nexus.platform.identity import execution_user
+    from mino_nexus.resources.ui_devices import device_channels_online
+    with execution_user(user_id):
+        node, physical_sn, identity = resolve_target(str(sn or "").strip(), str(node_id or "").strip(), allow_draining=True)
+        require_owner(node, user_id, sn=physical_sn)
+    dev = node.devices.get(physical_sn) if physical_sn else None
+    blocker = new_work_blocker(node)
+    if not blocker and physical_sn and (dev is None or not device_channels_online(dev.channels)):
+        blocker = "channel_offline"
     host = getattr(node, "host", {}) or {}
     platform = str(host.get("os") or "") if isinstance(host, dict) else ""
     return {**identity, "node_id": node.node_id, "online": bool(node.alive),
+            "dispatch_ready": not blocker, "blocking_code": blocker,
             "platform": platform
-                        or str(getattr(node.devices.get(physical_sn) if physical_sn else None, "platform", "") or "")}
+                        or str(getattr(dev, "platform", "") or "")}
 
 
-def resolve_sync(*, user_id: str = "", sn: str = "", node_id: str = "") -> dict[str, Any]:
-    try:
-        import asyncio
-
-        asyncio.get_running_loop()
-    except RuntimeError:
-        from mino_nexus.platform.identity import execution_user
-
-        with execution_user(user_id):
-            return _run_sync(resolve_async(user_id=user_id, sn=sn, node_id=node_id))
-    raise ForwardError("target_unresolved", "当前线程已有事件循环：请直接用 resolve_async", status=500)
+async def resolve_async(*, user_id: str = "", sn: str = "", node_id: str = "") -> dict[str, Any]:
+    import asyncio
+    return await asyncio.to_thread(resolve_sync, user_id=user_id, sn=sn, node_id=node_id)

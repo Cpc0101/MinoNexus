@@ -38,9 +38,13 @@ HEARTBEAT_INTERVAL_SEC = 15
 INBOUND_CALLBACK_TIMEOUT_SEC = 30.0
 CONNECTION_DRAIN_TIMEOUT_SEC = 5.0
 MAX_PENDING_REQUESTS = 256
+LATE_RECEIPT_WINDOW_SEC = 900
+MAX_LATE_IDENTITIES = 512
 
 # 协议 §1
 MAX_FRAME_BYTES = 32 * 1024 * 1024
+MAX_PENDING_HEARTBEAT_DEVICES = 4096
+MAX_PENDING_DEVICE_BYTES = MAX_FRAME_BYTES
 
 _seq = 0
 
@@ -53,6 +57,46 @@ def _msg_id() -> str:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat()
+
+
+class _HeartbeatBatch:
+    """One generation's latest snapshot and the last complete manifest for each changed SN."""
+
+    def __init__(self, binding: dict):
+        self.binding = binding
+        self.latest: P.Heartbeat | None = None
+        self.devices: dict[str, tuple[P.DeviceManifest, int]] = {}
+        self.device_bytes = 0
+
+    def add(self, incoming: P.Heartbeat) -> None:
+        # Enforce the identity constraint before folding; duplicates within a wire
+        # frame are invalid, while a later frame may legitimately update that SN.
+        seen = set()
+        for device in incoming.device_delta:
+            if not isinstance(device.sn, str) or not device.sn or device.sn in seen:
+                raise ValueError("device_identity_invalid")
+            seen.add(device.sn)
+            old = self.devices.get(device.sn)
+            if old is None and len(self.devices) >= MAX_PENDING_HEARTBEAT_DEVICES:
+                raise OverflowError("device_delta_count")
+            size = len(json.dumps(device, default=vars, ensure_ascii=True, separators=(",", ":")))
+            self.device_bytes += size - (old[1] if old is not None else 0)
+            if self.device_bytes > MAX_PENDING_DEVICE_BYTES:
+                raise OverflowError("device_delta_bytes")
+            self.devices[device.sn] = device, size
+
+        if (prev := self.latest) is not None:
+            incoming = dataclasses.replace(
+                incoming,
+                plugins=incoming.plugins if incoming.plugins is not None else prev.plugins,
+                node_state=incoming.node_state or prev.node_state,
+                image_digest=incoming.image_digest or prev.image_digest,
+            )
+        self.latest = dataclasses.replace(incoming, device_delta=[])
+
+    def take(self):
+        assert self.latest is not None
+        return dataclasses.replace(self.latest, device_delta=[d for d, _ in self.devices.values()]), self.binding
 
 
 class NodeConnection:
@@ -74,7 +118,7 @@ class NodeConnection:
         self._callback_workers: set[asyncio.Task] = set()
         self._disconnect_task: asyncio.Task | None = None
         self._heartbeat_task: asyncio.Task | None = None
-        self._pending_heartbeat: tuple | None = None
+        self._pending_heartbeat: _HeartbeatBatch | None = None
         self._closed = False
 
     # ---------------- 对外：发请求等应答 ----------------
@@ -124,8 +168,7 @@ class NodeConnection:
                 "sn": payload.sn, "capability_id": payload.capability_id, "node_id": self.node_id,
                 "owner_user_id": getattr(node, "owner_user_id", ""),
                 "scout_process_generation": getattr(node, "scout_process_generation", ""),
-                "node_connection_generation": getattr(node, "node_connection_generation", ""),
-                "expires": time.monotonic() + 900}
+                "node_connection_generation": getattr(node, "node_connection_generation", "")}
             if payload.capability_id == "write_stop_status":
                 from copy import deepcopy
                 identity["action_ref"] = deepcopy(payload.params.get("action_ref"))
@@ -146,15 +189,23 @@ class NodeConnection:
             return None
         finally:
             self._waiters.pop(env.msg_id, None)
-            self._request_identities.pop(env.msg_id, None)
             if not fut.done():
                 fut.cancel()
-            # A failed/cancelled send can already have reached the Scout.
-            if identity is not None and fut.cancelled():
-                self._expired_requests[env.msg_id] = identity
-                while self._expired_requests and (len(self._expired_requests) > 512
-                        or next(iter(self._expired_requests.values()))["expires"] < time.monotonic()):
-                    self._expired_requests.popitem(last=False)
+            if fut.cancelled():
+                self._retain_late_identity(env.msg_id)
+            else:
+                self._request_identities.pop(env.msg_id, None)
+
+    def _retain_late_identity(self, receipt_id):
+        # End of waiting, not original send time, starts the reconciliation window.
+        identity = self._request_identities.pop(receipt_id, None)
+        if identity is not None:
+            now = time.monotonic()
+            identity["expires"] = now + LATE_RECEIPT_WINDOW_SEC
+            self._expired_requests[receipt_id] = identity
+            while self._expired_requests and (len(self._expired_requests) > MAX_LATE_IDENTITIES
+                    or next(iter(self._expired_requests.values()))["expires"] < now):
+                self._expired_requests.popitem(last=False)
 
     def _is_current(self):
         if self._closed:
@@ -201,7 +252,8 @@ class NodeConnection:
                 return
             # 任意已验证的上行帧都证明连接还活着。Scout 的心跳线程可能被设备
             # 探测拖慢，但 RESULT / 框架事件仍在流动，不能因此判节点离线。
-            get_registry().note_seen(self.node_id, send=self.request)
+            if env.type is not P.MsgType.HEARTBEAT:
+                get_registry().note_seen(self.node_id, send=self.request)
 
         # RESULT 是应答，交给等待者
         if env.type is P.MsgType.RESULT:
@@ -210,11 +262,14 @@ class NodeConnection:
             if identity is not None and (env.payload.run_id, env.payload.step_idx) != (identity["run_id"], identity["step_idx"]):
                 SLog.w(TAG, f"[{self.node_id}] RESULT 动作身份不匹配，保留原等待者")
                 return
-            fut = self._waiters.pop(receipt_id, None)
-            if fut is None or fut.done():
-                if identity is not None and identity["expires"] >= time.monotonic() and receipt_id not in self._reconciling:
+            fut = self._waiters.get(receipt_id)
+            if fut is None or fut.cancelled():
+                # A cancelled future may be observed before request()'s finally runs.
+                self._retain_late_identity(receipt_id)
+                late = self._expired_requests.get(receipt_id)
+                if late is not None and late["expires"] >= time.monotonic() and receipt_id not in self._reconciling:
                     self._reconciling.add(receipt_id)
-                    task = asyncio.create_task(self._record_late_result(identity, env.payload, receipt_id))
+                    task = asyncio.create_task(self._record_late_result(late, env.payload, receipt_id))
                     self._late_tasks.add(task)
                     task.add_done_callback(self._late_tasks.discard)
                 else:
@@ -243,30 +298,50 @@ class NodeConnection:
                     from mino_nexus.core.wait_signals import signals
                     signals.publish(("node", self.node_id))
         elif env.type is P.MsgType.HEARTBEAT:
-            if env.payload.node_id != self.node_id:
+            incoming = env.payload
+            if incoming.node_id != self.node_id:
                 return
             binding = self._binding(live)
-            incoming = env.payload
-            if self._pending_heartbeat is not None:
-                prev_hb, _ = self._pending_heartbeat
-                merged_devices = {d.sn: d for d in (prev_hb.device_delta or [])}
-                for dev in (incoming.device_delta or []):
-                    merged_devices[dev.sn] = dev
-                incoming = dataclasses.replace(
-                    incoming,
-                    device_delta=list(merged_devices.values()),
-                    plugins=incoming.plugins if incoming.plugins is not None else prev_hb.plugins,
-                    plugins_ready=incoming.plugins_ready if incoming.plugins_ready is not None else prev_hb.plugins_ready,
-                    runtime_capabilities=(incoming.runtime_capabilities
-                                          if incoming.runtime_capabilities is not None else prev_hb.runtime_capabilities),
-                    executors=incoming.executors if incoming.executors is not None else prev_hb.executors,
-                    node_state=incoming.node_state or prev_hb.node_state,
-                    slot_managed=bool(incoming.slot_managed or prev_hb.slot_managed),
-                    slot_generation=incoming.slot_generation or prev_hb.slot_generation,
-                    host_instance_id=incoming.host_instance_id or prev_hb.host_instance_id,
-                    image_digest=incoming.image_digest or prev_hb.image_digest,
-                )
-            self._pending_heartbeat = (incoming, binding)
+            # Check each wire frame *before* merging it. Otherwise a later valid
+            # epoch could inadvertently authenticate an older frame's device delta.
+            for reported, expected in ((incoming.node_connection_generation, binding["connection_generation"]),
+                                       (incoming.scout_process_generation, binding["process_generation"])):
+                if (reported and reported != expected) or (incoming.execution_binding_version == 1 and not reported):
+                    return
+            if (type(incoming.slot_managed) is not bool or incoming.slot_managed != live.slot_managed
+                    or type(incoming.slot_generation) is not int or incoming.slot_generation != live.slot_generation
+                    or live.slot_managed and incoming.host_instance_id != live.host_instance_id):
+                await self.close_transport(code=1008, reason="slot_identity_changed_requires_registration")
+                return
+            if type(incoming.executor_snapshot_version) is not int or incoming.executor_snapshot_version != 1 or incoming.executors is None:
+                await self.close_transport(code=1008, reason="executor_snapshot_version_required")
+                return
+            # Validate the capability declaration from each original frame, not
+            # one synthesized from an older revision and a newer executor list.
+            # Device identities have a separate count/byte budget in the batch.
+            from mino_nexus.core.platform_contract import PlatformContractError, validate_platform_announcement
+            try:
+                validate_platform_announcement(dataclasses.replace(incoming, device_delta=[]), fallback_host=live.host)
+            except (ValueError, TypeError, AttributeError) as exc:
+                reason = exc.code if isinstance(exc, PlatformContractError) else "heartbeat_contract_invalid"
+                await self.close_transport(code=1008, reason=reason)
+                return
+            if incoming.host and incoming.host.get("os") != live.host.get("os"):
+                await self.close_transport(code=1008, reason="host_os_changed_requires_registration")
+                return
+            if self._pending_heartbeat is None or self._pending_heartbeat.binding != binding:
+                self._pending_heartbeat = _HeartbeatBatch(binding)
+            try:
+                self._pending_heartbeat.add(incoming)
+            except OverflowError:
+                # REGISTER after reconnect supplies a full manifest. Never silently
+                # evict a tombstone and leave an unplugged device routable.
+                await self.close_transport(code=1013, reason="device_delta_capacity_reregister")
+                return
+            except ValueError:
+                await self.close_transport(code=1008, reason="device_identity_invalid")
+                return
+            reg.note_seen(self.node_id, send=self.request)
             if self._heartbeat_task is None or self._heartbeat_task.done():
                 self._heartbeat_task = asyncio.create_task(self._dispatch_heartbeats())
                 self._heartbeat_task.add_done_callback(self._worker_done)
@@ -296,7 +371,7 @@ class NodeConnection:
     async def _dispatch_heartbeats(self) -> None:
         from mino_nexus.core.callback_scope import bind_callback_scope, require_callback_current
         while self._pending_heartbeat is not None and not self._closed:
-            heartbeat, binding = self._pending_heartbeat
+            heartbeat, binding = self._pending_heartbeat.take()
             self._pending_heartbeat = None
             revoked = threading.Event()
             deadline = time.monotonic() + INBOUND_CALLBACK_TIMEOUT_SEC
@@ -537,12 +612,15 @@ class NodeConnection:
         if not self._closed:
             await self._writer.send(json.dumps(P.dumps(env), ensure_ascii=False), current=self._is_current)
 
-    async def _reply(self, req_env: P.Envelope, payload: Any) -> None:
+    async def _reply(self, req_env: P.Envelope, payload: P.Registered) -> None:
         env = P.Envelope(
             type=P.MsgType.REGISTERED, msg_id=_msg_id(), ts=_now_iso(),
             payload=payload, reply_to=req_env.msg_id,
         )
-        await self._writer.send(json.dumps(P.dumps(env), ensure_ascii=False), current=self._is_current)
+        # A rejected applicant was never the registry's current connection. Send
+        # its negative ACK on its own socket; all positive ACKs stay epoch-fenced.
+        current = self._is_current if payload.accepted else None
+        await self._writer.send(json.dumps(P.dumps(env), ensure_ascii=False), current=current)
 
     def _disconnect(self) -> None:
         if self.node_id:

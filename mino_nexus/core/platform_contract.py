@@ -292,5 +292,5 @@ def covered_platforms(document: dict) -> frozenset[str]:
 
 def channel_connected(value) -> bool:
     """Shared interpretation of current Scout channel states."""
-    state = value.get("state", "") if isinstance(value, dict) else value
+    state = (value.get("state") or value.get("status")) if isinstance(value, dict) else value
     return isinstance(state, str) and state.strip().lower() in {"connected", "online", "available", "authenticated"}

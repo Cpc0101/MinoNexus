@@ -684,7 +684,8 @@ async def mcp_post(request: Request, authorization: str = Header(default="")):
     session = request.headers.get(mcp_sessions.HEADER)
     if session is not None:
         try:
-            valid_session = not probe and await asyncio.to_thread(mcp_sessions.matches, session, uid, grant)
+            valid_session = not probe and await _AUTH_WORKERS.run(
+                mcp_sessions.matches, session, uid, grant, timeout=10, label="session-check")
         except (OSError, RuntimeError, ValueError):
             return _session_unavailable()
         if not valid_session:
@@ -723,7 +724,8 @@ async def mcp_post(request: Request, authorization: str = Header(default="")):
     headers = {}
     if initialized:
         try:
-            headers[mcp_sessions.HEADER] = session or await asyncio.to_thread(mcp_sessions.issue, uid, grant)
+            headers[mcp_sessions.HEADER] = session or await _AUTH_WORKERS.run(
+                mcp_sessions.issue, uid, grant, timeout=10, label="session-issue")
         except (OSError, RuntimeError, ValueError):
             # Only a purely initializing response can truthfully say no operation
             # started; batched calls may already have returned their own receipts.

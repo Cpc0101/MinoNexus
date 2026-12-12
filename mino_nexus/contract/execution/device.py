@@ -29,6 +29,6 @@ def is_per_node_web_sn(sn: str = "") -> bool:
 PHYSICAL_PLATFORMS = frozenset({"android", "ios", "adb", "wda"})
 
 
-def is_physical_platform(platform: str) -> bool:
+def is_physical_platform(platform: str, device_kind: str = "") -> bool:
     """Android / iOS 实体设备（含旧协议里 `adb` / `wda` 别名）。"""
-    return str(platform or "").strip().lower() in PHYSICAL_PLATFORMS
+    return device_kind != "virtual_slot" and str(platform or "").strip().lower() in PHYSICAL_PLATFORMS

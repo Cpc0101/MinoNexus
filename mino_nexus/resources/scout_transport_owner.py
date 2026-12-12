@@ -41,10 +41,15 @@ def record_platform(record: dict[str, Any]) -> str:
 
 
 def is_physical_record(record: dict[str, Any], node: Any = None) -> bool:
-    """实体手机记录：平台已知按平台判定，平台缺失时按落盘的设备事实判定。"""
+    """实体手机可换线路 owner；仅凭 Android/iOS 平台不能排除托管虚拟槽位。"""
     platform = record_platform(record)
-    if platform:
-        return is_physical_platform(platform)
+    if platform and not is_physical_platform(platform):
+        return False
+    if (record.get("context") or {}).get("device_kind") == "virtual_slot":
+        return False
+    device = (getattr(node, "devices", {}) or {}).get(record.get("sn"))
+    if device is not None:
+        return is_physical_platform(getattr(device, "platform", ""), getattr(device, "device_kind", ""))
     sn = _text(record.get("sn")).strip()
     if not sn:
         return False
