@@ -49,6 +49,20 @@ def _bearer_token(username: str, password: str, scope: str) -> str:
     return token
 
 
+def _list_tags(token: str) -> list[str]:
+    tags: list[str] = []
+    url = f"{REGISTRY}/v2/{REPO}/tags/list?n=1000"
+    while url:
+        status, headers, body = _request(url, headers={"Authorization": f"Bearer {token}"})
+        if status != 200:
+            raise RuntimeError(f"Unable to list TCR tags (HTTP {status}): {body.decode(errors='replace')[:300]}")
+        tags.extend(json.loads(body.decode()).get("tags") or [])
+        link = next((v for k, v in headers.items() if k.lower() == "link"), "")
+        match = re.search(r'<([^>]+)>;\s*rel="next"', link)
+        url = urllib.parse.urljoin(REGISTRY, match.group(1)) if match else ""
+    return tags
+
+
 def _sort_key(tag: str):
     match = SEMVER_TAG.match(tag)
     if match:
@@ -88,15 +102,7 @@ def main() -> int:
         print("Unable to obtain TCR bearer token.", file=sys.stderr)
         return 1
 
-    status, _, body = _request(
-        f"{REGISTRY}/v2/{REPO}/tags/list",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    if status != 200:
-        print(f"Unable to list TCR tags (HTTP {status}): {body.decode(errors='replace')[:300]}", file=sys.stderr)
-        return 1
-
-    tags = json.loads(body.decode()).get("tags") or []
+    tags = _list_tags(token)
     print(f"TCR repository {REPO} currently has {len(tags)} tags (threshold={THRESHOLD}, keep={KEEP}).")
     if len(tags) < THRESHOLD:
         return 0
@@ -111,7 +117,7 @@ def main() -> int:
     protected_digests = {d for d in (_manifest_digest(token, t) for t in keep_tags) if d}
 
     deleted = 0
-    for tag in prune_tags:
+    for idx, tag in enumerate(prune_tags):
         digest = _manifest_digest(token, tag)
         if not digest or digest in protected_digests:
             continue
@@ -120,20 +126,37 @@ def main() -> int:
             method="DELETE",
             headers={"Authorization": f"Bearer {token}", "Accept": ACCEPT_MANIFEST},
         )
-        if code in (200, 202, 404):
+        if idx == 0:
+            print(f"First DELETE by digest {tag} -> HTTP {code}: {resp.decode(errors='replace')[:200]}")
+        if code in (200, 202):
             deleted += 1
         else:
-            detail = resp.decode(errors="replace")[:300]
-            print(f"TCR Registry v2 DELETE failed for {tag} ({digest}): HTTP {code}: {detail}", file=sys.stderr)
-            if len(tags) - deleted >= 100:
+            # Some registries only delete tag references by tag name rather than digest.
+            code_tag, _, resp_tag = _request(
+                f"{REGISTRY}/v2/{REPO}/manifests/{urllib.parse.quote(tag, safe='')}",
+                method="DELETE",
+                headers={"Authorization": f"Bearer {token}", "Accept": ACCEPT_MANIFEST},
+            )
+            if idx == 0:
+                print(f"First DELETE by tag {tag} -> HTTP {code_tag}: {resp_tag.decode(errors='replace')[:200]}")
+            if code_tag in (200, 202):
+                deleted += 1
+            else:
                 print(
-                    "Repository is still at the 100-tag Personal Edition cap; delete old tags in Tencent Cloud TCR Console.",
+                    f"TCR Registry v2 DELETE unsupported/failed (digest HTTP {code}, tag HTTP {code_tag}).",
                     file=sys.stderr,
                 )
-                return 1
-            break
+                break
 
-    print(f"Pruned {deleted} old TCR manifests; estimated remaining tags: {len(tags) - deleted}.")
+    after_tags = _list_tags(token)
+    print(f"Deleted={deleted}; actual remaining TCR tags={len(after_tags)} (before={len(tags)}).")
+    if len(after_tags) >= 100:
+        print(
+            "TCR repository is still at the 100-tag Personal Edition limit; "
+            "prune old tags in Tencent Cloud TCR Console or via Tencent Cloud DeleteImagePersonal API.",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
