@@ -44,12 +44,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Prune old TCR tags before build
-        env:
-          TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
-          TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
-        run: python3 .github/scripts/prune-tcr-tags.py
-
       - name: Trigger CNB image build
         env:
           CNB_API_TOKEN: ${{ secrets.CNB_API_TOKEN }}
