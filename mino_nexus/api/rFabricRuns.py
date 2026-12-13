@@ -14,7 +14,7 @@ from mino_nexus.core.http_util import bearer, ok
 from mino_nexus.core.url_norm import canonical_origin
 from mino_nexus.loop import fabric_dispatch
 from mino_nexus.platform import auth_store
-from mino_nexus.resources import artifact_store, ccg_fabric, s3_store
+from mino_nexus.resources import artifact_store, ccg_fabric, project_store, s3_store
 
 router = APIRouter(prefix=fabric_dispatch.FABRIC_PREFIX, tags=["FabricRuns"])
 
@@ -22,19 +22,25 @@ router = APIRouter(prefix=fabric_dispatch.FABRIC_PREFIX, tags=["FabricRuns"])
 class FabricRunCreateRequest(BaseModel):
     client_request_id: str
     project_id: str = ""
-    repo_url: str
+    app_id: str | None = None
+    env_name: str | None = None
+    repo_url: str = ""
     revision: str = Field(pattern=fabric_dispatch.REVISION_PATTERN)
     platform: str
     device_id: str
     cases: list[Annotated[str, Field(pattern=fabric_dispatch.CASE_PATTERN)]] = Field(min_length=1, max_length=64)
     base_url: str | None = None
     bundle_id: str | None = None
+    account_id: str | None = None
     parent_run_id: str | None = None
     timeout_seconds: int = Field(default=3600, gt=0)
+    notify_lark: bool = True
 
     @field_validator("repo_url")
     @classmethod
     def validate_repo(cls, value: str) -> str:
+        if not value:
+            return ""
         return fabric_dispatch.validate_repo_url(value)
 
 
@@ -65,15 +71,35 @@ def list_devices(_sess: dict = Depends(current_session)):
     return ok({"enabled": enabled, "devices": devices})
 
 
+@router.get("/project-defaults")
+def get_project_defaults(
+    project_id: str = Query(..., min_length=1),
+    app_id: str = Query(default=""),
+    sess: dict = Depends(current_session),
+):
+    pid = project_id.strip()
+    require_project_write(pid, sess)
+    return ok(fabric_dispatch.project_defaults(pid, app_id.strip(), str(sess["user_id"])))
+
+
 @router.post("/runs")
 def create_run(body: FabricRunCreateRequest, request: Request, sess: dict = Depends(current_session)):
-    if body.project_id.strip():
-        require_project_write(body.project_id.strip(), sess)
+    payload = body.model_dump()
+    pid = str(payload.get("project_id") or "").strip()
+    aid = str(payload.get("app_id") or "").strip()
+    if not pid and aid:
+        app = project_store.find_app(aid)
+        if not app or not str(app.get("project_id") or "").strip():
+            raise HTTPException(404, detail="Project not found")
+        pid = str(app["project_id"]).strip()
+        payload["project_id"] = pid
+    if pid:
+        require_project_write(pid, sess)
     configured = (os.environ.get("MINO_NEXUS_PUBLIC_URL") or os.environ.get("MINO_PUBLIC_URL") or "").strip()
     origin = canonical_origin(configured or str(request.base_url.replace(path="/")))
     public_base_url = origin + request.scope.get("root_path", "") if origin else ""
     try:
-        run = fabric_dispatch.start_run(str(sess["user_id"]), body.model_dump(), public_base_url)
+        run = fabric_dispatch.start_run(str(sess["user_id"]), payload, public_base_url)
     except fabric_dispatch.RunConflict as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -84,8 +110,12 @@ def create_run(body: FabricRunCreateRequest, request: Request, sess: dict = Depe
 
 
 @router.get("/runs")
-def list_runs(project_id: str | None = None, sess: dict = Depends(current_session)):
-    return ok({"runs": fabric_run_store.list_runs(str(sess["user_id"]), project_id)})
+def list_runs(
+    project_id: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=200),
+    sess: dict = Depends(current_session),
+):
+    return ok({"runs": fabric_run_store.list_runs(str(sess["user_id"]), project_id, limit=limit)})
 
 
 @router.get("/runs/{run_id}")

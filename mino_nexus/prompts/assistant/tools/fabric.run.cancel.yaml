@@ -1,0 +1,23 @@
+id: fabric.run.cancel
+title: "Cancel a Fabric run"
+description: "Safely cancel an in-flight CCG Fabric test run without deleting records."
+route: POST /fabric/runs/{run_id}/cancel
+risk: write
+async: false
+params_schema:
+  type: object
+  properties:
+    run_id:
+      type: string
+      description: "Fabric run ID to cancel."
+  required:
+  - run_id
+param_resolvers: {}
+result_pick:
+- data.run
+- data
+card: answer
+surfaces:
+- im
+- mcp
+enabled: true

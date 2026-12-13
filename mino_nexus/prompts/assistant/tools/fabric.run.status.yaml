@@ -1,0 +1,23 @@
+id: fabric.run.status
+title: "Get Fabric run status"
+description: "Return detailed status, summary, results, and artifact metadata with download URLs for a CCG Fabric run."
+route: GET /fabric/runs/{run_id}
+risk: read
+async: false
+params_schema:
+  type: object
+  properties:
+    run_id:
+      type: string
+      description: "Fabric run ID returned by fabric_run or fabric_runs_list."
+  required:
+  - run_id
+param_resolvers: {}
+result_pick:
+- data.run
+- data
+card: answer
+surfaces:
+- im
+- mcp
+enabled: true

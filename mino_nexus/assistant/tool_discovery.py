@@ -54,6 +54,11 @@ SEARCH_TERMS = {
     'resource_account_create': 'resource account create add pool 补号 新增 账号',
     'project_list': 'project list workspace 项目 列表',
     'requirement_list': 'requirement list docs 需求 列表',
+    'fabric_devices': 'fabric devices ccg list android ios web 设备 列表',
+    'fabric_run': 'fabric run dispatch execute ccg test cases 执行 派单 跑批',
+    'fabric_run_status': 'fabric run status detail artifacts download 状态 详情 产物',
+    'fabric_runs_list': 'fabric runs list history recent 运行 列表 历史',
+    'fabric_run_cancel': 'fabric run cancel stop abort 取消 停止',
 }
 
 

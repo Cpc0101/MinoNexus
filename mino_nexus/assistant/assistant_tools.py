@@ -584,6 +584,19 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
         scope = str(context.get("assistant_mutation_scope") or "")
         if scope:
             args["operation_id"] = hashlib.sha256(scope.encode()).hexdigest()[:32]
+    if spec.get("id") == "fabric.run" and not str(args.get("client_request_id") or "").strip():
+        import hashlib
+        import uuid
+        scope = str(context.get("assistant_mutation_scope") or "")
+        args["client_request_id"] = (
+            "mcp-" + hashlib.sha256(scope.encode()).hexdigest()[:32]
+            if scope
+            else f"mcp-{uuid.uuid4().hex}"
+        )
+    if spec.get("id") in {"fabric.run.status", "fabric.run.cancel"} and args.get("run_id") is not None:
+        rid = str(args.get("run_id") or "")
+        if rid in {".", ".."} or re.search(r"[\\/?#%\x00-\x1f\x7f]", rid):
+            return ToolOutcome(ok=False, status=422, summary="run_id 格式无效", tool_id=str(spec.get("id") or ""), args=args)
     if spec.get("id") in {"scout.list", "scout.update", "scout.update_status", "scout.update_cancel", "scout.update_reconcile_unstarted", "scout.update_diagnostics"}:
         if set(args) - set(props):
             return ToolOutcome(ok=False, status=400, summary="Scout 工具含不支持的参数；更新须指定固定 release_tag/build_id，仅使用节点配置的发布源，不接受任意下载地址。", tool_id=str(spec["id"]))
@@ -716,6 +729,8 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
     if spec.get('id') == 'case.api':
         # 这个工具把 project_id 放在 body 里，而不是路径参数。
         rest = {key: value for key, value in args.items() if key in props and value not in (None, '')}
+    if str(spec.get("id") or "").startswith("fabric."):
+        rest = {key: value for key, value in args.items() if key in props and key not in names and value not in (None, "")}
     if spec.get("id") == "task.resource_recovery_commit":
         rest = {key: rest[key] for key in ("request_id", "expected_digest", "reason", "proofs") if key in rest}
     if spec.get("id") == "case.list":

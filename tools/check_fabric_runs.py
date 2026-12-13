@@ -410,6 +410,388 @@ def exercise(client, server, owner, outsider, project_id):
     return artifacts, token, run_id
 
 
+def check_schema_upgrade(root: Path):
+    """Verify ALTER TABLE upgrade from a legacy fabric_runs table on a disposable SQLite DB."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker
+    from mino_nexus.casework import fabric_run_store as store
+    from mino_nexus.core import database
+
+    legacy_db = root / "legacy-fabric.sqlite"
+    engine = create_engine(f"sqlite:///{legacy_db}")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE fabric_runs (
+                run_id TEXT PRIMARY KEY NOT NULL,
+                client_request_id TEXT NOT NULL,
+                request_digest TEXT NOT NULL,
+                owner_user_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                repo_url TEXT NOT NULL,
+                revision TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                cases_json TEXT NOT NULL,
+                base_url TEXT,
+                bundle_id TEXT,
+                parent_run_id TEXT,
+                status TEXT NOT NULL,
+                framework_status TEXT,
+                fabric_lease_id TEXT,
+                fabric_job_id TEXT,
+                upload_token_hash TEXT NOT NULL,
+                summary_json TEXT,
+                result_json TEXT,
+                error_message TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                finished_at TEXT,
+                UNIQUE (owner_user_id, client_request_id)
+            )
+        """))
+        conn.execute(text("""
+            INSERT INTO fabric_runs (
+                run_id, client_request_id, request_digest, owner_user_id, project_id,
+                repo_url, revision, platform, device_id, cases_json, status,
+                upload_token_hash, created_at, updated_at
+            ) VALUES (
+                'legacy-run', 'req-1', 'digest-1', 'owner-1', 'proj-1',
+                'https://example.test/legacy.git', :sha, 'android', 'dev-1',
+                '["c1"]', 'passed', 'hash-1', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00'
+            )
+        """), {"sha": "a" * 40})
+
+    try:
+        with patch.object(database, "engine", engine), patch.object(database, "SessionLocal", sessionmaker(bind=engine)):
+            upgraded = store.get_run("legacy-run")
+            assert upgraded is not None
+            assert upgraded["timeout_seconds"] == 3600
+            assert upgraded["app_id"] is None
+            assert upgraded["env_name"] is None
+            assert upgraded["account_id"] is None
+            assert upgraded["notify_lark"] is True
+            with engine.connect() as conn:
+                cols = {row[1] for row in conn.execute(text("PRAGMA table_info(fabric_runs)")).fetchall()}
+            assert {"timeout_seconds", "app_id", "env_name", "account_id", "notify_lark"} <= cols
+    finally:
+        engine.dispose()
+
+
+def exercise_p0_linkage_hooks_and_mcp(client, server, owner, outsider, actor, outsider_actor, linked_project_id):
+    """Verify project-defaults, account leasing/isolation, case writeback, Lark card, and 5 MCP tools."""
+    from sqlalchemy import text
+    from mino_nexus.assistant import store as assistant_store
+    from mino_nexus.casework import script_workspace
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.loop import fabric_dispatch
+    from mino_nexus.models.case import ProjectCase
+    from mino_nexus.resources import pool_account_store, project_env, project_store
+
+    app_row = project_store.create_app(
+        linked_project_id,
+        name="DemoApp",
+        platforms="android,ios,web",
+        owner=actor,
+    )
+    app_id = app_row["id"]
+    script_workspace.save_repo(linked_project_id, "https://example.test/bound-repo.git", branch="main")
+
+    env_doc = project_store.project_env(linked_project_id)
+    env_doc["profiles"]["test"]["web"]["base_url"] = "https://test.demo.example"
+    env_doc["profiles"]["pre"]["web"]["base_url"] = "https://pre.demo.example"
+    env_doc["profiles"]["test"]["ios"]["bundle"] = "com.demo.ios"
+    env_doc["profiles"]["test"]["android"]["package"] = "com.demo.android"
+    project_store.save_project_env(linked_project_id, env_doc)
+
+    saved_acc = project_env.save_one_test_account(
+        project_store.project_env(linked_project_id),
+        {
+            "display_name": "QA Alice",
+            "username": "qa_alice",
+            "password": "SuperSecretPassword!",
+            "otp": "998877",
+            "envs": ["test", "pre"],
+            "app_ids": [app_id],
+        },
+        project_id=linked_project_id,
+    )
+    account_id = saved_acc["id"]
+
+    with session_scope() as db:
+        db.add(ProjectCase(project_id=linked_project_id, case_id="case_one", name="Login flow", platform="web", extra={}))
+        db.add(ProjectCase(project_id=linked_project_id, case_id="case_two", name="Checkout flow", platform="web", extra={}))
+
+    # 1. GET /fabric/project-defaults
+    assert client.get("/fabric/project-defaults", params={"project_id": linked_project_id}).status_code == 401
+    assert client.get("/fabric/project-defaults", params={"project_id": linked_project_id}, headers=outsider).status_code == 404
+    defaults = data(client.get(
+        "/fabric/project-defaults",
+        params={"project_id": linked_project_id, "app_id": app_id},
+        headers=owner,
+    ))
+    assert defaults["project_id"] == linked_project_id
+    assert defaults["lark_configured"] is False
+    assert len(defaults["apps"]) == 1 and defaults["apps"][0]["id"] == app_id
+    assert defaults["apps"][0]["repo_url"] == "https://example.test/bound-repo.git"
+    assert defaults["apps"][0]["default_branch"] == "main"
+    assert defaults["apps"][0]["bundle_id"] in {"com.demo.ios", "com.demo.android"}
+    env_by_name = {item["name"]: item for item in defaults["environments"]}
+    assert env_by_name["test"]["base_url"] == "https://test.demo.example" and env_by_name["test"]["is_default"] is True
+    assert env_by_name["pre"]["base_url"] == "https://pre.demo.example" and env_by_name["pre"]["is_default"] is False
+    assert len(defaults["accounts"]) == 1
+    assert defaults["accounts"][0] == {"id": account_id, "label": "QA Alice", "env": "test", "status": "available"}
+    assert "SuperSecretPassword!" not in json.dumps(defaults) and "998877" not in json.dumps(defaults)
+    assert {c["case_id"] for c in defaults["cases"]} == {"case_one", "case_two"}
+
+    # 2. Defaults auto-resolution + account leasing + case coverage writeback + Lark notification
+    lark_requests: list[tuple[str, dict]] = []
+
+    class _MockLarkResp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self, *_args):
+            return b'{"code":0}'
+
+    def _fake_urlopen(req, **kwargs):
+        assert kwargs.get("timeout") == 8
+        lark_requests.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+        return _MockLarkResp()
+
+    with patch.dict(os.environ, {
+        "MINO_LARK_WEBHOOK_URL": "https://open.feishu.cn/open-apis/bot/v2/hook/fixture",
+        "MINO_WORKBENCH_PUBLIC_URL": "https://workbench.example.test",
+    }), patch.object(fabric_dispatch, "urlopen", side_effect=_fake_urlopen):
+        defaults_lark = data(client.get(
+            "/fabric/project-defaults", params={"project_id": linked_project_id}, headers=owner,
+        ))
+        assert defaults_lark["lark_configured"] is True
+
+        linked_run = data(client.post(RUNS, headers=owner, json={
+            "client_request_id": "linked-1",
+            "project_id": linked_project_id,
+            "app_id": app_id,
+            "env_name": "pre",
+            "revision": "12345678" * 5,
+            "platform": "web",
+            "device_id": "fixture-device",
+            "cases": ["case_one", "case_two"],
+            "account_id": account_id,
+            "notify_lark": True,
+        }))["run"]
+        assert linked_run["repo_url"] == "https://example.test/bound-repo.git"
+        assert linked_run["base_url"] == "https://pre.demo.example"
+        assert linked_run["app_id"] == app_id and linked_run["env_name"] == "pre"
+        assert linked_run["account_id"] == account_id and linked_run["notify_lark"] is True
+
+        # Verify credentials were passed ONLY to Fabric job env, NEVER persisted in fabric_runs DB
+        with server.lock:
+            job_req = server.jobs[linked_run["fabric_job_id"]]["request"]
+        assert job_req["env"]["MINO_ACCOUNT_ID"] == account_id
+        assert job_req["env"]["MINO_ACCOUNT_USERNAME"] == "qa_alice"
+        assert job_req["env"]["MINO_ACCOUNT_PASSWORD"] == "SuperSecretPassword!"
+        assert job_req["env"]["MINO_ACCOUNT_OTP"] == "998877"
+        with session_scope() as db:
+            raw_row = dict(db.execute(
+                text("SELECT * FROM fabric_runs WHERE run_id = :id"),
+                {"id": linked_run["run_id"]},
+            ).mappings().one())
+        assert "SuperSecretPassword!" not in json.dumps(raw_row, default=str)
+        assert "998877" not in json.dumps(raw_row, default=str)
+
+        # While running, account is leased and concurrent claim conflicts with 409
+        leased_defaults = data(client.get(
+            "/fabric/project-defaults", params={"project_id": linked_project_id}, headers=owner,
+        ))
+        assert leased_defaults["accounts"][0]["status"] == "leased"
+        conflict_resp = client.post(RUNS, headers=owner, json={
+            "client_request_id": "linked-conflict",
+            "project_id": linked_project_id,
+            "app_id": app_id,
+            "env_name": "pre",
+            "revision": "12345678" * 5,
+            "platform": "web",
+            "device_id": "fixture-device",
+            "cases": ["case_one"],
+            "account_id": account_id,
+        })
+        assert conflict_resp.status_code == 409, conflict_resp.text
+
+        # Complete with per-case pass/fail receipt (clean settlement -> release account + writeback + Lark card)
+        mixed_receipt = {
+            "framework_status": "completed",
+            "summary": {"total": 2, "passed": 1, "failed": 1, "error": 0, "skipped": 0},
+            "result": {
+                "cases": [
+                    {"case_id": "case_one", "status": "passed"},
+                    {"case_id": "case_two", "status": "failed", "error": "assertion mismatch"},
+                ],
+            },
+        }
+        with server.lock:
+            server.jobs[linked_run["fabric_job_id"]].update(
+                status="completed",
+                stdout_tail="MINO_RUNNER_RESULT_JSON:" + json.dumps(mixed_receipt),
+            )
+        wait_for(lambda: linked_run["fabric_lease_id"] in server.released, "linked run settle")
+        wait_for(lambda: len(lark_requests) == 1, "lark notification delivery")
+
+        settled = data(client.get(f"{RUNS}/{linked_run['run_id']}", headers=owner))["run"]
+        assert settled["status"] == "failed" and settled["error_message"] is None
+        # Account lease cleanly released
+        acc_after = pool_account_store.get_account(linked_project_id, account_id)
+        assert not (acc_after.get("lease") or {}).get("run_id")
+        # Case coverage writeback recorded exact pass/fail
+        with session_scope() as db:
+            c1 = db.query(ProjectCase).filter_by(project_id=linked_project_id, case_id="case_one").one()
+            c2 = db.query(ProjectCase).filter_by(project_id=linked_project_id, case_id="case_two").one()
+            assert c1.extra["last_fabric_run"]["status"] == "passed"
+            assert c1.extra["last_fabric_run"]["run_id"] == linked_run["run_id"]
+            assert c2.extra["last_fabric_run"]["status"] == "failed"
+            assert "assertion mismatch" in c2.extra["last_fabric_run"]["error"]
+        # Verify Lark interactive card payload
+        hook_url, card_body = lark_requests[0]
+        assert hook_url == "https://open.feishu.cn/open-apis/bot/v2/hook/fixture"
+        assert card_body["msg_type"] == "interactive"
+        card_json = json.dumps(card_body, ensure_ascii=False)
+        assert "失败" in card_json and "bound-repo@12345678" in card_json
+        assert "通过 1 / 失败 1 / 总计 2" in card_json
+        assert f"https://workbench.example.test/testing/fabric/runs/{linked_run['run_id']}" in card_json
+
+        # 3. Unknown/timeout outcome holds account isolation, never fabricates pass, respects notify_lark=False
+        isolated_run = data(client.post(RUNS, headers=owner, json={
+            "client_request_id": "linked-timeout",
+            "project_id": linked_project_id,
+            "app_id": app_id,
+            "env_name": "test",
+            "revision": "abcdef01" * 5,
+            "platform": "web",
+            "device_id": "fixture-device",
+            "cases": ["case_one"],
+            "account_id": account_id,
+            "notify_lark": False,
+        }))["run"]
+        with server.lock:
+            server.jobs[isolated_run["fabric_job_id"]].update(status="timed_out")
+        wait_for(lambda: isolated_run["fabric_lease_id"] in server.released, "isolated timeout settle")
+        timed_out = data(client.get(f"{RUNS}/{isolated_run['run_id']}", headers=owner))["run"]
+        assert timed_out["status"] == "timed_out"
+        # Account lease MUST remain held (isolated)
+        acc_iso = pool_account_store.get_account(linked_project_id, account_id)
+        assert (acc_iso.get("lease") or {}).get("run_id") == isolated_run["run_id"]
+        # No extra Lark call since notify_lark=False
+        assert len(lark_requests) == 1
+        # Release isolated lease after verification
+        pool_account_store.clear_leases_for_run(linked_project_id, isolated_run["run_id"])
+
+    # 4. Lark webhook error must never break run completion
+    with patch.dict(os.environ, {
+        "MINO_LARK_WEBHOOK_URL": "https://open.feishu.cn/open-apis/bot/v2/hook/down",
+    }), patch.object(fabric_dispatch, "urlopen", side_effect=OSError("network down")):
+        resilient_run = data(client.post(RUNS, headers=owner, json={
+            "client_request_id": "linked-lark-error",
+            "project_id": linked_project_id,
+            "revision": "22334455" * 5,
+            "platform": "web",
+            "device_id": "fixture-device",
+            "cases": ["case_one"],
+            "notify_lark": True,
+        }))["run"]
+        with server.lock:
+            server.jobs[resilient_run["fabric_job_id"]].update(status="succeeded", stdout_tail=RESULT_LINE)
+        wait_for(lambda: resilient_run["fabric_lease_id"] in server.released, "lark error resilience")
+        assert data(client.get(f"{RUNS}/{resilient_run['run_id']}", headers=owner))["run"]["status"] == "passed"
+
+    # 5. All 5 MCP Fabric tools via real POST /mcp JSON-RPC
+    owner_mcp_token = assistant_store.create_mcp_token(actor["user_id"], "fabric-check-owner")["token"]
+    outsider_mcp_token = assistant_store.create_mcp_token(outsider_actor["user_id"], "fabric-check-outsider")["token"]
+    owner_mcp = {"Authorization": f"Bearer {owner_mcp_token}"}
+    outsider_mcp = {"Authorization": f"Bearer {outsider_mcp_token}"}
+    rpc_seq = 0
+
+    def mcp_call(tool_name, arguments, headers=owner_mcp):
+        nonlocal rpc_seq
+        rpc_seq += 1
+        resp = client.post("/mcp", headers=headers, json={
+            "jsonrpc": "2.0", "id": f"fabric-mcp-{rpc_seq}", "method": "tools/call",
+            "params": {"name": tool_name, "arguments": arguments},
+        })
+        assert resp.status_code == 200, (resp.status_code, resp.text)
+        result = resp.json()["result"]
+        return result, json.loads(result["content"][0]["text"])
+
+    # tool_search discovers all 5 Fabric tools
+    search_res, search_body = mcp_call("tool_search", {"query": "fabric", "limit": 10})
+    assert not search_res["isError"]
+    found_names = {item["name"] for item in search_body["items"]}
+    assert {"fabric_devices", "fabric_run", "fabric_run_status", "fabric_runs_list", "fabric_run_cancel"} <= found_names
+
+    # fabric_devices
+    dev_res, dev_body = mcp_call("fabric_devices", {})
+    assert not dev_res["isError"] and dev_body["ok"] is True
+    assert dev_body["data"]["enabled"] is True and len(dev_body["data"]["devices"]) == 1
+
+    # fabric_run enforces project authorization for outsider
+    denied_res, denied_body = mcp_call("fabric_run", {
+        "project_id": linked_project_id,
+        "revision": "33445566" * 5,
+        "platform": "web",
+        "device_id": "fixture-device",
+        "cases": ["case_one"],
+    }, headers=outsider_mcp)
+    assert denied_res["isError"] is True and denied_body["code"] == "not_found"
+
+    # fabric_run auto-generates client_request_id and resolves project repo/env defaults
+    run_res, run_body = mcp_call("fabric_run", {
+        "project_id": linked_project_id,
+        "app_id": app_id,
+        "env_name": "test",
+        "revision": "33445566" * 5,
+        "platform": "web",
+        "device_id": "fixture-device",
+        "cases": ["case_one"],
+        "notify_lark": False,
+    })
+    assert not run_res["isError"] and run_body["ok"] is True, run_body
+    mcp_run = run_body["data"]
+    mcp_run_id = mcp_run["run_id"]
+    assert mcp_run["client_request_id"].startswith("mcp-")
+    assert mcp_run["repo_url"] == "https://example.test/bound-repo.git"
+    assert mcp_run["base_url"] == "https://test.demo.example"
+
+    # Upload an artifact and verify fabric_run_status returns artifact metadata + download URL
+    with server.lock:
+        mcp_upload_token = server.jobs[mcp_run["fabric_job_id"]]["request"]["env"]["MINO_UPLOAD_TOKEN"]
+    up_resp = client.post(
+        f"{RUNS}/{mcp_run_id}/artifacts",
+        headers={"Authorization": f"Bearer {mcp_upload_token}"},
+        data={"case_id": "case_one", "name": "mcp.png", "mime": "image/png",
+              "sha256": hashlib.sha256(PNG).hexdigest()},
+        files={"file": ("mcp.png", PNG, "image/png")},
+    )
+    assert up_resp.status_code == 200, up_resp.text
+    status_res, status_body = mcp_call("fabric_run_status", {"run_id": mcp_run_id})
+    assert not status_res["isError"] and status_body["ok"] is True
+    assert status_body["data"]["run_id"] == mcp_run_id
+    assert len(status_body["data"]["artifacts"]) == 1
+    assert status_body["data"]["artifacts"][0]["url"].startswith(f"{RUNS}/{mcp_run_id}/artifacts/")
+
+    # fabric_runs_list with project_id + limit
+    list_res, list_body = mcp_call("fabric_runs_list", {"project_id": linked_project_id, "limit": 1})
+    assert not list_res["isError"] and list_body["ok"] is True
+    assert len(list_body["data"]["runs"]) == 1
+
+    # fabric_run_cancel via tool_invoke cancels in-flight run safely
+    cancel_res, cancel_body = mcp_call("tool_invoke", {
+        "name": "fabric_run_cancel",
+        "arguments": {"run_id": mcp_run_id},
+    })
+    assert not cancel_res["isError"] and cancel_body["ok"] is True, cancel_body
+    assert cancel_body["data"]["status"] == "cancelled"
+    wait_for(lambda: mcp_run["fabric_lease_id"] in server.released, "mcp cancel lease release")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="nexus-fabric-check-") as temp:
         os.environ.update(
@@ -417,12 +799,15 @@ def main():
             MINO_ARTIFACT_DIR=str(Path(temp) / "fabric-blobs"),
             MINO_RUNNER_CMD='["fixture-runner", "--fixture"]', CCG_FABRIC_TOKEN=FABRIC_TOKEN,
             CCG_FABRIC_LEASE_TTL="2", CCG_FABRIC_POLL_INTERVAL="0.03",
+            MINO_NEXUS_CREDENTIAL_MASTER_KEY=base64.urlsafe_b64encode(b"0" * 32).decode("ascii"),
         )
         # Never contact a configured artifact bucket from this local fixture.
         for key in list(os.environ):
             if key.startswith(("MINO_S3_", "MINO_ARTIFACT_")) and key != "MINO_ARTIFACT_DIR":
                 os.environ.pop(key)
-        for key in ("CCG_FABRIC_URL", "MINO_PUBLIC_URL", "MINO_FABRIC_ALLOWED_REPOS", "MINO_FABRIC_ALLOW_LOCAL_REPOS"):
+        for key in ("CCG_FABRIC_URL", "MINO_PUBLIC_URL", "MINO_FABRIC_ALLOWED_REPOS", "MINO_FABRIC_ALLOW_LOCAL_REPOS",
+                    "MINO_LARK_WEBHOOK_URL", "MINO_WORKBENCH_PUBLIC_URL",
+                    "MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE", "MINO_NEXUS_CREDENTIAL_KEYS_JSON"):
             os.environ.pop(key, None)
         os.environ.pop("MINO_NEXUS_PUBLIC_URL", None)
         from fastapi.testclient import TestClient
@@ -442,14 +827,19 @@ def main():
         from mino_nexus.resources.project_store import create_project
 
         owner, actor = session("fabric-owner")
-        outsider, _ = session("fabric-outsider")
+        outsider, outsider_actor = session("fabric-outsider")
         project_id = create_project("fixture", owner=actor)["id"]
+        linked_project_id = create_project("linked-fixture", owner=actor)["id"]
         try:
+            check_schema_upgrade(Path(temp))
             # Exercise the actual mounted app without starting unrelated background workers.
             with closing(TestClient(create_app())) as client:
                 assert data(client.get("/fabric/devices", headers=owner)) == {"enabled": False, "devices": []}
                 with mock_fabric() as server:
                     artifacts, token, run_id = exercise(client, server, owner, outsider, project_id)
+                    exercise_p0_linkage_hooks_and_mcp(
+                        client, server, owner, outsider, actor, outsider_actor, linked_project_id,
+                    )
                 # The listener has closed. Retrieval uses only local files and SQLite.
                 for artifact, blob in artifacts:
                     for suffix, disposition in (("", "attachment"), ("?inline=1", "inline")):
@@ -469,7 +859,7 @@ def main():
                         assert not worker.is_alive()
         finally:
             close_database()
-    print("Fabric runs and artifact storage checks passed")
+    print("Fabric runs, project defaults, completion hooks, schema upgrade, and MCP tool checks passed")
 
 
 if __name__ == "__main__":

@@ -45,8 +45,9 @@ _TOOL_WORKERS = BoundedWorkers("mcp-tools", 8)
 _CONTROL_TOOLS = frozenset({
     "agent_guide", "tool_search", "agent_task_get", "agent_task_list", "agent_task_inbox",
     "task_get", "task_list", "task_snapshot", "task_admission", "session_list",
+    "fabric_devices", "fabric_run_status", "fabric_runs_list",
 })
-_DURABLE_CANCEL_TOOLS = frozenset({"task_cancel"})
+_DURABLE_CANCEL_TOOLS = frozenset({"task_cancel", "fabric_run_cancel"})
 _EVIDENCE_TOOLS = frozenset({
     "debug_case_status", "session_record", "session_events", "session_artifact", "session_screenshot",
 })
@@ -128,7 +129,13 @@ async def _dispatch_message(uid, msg, token_scope, *, probe=False, receive=None)
 RESPONSE_BYTES = 65536
 SESSION_EVENTS_BYTES = 49152
 # 跑批主路径必须能一次拿到逐条回执，否则要重查；这些工具保留更大的预算。
-_RESULT_BYTES = {"case.run": 131072, "task.get": 131072, "task.snapshot": 65536, "task.wait": 65536}
+_RESULT_BYTES = {
+    "case.run": 131072,
+    "task.get": 131072,
+    "task.snapshot": 65536,
+    "task.wait": 65536,
+    "fabric.run.status": 131072,
+}
 
 
 def _result_budget(spec_id: str) -> int:

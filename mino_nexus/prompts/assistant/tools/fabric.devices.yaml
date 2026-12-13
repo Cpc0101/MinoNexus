@@ -1,0 +1,17 @@
+id: fabric.devices
+title: "List CCG Fabric devices"
+description: "List available CCG Fabric devices and check whether CCG Fabric is enabled."
+route: GET /fabric/devices
+risk: read
+async: false
+params_schema:
+  type: object
+  properties: {}
+param_resolvers: {}
+result_pick:
+- data
+card: answer
+surfaces:
+- im
+- mcp
+enabled: true

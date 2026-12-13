@@ -1,0 +1,74 @@
+id: fabric.run
+title: "Start a Fabric test run"
+description: "Start a test run on a CCG Fabric device. Auto-generates client_request_id if omitted. Enforces project authorization when project_id is supplied, and resolves bound project repo_url and environment base_url when omitted."
+route: POST /fabric/runs
+risk: write
+async: true
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      description: "Optional project ID; enforces project access and resolves bound repo_url / environment defaults."
+    app_id:
+      type: string
+      description: "Optional application ID within the project."
+    env_name:
+      type: string
+      description: "Optional project environment name (for example test, pre, prod)."
+    repo_url:
+      type: string
+      description: "HTTP/HTTPS script repository URL; optional when project_id resolves a bound script repository."
+    revision:
+      type: string
+      pattern: "^[0-9a-fA-F]{40}$"
+      description: "40-character hexadecimal Git commit SHA."
+    platform:
+      type: string
+      description: "Target platform (for example android, ios, web)."
+    device_id:
+      type: string
+      description: "Target CCG Fabric device ID from fabric_devices."
+    cases:
+      type: array
+      minItems: 1
+      maxItems: 64
+      items:
+        type: string
+        pattern: "^[a-zA-Z0-9_.-]{1,128}$"
+      description: "1 to 64 test case IDs to execute."
+    base_url:
+      type: string
+      description: "Optional target base URL; populated automatically from project environment if omitted."
+    bundle_id:
+      type: string
+      description: "Optional mobile/desktop bundle ID or package name."
+    account_id:
+      type: string
+      description: "Optional project pool account ID to lease for this run."
+    timeout_seconds:
+      type: integer
+      minimum: 1
+      default: 3600
+      description: "Execution timeout in seconds."
+    notify_lark:
+      type: boolean
+      default: true
+      description: "Whether to send a Feishu/Lark summary notification when the run completes."
+    client_request_id:
+      type: string
+      description: "Optional idempotency key; auto-generated if omitted."
+  required:
+  - revision
+  - platform
+  - device_id
+  - cases
+param_resolvers: {}
+result_pick:
+- data.run
+- data
+card: answer
+surfaces:
+- im
+- mcp
+enabled: true

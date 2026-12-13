@@ -1,0 +1,25 @@
+id: fabric.runs.list
+title: "List Fabric runs"
+description: "List recent CCG Fabric test runs for the current user, optionally filtered by project_id and bounded by limit."
+route: GET /fabric/runs
+risk: read
+async: false
+params_schema:
+  type: object
+  properties:
+    project_id:
+      type: string
+      description: "Optional project ID filter."
+    limit:
+      type: integer
+      minimum: 1
+      maximum: 200
+      description: "Optional maximum number of recent runs to return."
+param_resolvers: {}
+result_pick:
+- data
+card: answer
+surfaces:
+- im
+- mcp
+enabled: true
