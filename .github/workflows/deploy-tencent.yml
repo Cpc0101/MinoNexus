@@ -366,6 +366,37 @@ jobs:
             echo 'No S3/COS secrets set in workflow; preserving existing server cos-artifacts.env or empty placeholder.'
           fi
 
+      - name: Install optional CCG Fabric config
+        env:
+          CCG_FABRIC_URL: ${{ vars.CCG_FABRIC_URL }}
+          CCG_FABRIC_TOKEN: ${{ secrets.CCG_FABRIC_TOKEN }}
+          CCG_FABRIC_E2EE_DEVICE_ID: ${{ secrets.CCG_FABRIC_E2EE_DEVICE_ID }}
+          CCG_FABRIC_E2EE_KEY: ${{ secrets.CCG_FABRIC_E2EE_KEY }}
+        run: |
+          set -euo pipefail
+          fabric_file="$TENCENT_DEPLOY_DIR/.secrets/ccg-fabric.env"
+          echo "CCG_FABRIC_ENV_FILE=$fabric_file" >> "$GITHUB_ENV"
+          if [ -n "$CCG_FABRIC_URL" ]; then
+            {
+              printf 'CCG_FABRIC_URL=%s\n' "$CCG_FABRIC_URL"
+              if [ -n "$CCG_FABRIC_TOKEN" ]; then
+                printf 'CCG_FABRIC_TOKEN=%s\n' "$CCG_FABRIC_TOKEN"
+              fi
+              if [ -n "$CCG_FABRIC_E2EE_DEVICE_ID" ]; then
+                printf 'CCG_FABRIC_E2EE_DEVICE_ID=%s\n' "$CCG_FABRIC_E2EE_DEVICE_ID"
+              fi
+              if [ -n "$CCG_FABRIC_E2EE_KEY" ]; then
+                printf 'CCG_FABRIC_E2EE_KEY=%s\n' "$CCG_FABRIC_E2EE_KEY"
+              fi
+            } | ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; chmod 0700 '$TENCENT_DEPLOY_DIR/.secrets'; umask 077; tmp='$fabric_file.next'; cat > \"\$tmp\"; chown 10001:10001 \"\$tmp\"; chmod 0400 \"\$tmp\"; mv -f \"\$tmp\" '$fabric_file'"
+            echo "Installed CCG Fabric config for $CCG_FABRIC_URL (e2ee=$([ -n "$CCG_FABRIC_E2EE_KEY" ] && echo true || echo false))"
+          else
+            ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; if [ ! -f '$fabric_file' ]; then umask 077; : > '$fabric_file'; chown 10001:10001 '$fabric_file'; chmod 0400 '$fabric_file'; fi"
+            echo 'No CCG_FABRIC_URL set in workflow; preserving existing server ccg-fabric.env or empty placeholder.'
+          fi
+
       - name: Stage reviewed native catalog alongside the pinned image
         env:
           CATALOG: ${{ vars.MINO_NATIVE_CATALOG_JSON }}
@@ -402,7 +433,7 @@ jobs:
         run: |
           set -euo pipefail
           ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "MINO_PROXY_IPS='$MINO_PROXY_IPS' MINO_DEPLOY_SKIP_PULL=1 MINO_DEPLOY_MIN_FREE_KB='$MINO_DEPLOY_MIN_FREE_KB' MINO_NEXUS_PUBLIC_URL='$MINO_NEXUS_PUBLIC_URL' MINO_WORKBENCH_PUBLIC_URL='$MINO_WORKBENCH_PUBLIC_URL' MINO_SCOUT_MANIFEST_URL='$MINO_SCOUT_MANIFEST_URL' MINO_WORKBENCH_ORIGINS='$MINO_WORKBENCH_ORIGINS' MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE='$MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE' MINO_S3_ENV_FILE='$MINO_S3_ENV_FILE' bash '$TENCENT_DEPLOY_DIR/.deploy-tencent.sh' '$NEXUS_VERSION' '$NEXUS_IMAGE_TAG' '$TENCENT_DEPLOY_DIR'"
+            "MINO_PROXY_IPS='$MINO_PROXY_IPS' MINO_DEPLOY_SKIP_PULL=1 MINO_DEPLOY_MIN_FREE_KB='$MINO_DEPLOY_MIN_FREE_KB' MINO_NEXUS_PUBLIC_URL='$MINO_NEXUS_PUBLIC_URL' MINO_WORKBENCH_PUBLIC_URL='$MINO_WORKBENCH_PUBLIC_URL' MINO_SCOUT_MANIFEST_URL='$MINO_SCOUT_MANIFEST_URL' MINO_WORKBENCH_ORIGINS='$MINO_WORKBENCH_ORIGINS' MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE='$MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE' MINO_S3_ENV_FILE='$MINO_S3_ENV_FILE' CCG_FABRIC_ENV_FILE='$CCG_FABRIC_ENV_FILE' bash '$TENCENT_DEPLOY_DIR/.deploy-tencent.sh' '$NEXUS_VERSION' '$NEXUS_IMAGE_TAG' '$TENCENT_DEPLOY_DIR'"
 
       - name: Verify deployment from Tencent
         run: |
@@ -421,7 +452,8 @@ jobs:
           grep -Fx "MINO_WORKBENCH_ORIGINS=$MINO_WORKBENCH_ORIGINS" /tmp/nexus-runtime-env.txt
           grep -Fx 'MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=/run/secrets/credential-master.key' /tmp/nexus-runtime-env.txt
           grep -Fx 'MINO_S3_ENV_FILE=/run/secrets/cos-artifacts.env' /tmp/nexus-runtime-env.txt
-          echo 'Verified Nexus runtime public URLs, credential key mount, and S3 env file mount'
+          grep -Fx 'CCG_FABRIC_ENV_FILE=/run/secrets/ccg-fabric.env' /tmp/nexus-runtime-env.txt
+          echo 'Verified Nexus runtime public URLs, credential key mount, S3 env mount, and CCG Fabric env mount'
 
       - name: Verify live S3/COS artifact storage connectivity
         env:
@@ -443,6 +475,17 @@ jobs:
               print("S3_LIVE_PROBE:", json.dumps(probe, ensure_ascii=False))
               if expected_bucket:
                   assert probe["bucket"] == expected_bucket, (probe["bucket"], expected_bucket)
+          from mino_nexus.resources import ccg_fabric
+          if ccg_fabric.is_configured():
+              try:
+                  devices = ccg_fabric.list_devices()
+                  print("FABRIC_LIVE_PROBE:", json.dumps({
+                      "e2ee": ccg_fabric.is_e2ee_configured(),
+                      "device_count": len(devices),
+                      "device_ids": [d.get("device_id") for d in devices if isinstance(d, dict)],
+                  }, ensure_ascii=False))
+              except Exception as exc:
+                  print("FABRIC_LIVE_PROBE_WARN:", type(exc).__name__, str(exc))
           PY
           ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
             "grep -rn 'client_max_body_size' /etc/nginx/nginx.conf /etc/nginx/sites-enabled/ 2>/dev/null || echo 'NGINX_BODY_LIMIT: default (1m)'"

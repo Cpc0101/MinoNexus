@@ -11,6 +11,7 @@ services:
       - ./native-releases:/run/mino-native:ro
       - ${MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE:?Set MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE}:/run/secrets/credential-master.key:ro
       - ${MINO_S3_ENV_FILE:-./.secrets/cos-artifacts.env}:/run/secrets/cos-artifacts.env:ro
+      - ${CCG_FABRIC_ENV_FILE:-./.secrets/ccg-fabric.env}:/run/secrets/ccg-fabric.env:ro
     environment:
       MINO_NATIVE_CATALOG: /run/mino-native/${MINO_NEXUS_IMAGE_TAG}.json
       MINO_NEXUS_PUBLIC_URL: ${MINO_NEXUS_PUBLIC_URL:-}
@@ -19,9 +20,12 @@ services:
       MINO_WORKBENCH_ORIGINS: ${MINO_WORKBENCH_ORIGINS:-}
       MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE: /run/secrets/credential-master.key
       MINO_S3_ENV_FILE: /run/secrets/cos-artifacts.env
+      CCG_FABRIC_ENV_FILE: /run/secrets/ccg-fabric.env
       # Optional CCG Fabric delegation & S3/COS artifact storage + local quota guards.
       CCG_FABRIC_URL: ${CCG_FABRIC_URL:-}
       CCG_FABRIC_TOKEN: ${CCG_FABRIC_TOKEN:-}
+      CCG_FABRIC_E2EE_DEVICE_ID: ${CCG_FABRIC_E2EE_DEVICE_ID:-}
+      CCG_FABRIC_E2EE_KEY: ${CCG_FABRIC_E2EE_KEY:-}
       MINO_RUNNER_CMD: ${MINO_RUNNER_CMD:-}
       MINO_ARTIFACT_DIR: ${MINO_ARTIFACT_DIR:-/data/artifacts}
       MINO_ARTIFACT_MAX_BYTES: ${MINO_ARTIFACT_MAX_BYTES:-2147483648}

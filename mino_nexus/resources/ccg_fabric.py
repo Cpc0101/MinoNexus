@@ -1,14 +1,24 @@
 """Client for the CCG Fabric device, lease and job API."""
 from __future__ import annotations
 
+import base64
 import json
 import os
+import time
+import uuid
 from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 from mino_nexus.core.tls import ssl_context as _ssl_context
+
+_NONCE_SIZE = 12
+_E2EE_KEY_SIZE = 32
+_REQUEST_TIMEOUT_S = 20
 
 
 class FabricError(Exception):
@@ -24,16 +34,152 @@ class _NoRedirects(HTTPRedirectHandler):
         return None
 
 
+def _file_env() -> dict[str, str]:
+    path = os.environ.get("CCG_FABRIC_ENV_FILE", "").strip()
+    if not path:
+        return {}
+    result: dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8") as stream:
+            for raw in stream:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip().removeprefix("export ").strip()
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                    value = value[1:-1]
+                if key.startswith("CCG_FABRIC_"):
+                    result[key] = value.strip()
+    except OSError:
+        return {}
+    return result
+
+
+def _env(name: str, default: str = "") -> str:
+    full = "CCG_FABRIC_" + name
+    if full in os.environ:
+        direct = os.environ[full].strip()
+        if direct:
+            return direct
+    file_vals = _file_env()
+    if full in file_vals:
+        return file_vals[full]
+    if full in os.environ:
+        return ""
+    return default
+
+
 def is_configured() -> bool:
-    return bool(os.environ.get("CCG_FABRIC_URL", "").strip())
+    return bool(_env("URL"))
+
+
+def is_e2ee_configured() -> bool:
+    return bool(_env("E2EE_DEVICE_ID") and _env("E2EE_KEY"))
+
+
+def _decode_e2ee_key(raw_key: str) -> bytes:
+    cleaned = raw_key.strip()
+    padded = cleaned + "=" * (-len(cleaned) % 4)
+    for decoder in (base64.urlsafe_b64decode, base64.b64decode):
+        try:
+            key = decoder(padded)
+            if len(key) == _E2EE_KEY_SIZE:
+                return key
+        except ValueError:
+            continue
+    raise FabricError(503, "fabric_e2ee_key_invalid", "CCG_FABRIC_E2EE_KEY must decode to 32 bytes")
+
+
+def _raise_http_error(status: int, raw: bytes, token: str) -> None:
+    try:
+        error = json.loads(raw) if raw else {}
+    except ValueError:
+        error = {}
+    if not isinstance(error, dict):
+        error = {}
+    for key in ("error", "detail"):
+        nested = error.get(key)
+        if isinstance(nested, dict):
+            error = {**error, **nested}
+    code = error.get("code") or error.get("error")
+    message = error.get("message") or error.get("detail") or error.get("error")
+    code = code if isinstance(code, str) else "fabric_http_error"
+    message = message if isinstance(message, str) else f"Fabric returned HTTP {status}"
+    if token:
+        code, message = (value.replace(token, "[redacted]") for value in (code, message))
+    raise FabricError(status, code, message)
+
+
+def _send_e2ee_rpc(base: str, scheme: str, method: str, inner_path: str, headers: dict[str, str], body: bytes | None, token: str) -> bytes:
+    device_id = _env("E2EE_DEVICE_ID")
+    key_bytes = _decode_e2ee_key(_env("E2EE_KEY"))
+    aesgcm = AESGCM(key_bytes)
+    inner_req: dict[str, object] = {
+        "m": method,
+        "p": inner_path,
+        "h": headers,
+        "ts": int(time.time() * 1000),
+        "id": uuid.uuid4().hex,
+    }
+    if body is not None:
+        inner_req["b"] = base64.b64encode(body).decode("ascii")
+    plain = json.dumps(inner_req, separators=(",", ":")).encode("utf-8")
+    nonce = os.urandom(_NONCE_SIZE)
+    c2s_aad = f"mgy-e2ee-v1:{device_id}:c2s".encode("utf-8")
+    frame = nonce + aesgcm.encrypt(nonce, plain, c2s_aad)
+
+    rpc_headers = {
+        "Content-Type": "application/octet-stream",
+        "Accept": "application/octet-stream",
+        "X-Mgy-E2EE-Device": device_id,
+    }
+    request = Request(f"{base}/api/v1/e2ee/rpc", data=frame, headers=rpc_headers, method="POST")
+    handlers = [_NoRedirects()]
+    if scheme == "https":
+        handlers.append(HTTPSHandler(context=_ssl_context()))
+    try:
+        with build_opener(*handlers).open(request, timeout=_REQUEST_TIMEOUT_S) as response:
+            enc_resp = response.read()
+    except HTTPError as exc:
+        with exc:
+            err_raw = exc.read()
+        _raise_http_error(exc.code, err_raw, token)
+    except (OSError, HTTPException) as exc:
+        raise FabricError(502, "fabric_unreachable", "Could not reach CCG Fabric") from exc
+
+    if len(enc_resp) < _NONCE_SIZE + 16:
+        raise FabricError(502, "fabric_e2ee_invalid", "Fabric E2EE response frame too short")
+    s2c_aad = f"mgy-e2ee-v1:{device_id}:s2c".encode("utf-8")
+    try:
+        resp_plain = aesgcm.decrypt(enc_resp[:_NONCE_SIZE], enc_resp[_NONCE_SIZE:], s2c_aad)
+    except InvalidTag as exc:
+        raise FabricError(502, "fabric_e2ee_decrypt_failed", "Could not decrypt CCG Fabric E2EE response") from exc
+
+    try:
+        envelope = json.loads(resp_plain)
+    except ValueError as exc:
+        raise FabricError(502, "fabric_invalid_response", "Fabric E2EE envelope returned invalid JSON") from exc
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("s"), int):
+        raise FabricError(502, "fabric_invalid_response", "Fabric E2EE envelope missing status")
+    inner_status = int(envelope["s"])
+    body_b64 = envelope.get("b") or ""
+    try:
+        inner_body = base64.b64decode(body_b64) if body_b64 else b""
+    except ValueError as exc:
+        raise FabricError(502, "fabric_invalid_response", "Fabric E2EE envelope returned invalid base64 body") from exc
+    if inner_status >= 400:
+        _raise_http_error(inner_status, inner_body, token)
+    return inner_body
 
 
 def _request(method: str, path: str, payload: dict | None = None):
-    base = os.environ.get("CCG_FABRIC_URL", "").strip().rstrip("/")
+    base = _env("URL").rstrip("/")
     if not base:
         raise FabricError(503, "fabric_disabled", "CCG Fabric is not configured")
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
-    token = os.environ.get("CCG_FABRIC_TOKEN", "").strip()
+    token = _env("TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
     body = json.dumps(payload).encode() if payload is not None else None
@@ -42,37 +188,27 @@ def _request(method: str, path: str, payload: dict | None = None):
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname
                 or parsed.username is not None or parsed.query or parsed.fragment):
             raise ValueError
-        request = Request(f"{base}/api/v1/fabric{path}", data=body, headers=headers, method=method)
     except ValueError:
         raise FabricError(503, "fabric_url_invalid", "CCG_FABRIC_URL is invalid") from None
 
-    try:
-        handlers = [_NoRedirects()]
-        if parsed.scheme == "https":
-            handlers.append(HTTPSHandler(context=_ssl_context()))
-        with build_opener(*handlers).open(request, timeout=10) as response:
-            raw = response.read()
-    except HTTPError as exc:
-        with exc:
-            try:
-                error = json.load(exc)
-            except (ValueError, OSError, HTTPException):
-                error = {}
-        if not isinstance(error, dict):
-            error = {}
-        for key in ("error", "detail"):
-            nested = error.get(key)
-            if isinstance(nested, dict):
-                error = {**error, **nested}
-        code = error.get("code")
-        message = error.get("message") or error.get("detail") or error.get("error")
-        code = code if isinstance(code, str) else "fabric_http_error"
-        message = message if isinstance(message, str) else f"Fabric returned HTTP {exc.code}"
-        if token:
-            code, message = (value.replace(token, "[redacted]") for value in (code, message))
-        raise FabricError(exc.code, code, message) from None
-    except (OSError, HTTPException) as exc:
-        raise FabricError(502, "fabric_unreachable", "Could not reach CCG Fabric") from exc
+    inner_path = f"/api/v1/fabric{path}"
+    if is_e2ee_configured():
+        raw = _send_e2ee_rpc(base, parsed.scheme, method, inner_path, headers, body, token)
+    else:
+        request = Request(f"{base}{inner_path}", data=body, headers=headers, method=method)
+        try:
+            handlers = [_NoRedirects()]
+            if parsed.scheme == "https":
+                handlers.append(HTTPSHandler(context=_ssl_context()))
+            with build_opener(*handlers).open(request, timeout=_REQUEST_TIMEOUT_S) as response:
+                raw = response.read()
+        except HTTPError as exc:
+            with exc:
+                err_raw = exc.read()
+            _raise_http_error(exc.code, err_raw, token)
+        except (OSError, HTTPException) as exc:
+            raise FabricError(502, "fabric_unreachable", "Could not reach CCG Fabric") from exc
+
     if not raw:
         return None
     try:

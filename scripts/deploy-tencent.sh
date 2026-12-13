@@ -209,6 +209,22 @@ fi
 sed -i '/^MINO_S3_ENV_FILE=/d' .env.next
 printf 'MINO_S3_ENV_FILE=%s\n' "$s3_env_file" >> .env.next
 
+fabric_env_file=${CCG_FABRIC_ENV_FILE:-$deploy_dir/.secrets/ccg-fabric.env}
+case "$fabric_env_file" in
+  /*) ;;
+  *) echo "CCG_FABRIC_ENV_FILE must be an absolute path" >&2; exit 1 ;;
+esac
+case "$fabric_env_file" in
+  *[[:space:]]*|*[\"\']*) echo "Unsafe Fabric env file path" >&2; exit 1 ;;
+esac
+if [ ! -e "$fabric_env_file" ]; then
+  mkdir -p "$(dirname "$fabric_env_file")"
+  umask 077
+  : > "$fabric_env_file"
+fi
+sed -i '/^CCG_FABRIC_ENV_FILE=/d' .env.next
+printf 'CCG_FABRIC_ENV_FILE=%s\n' "$fabric_env_file" >> .env.next
+
 MINO_NEXUS_IMAGE_TAG="$image_tag" docker compose --env-file .env.next -f docker-compose.yml.next.validated config > /dev/null
 if [ "${MINO_DEPLOY_SKIP_PULL:-0}" = "1" ]; then
   require_deployment_free_space "Deployment blocked before image check: insufficient disk space"
