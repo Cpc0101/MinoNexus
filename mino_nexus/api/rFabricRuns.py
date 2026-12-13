@@ -115,6 +115,16 @@ def storage_status(_sess: dict = Depends(current_session)):
     return ok(artifact_store.storage_status())
 
 
+@router.post("/storage/verify")
+def verify_storage(_sess: dict = Depends(current_session)):
+    if not s3_store.is_configured():
+        return ok({"verified": True, **artifact_store.storage_status()})
+    try:
+        return ok({"verified": True, **s3_store.verify_connectivity()})
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise HTTPException(502, detail=str(exc)) from exc
+
+
 @router.post("/runs/{run_id}/artifacts/presign")
 def presign_artifact(run_id: str, body: FabricArtifactPresignRequest, request: Request,
                      authorization: str = Header(default="")):

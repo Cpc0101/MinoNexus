@@ -20,8 +20,42 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get("MINO_S3_" + name, default).strip()
 
 
+def _secret_key() -> str:
+    direct = _env("SECRET_KEY")
+    if direct:
+        return direct
+    key_file = _env("SECRET_KEY_FILE")
+    if key_file:
+        try:
+            return open(key_file, encoding="utf-8").read().strip()
+        except OSError:
+            return ""
+    return ""
+
+
 def is_configured() -> bool:
-    return all(_env(name) for name in ("ENDPOINT", "BUCKET", "ACCESS_KEY", "SECRET_KEY"))
+    return bool(_env("ENDPOINT") and _env("BUCKET") and _env("ACCESS_KEY") and _secret_key())
+
+
+def _is_tencent_cos(hostname: str) -> bool:
+    lower = hostname.lower()
+    return lower.endswith(".myqcloud.com") or lower.endswith(".tencentcos.cn")
+
+
+def _resolved_region(hostname: str) -> str:
+    explicit = _env("REGION")
+    if explicit:
+        return explicit
+    match = re.search(r"(?:^|\.)cos\.([a-z0-9-]+)\.(?:myqcloud\.com|tencentcos\.cn)$", hostname.lower())
+    return match.group(1) if match else "auto"
+
+
+def _use_path_style(hostname: str) -> bool:
+    explicit = _env("PATH_STYLE")
+    if explicit:
+        return explicit.lower() not in ("false", "0", "no")
+    # Tencent Cloud COS buckets created after 2024 require virtual-hosted style.
+    return not _is_tencent_cos(hostname)
 
 
 def _safe_name(value: str) -> str:
@@ -56,13 +90,14 @@ def _signed_request(method, key, payload_hash, *, params=None, ttl_seconds=None)
         host = host.rsplit(":", 1)[0]
     path = endpoint.path.rstrip("/")
     bucket = _env("BUCKET")
-    if _env("PATH_STYLE", "true").lower() in ("false", "0", "no"):
-        host = f"{bucket}.{host}"
+    if not _use_path_style(endpoint.hostname):
+        if not host.startswith(f"{bucket.lower()}."):
+            host = f"{bucket}.{host}"
     else:
         path += "/" + bucket
     uri = quote(path + "/" + key, safe="/")
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    date, region = timestamp[:8], _env("REGION") or "auto"
+    date, region = timestamp[:8], _resolved_region(endpoint.hostname)
     scope = f"{date}/{region}/s3/aws4_request"
     credential = _env("ACCESS_KEY") + "/" + scope
     headers = {"host": host}
@@ -82,7 +117,7 @@ def _signed_request(method, key, payload_hash, *, params=None, ttl_seconds=None)
     canonical_headers = "".join(f"{k}:{headers[k]}\n" for k in sorted(headers))
     canonical = "\n".join((method, uri, query, canonical_headers, names, payload_hash))
     to_sign = "\n".join((_ALGORITHM, timestamp, scope, hashlib.sha256(canonical.encode()).hexdigest()))
-    signing_key = ("AWS4" + _env("SECRET_KEY")).encode()
+    signing_key = ("AWS4" + _secret_key()).encode()
     for part in scope.split("/"):
         signing_key = hmac.digest(signing_key, part.encode(), "sha256")
     signature = hmac.new(signing_key, to_sign.encode(), hashlib.sha256).hexdigest()
@@ -183,3 +218,41 @@ def delete_object(key: str) -> bool:
             return True
     except FileNotFoundError:
         return False
+
+
+def verify_connectivity() -> dict:
+    """Round-trip PUT -> HEAD -> GET -> DELETE probe against the configured bucket."""
+    import io
+    import time
+    from uuid import uuid4
+
+    if not is_configured():
+        raise RuntimeError("S3 storage is not configured")
+    endpoint = urlsplit(_env("ENDPOINT"))
+    key = object_key("_healthcheck", uuid4().hex, "probe.txt")
+    payload = f"mino-cos-probe:{uuid4().hex}".encode()
+    digest = hashlib.sha256(payload).hexdigest()
+    started = time.monotonic()
+    try:
+        put_object(key, io.BytesIO(payload), len(payload), "text/plain", digest)
+        head = head_object(key)
+        if not head or head.get("content_length") != len(payload):
+            raise RuntimeError("S3 HEAD size mismatch after PUT")
+        with open_object(key) as stream:
+            body = stream.read()
+        if body != payload:
+            raise RuntimeError("S3 GET body mismatch after PUT")
+    finally:
+        try:
+            delete_object(key)
+        except Exception:
+            pass
+    return {
+        "backend": "s3",
+        "bucket": _env("BUCKET"),
+        "region": _resolved_region(endpoint.hostname or ""),
+        "endpoint": _env("ENDPOINT"),
+        "path_style": _use_path_style(endpoint.hostname or ""),
+        "prefix": _env("PREFIX", "fabric-artifacts").strip("/"),
+        "latency_ms": round((time.monotonic() - started) * 1000, 1),
+    }

@@ -17,6 +17,22 @@ services:
       MINO_SCOUT_MANIFEST_URL: ${MINO_SCOUT_MANIFEST_URL:-}
       MINO_WORKBENCH_ORIGINS: ${MINO_WORKBENCH_ORIGINS:-}
       MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE: /run/secrets/credential-master.key
+      # Optional CCG Fabric delegation & S3/COS artifact storage + local quota guards.
+      CCG_FABRIC_URL: ${CCG_FABRIC_URL:-}
+      CCG_FABRIC_TOKEN: ${CCG_FABRIC_TOKEN:-}
+      MINO_RUNNER_CMD: ${MINO_RUNNER_CMD:-}
+      MINO_ARTIFACT_DIR: ${MINO_ARTIFACT_DIR:-/data/artifacts}
+      MINO_ARTIFACT_MAX_BYTES: ${MINO_ARTIFACT_MAX_BYTES:-2147483648}
+      MINO_ARTIFACT_TTL_DAYS: ${MINO_ARTIFACT_TTL_DAYS:-7}
+      MINO_ARTIFACT_TRACE_TTL_DAYS: ${MINO_ARTIFACT_TRACE_TTL_DAYS:-3}
+      MINO_S3_ENDPOINT: ${MINO_S3_ENDPOINT:-}
+      MINO_S3_BUCKET: ${MINO_S3_BUCKET:-}
+      MINO_S3_REGION: ${MINO_S3_REGION:-}
+      MINO_S3_ACCESS_KEY: ${MINO_S3_ACCESS_KEY:-}
+      MINO_S3_SECRET_KEY: ${MINO_S3_SECRET_KEY:-}
+      MINO_S3_PREFIX: ${MINO_S3_PREFIX:-fabric-artifacts}
+      MINO_S3_PATH_STYLE: ${MINO_S3_PATH_STYLE:-}
+      MINO_S3_PRESIGN_TTL: ${MINO_S3_PRESIGN_TTL:-600}
       # Trust forwarded scheme only from explicitly configured reverse-proxy IPs.
       FORWARDED_ALLOW_IPS: ${MINO_PROXY_IPS:-127.0.0.1}
     restart: unless-stopped

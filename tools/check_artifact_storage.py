@@ -253,6 +253,28 @@ def remote(client, owner, root, endpoint):
         assert key == "run/id/artifact"
         url = s3_store.presign_put(key, "image/png")["url"]
         assert urlsplit(url).hostname == "bucket.127.0.0.1" and "X-Amz-Expires=90" in url
+    # Verify Tencent Cloud COS virtual-hosted auto-detection, region inference & duplicate-bucket guard
+    with patch.dict(os.environ, {
+        "MINO_S3_ENDPOINT": "https://cos.ap-guangzhou.myqcloud.com",
+        "MINO_S3_BUCKET": "mino-qa-1250000000",
+        "MINO_S3_REGION": "",
+        "MINO_S3_PATH_STYLE": "",
+    }):
+        cos_put = s3_store.presign_put("fabric-artifacts/r1/a1/a.png", "image/png")["url"]
+        assert urlsplit(cos_put).hostname == "mino-qa-1250000000.cos.ap-guangzhou.myqcloud.com", cos_put
+        assert "ap-guangzhou%2Fs3%2Faws4_request" in cos_put, cos_put
+    with patch.dict(os.environ, {
+        "MINO_S3_ENDPOINT": "https://mino-qa-1250000000.cos.ap-shanghai.myqcloud.com",
+        "MINO_S3_BUCKET": "mino-qa-1250000000",
+        "MINO_S3_REGION": "",
+        "MINO_S3_PATH_STYLE": "",
+    }):
+        cos_dup = s3_store.presign_put("fabric-artifacts/r1/a1/a.png", "image/png")["url"]
+        assert urlsplit(cos_dup).hostname == "mino-qa-1250000000.cos.ap-shanghai.myqcloud.com", cos_dup
+        assert "ap-shanghai%2Fs3%2Faws4_request" in cos_dup, cos_dup
+    # Verify POST /fabric/storage/verify round-trips PUT -> HEAD -> GET -> DELETE against mock S3
+    verified = data(client.post("/fabric/storage/verify", headers=owner))
+    assert verified["verified"] is True and verified["backend"] == "s3" and verified["bucket"] == "bucket", verified
 
 
 def main():
