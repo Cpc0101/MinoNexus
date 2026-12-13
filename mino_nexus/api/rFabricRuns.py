@@ -19,7 +19,7 @@ router = APIRouter(prefix=fabric_dispatch.FABRIC_PREFIX, tags=["FabricRuns"])
 
 class FabricRunCreateRequest(BaseModel):
     client_request_id: str
-    project_id: str
+    project_id: str = ""
     repo_url: str
     revision: str
     platform: str
@@ -60,7 +60,7 @@ def list_devices(_sess: dict = Depends(current_session)):
 
 @router.post("/runs")
 def create_run(body: FabricRunCreateRequest, request: Request, sess: dict = Depends(current_session)):
-    configured = os.environ.get("MINO_NEXUS_PUBLIC_URL", "").strip()
+    configured = (os.environ.get("MINO_NEXUS_PUBLIC_URL") or os.environ.get("MINO_PUBLIC_URL") or "").strip()
     origin = canonical_origin(configured or str(request.base_url.replace(path="/")))
     public_base_url = origin + request.scope.get("root_path", "") if origin else ""
     try:

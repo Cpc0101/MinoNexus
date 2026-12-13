@@ -26,6 +26,7 @@ _JOB_STATES = {
     "cancelled": "cancelled", "canceled": "cancelled",
 }
 _FRAMEWORK_STATES = {
+    "completed": "completed",
     "pass": "passed", "passed": "passed", "success": "passed", "succeeded": "passed",
     "fail": "failed", "failed": "failed", "failure": "failed", "error": "error",
     "timed_out": "timed_out", "timeout": "timed_out",
@@ -38,11 +39,12 @@ class RunConflict(Exception):
 
 
 def _normalize(payload: dict) -> dict:
-    required = ("client_request_id", "project_id", "repo_url", "revision", "platform", "device_id")
+    required = ("client_request_id", "repo_url", "revision", "platform", "device_id")
     optional = ("base_url", "bundle_id", "parent_run_id")
     normalized = {key: payload[key].strip() for key in required}
     if not all(normalized.values()):
         raise ValueError("Required run fields must be non-empty")
+    normalized["project_id"] = (payload.get("project_id") or "").strip()
     normalized.update({key: (payload.get(key) or "").strip() or None for key in optional})
     cases = [case.strip() for case in payload.get("cases", [])]
     if any(not case or "," in case for case in cases):
@@ -218,7 +220,28 @@ def _terminal_update(job: dict, job_state: str, token: str) -> dict:
     if job_state == "passed" and exit_code is not None and exit_code != 0:
         job_state = "failed"
     error = None
-    if job_state != "passed":
+    if framework == "completed" and receipt is not None and job_state in {"passed", "failed"}:
+        summary = receipt.get("summary") if isinstance(receipt.get("summary"), dict) else {}
+        total = summary.get("total")
+        passed = summary.get("passed")
+        failed = summary.get("failed", 0)
+        errors = summary.get("error", 0)
+        skipped = summary.get("skipped", 0)
+        all_passed = (
+            isinstance(total, int) and total > 0
+            and passed == total and failed == 0 and errors == 0 and skipped == 0
+            and exit_code in (None, 0) and job_state == "passed"
+        )
+        if all_passed:
+            job_state, error = "passed", None
+        elif isinstance(total, int) and total == 0:
+            job_state, error = "failed", "No test cases executed"
+        elif isinstance(failed, int) and failed > 0 and errors == 0:
+            job_state, error = "failed", None
+        else:
+            job_state = "failed"
+            error = "Runner completed with non-passing or errored cases"
+    elif job_state != "passed":
         error = f"Fabric job {job_state}"
     elif framework is None:
         job_state, error = "failed", "Missing or invalid runner result receipt"
