@@ -444,6 +444,8 @@ jobs:
               if expected_bucket:
                   assert probe["bucket"] == expected_bucket, (probe["bucket"], expected_bucket)
           PY
+          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "grep -rn 'client_max_body_size' /etc/nginx/nginx.conf /etc/nginx/sites-enabled/ 2>/dev/null || echo 'NGINX_BODY_LIMIT: default (1m)'"
 
       - name: Verify migrated quality schema
         run: |

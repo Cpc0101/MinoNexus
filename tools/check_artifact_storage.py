@@ -189,7 +189,8 @@ def local(client, owner, root):
         response = client.get(row["url"], headers=owner)
         assert response.status_code == 200 and response.content == blob
     assert data(client.get(STATUS, headers=owner)) == dict(
-        backend="local", local_used_bytes=150, local_max_bytes=200, ttl_days=7, trace_ttl_days=3, s3_configured=False)
+        backend="local", relay_mode="server_proxy", local_used_bytes=150, local_max_bytes=200,
+        ttl_days=7, trace_ttl_days=3, s3_configured=False)
     # A newer trace must also go before an older PNG.
     newer = data(multipart(client, b"t" * 40, "application/zip"))
     assert store.prune_local_artifacts(50)["freed_bytes"] == 40
@@ -208,46 +209,60 @@ def remote(client, owner, root, endpoint):
 
     os.environ.update(MINO_S3_ENDPOINT=endpoint, MINO_S3_ACCESS_KEY=ACCESS, MINO_S3_SECRET_KEY=SECRET,
                       MINO_S3_REGION=REGION, MINO_S3_BUCKET="bucket", MINO_S3_PREFIX="fixtures +/测试")
+    os.environ.pop("MINO_S3_ALLOW_DIRECT_ACCESS", None)
     status = data(client.get(STATUS, headers=owner))
     assert status["backend"] == "s3" and status["s3_configured"] and status["local_used_bytes"] == 0
+    assert status["relay_mode"] == "server_proxy"
     blob = bytes(range(256)) * 1025
     request = dict(**metadata(blob), size=len(blob))
     assert client.post(BASE + "/presign", headers=owner, json=request).status_code == 401
-    result = data(client.post(BASE + "/presign", headers=TOKEN, json=request))
-    assert result["mode"] == "presigned_put" and result["headers"] == {"Content-Type": "image/png"}
-    put, commit = result["upload_url"], result["commit_url"]
-    url = BASE + "/" + result["artifact_id"]
-    assert commit == url + "/commit" and "/bucket/fixtures%20%2B/%E6%B5%8B%E8%AF%95/" in put
-    assert client.post(commit, headers=owner).status_code == 401
-    assert client.get(url, headers=owner).status_code == 404
-    assert all(row["artifact_id"] != result["artifact_id"] for row in store.list_artifacts(RUN))
-    assert client.post(commit, headers=TOKEN).status_code == 400
-    direct("PUT", put, b"short", result["headers"])
-    assert client.post(commit, headers=TOKEN).status_code == 400
-    direct("PUT", put, blob, result["headers"])
-    artifact = data(client.post(commit, headers=TOKEN))
-    assert artifact["storage_backend"] == "s3" and artifact["status"] == "ready" and artifact["url"] == url
-    assert data(client.post(commit, headers=TOKEN)) == artifact
+    # Default server_proxy mode: /presign always routes uploads through MinoNexus (never exposes COS to clients)
+    assert data(client.post(BASE + "/presign", headers=TOKEN, json=request)) == {
+        "mode": "multipart", "upload_url": BASE}
+    relayed = data(multipart(client, blob))
+    assert relayed["storage_backend"] == "s3" and relayed["expires_at"] is None
     assert not list(root.iterdir())
-    response = client.get(url, headers=owner)
-    assert response.status_code == 200 and response.content == blob
-    assert response.headers["X-Content-Type-Options"] == "nosniff"
-    assert response.headers["Content-Disposition"] == 'attachment; filename="sample file.png"'
-    assert response.headers["Content-Security-Policy"].startswith("sandbox; default-src 'none'")
-    assert response.headers["Cache-Control"] == "private, no-store"
-    redirect = client.get(url + "?redirect=1&inline=1", headers=owner, follow_redirects=False)
-    assert redirect.status_code == 307 and redirect.headers["Cache-Control"] == "private, no-store"
-    location = redirect.headers["Location"]
-    assert 'inline; filename="sample file.png"' in unquote(location)
-    assert direct("GET", location) == blob
-    direct("GET", location.replace("inline", "attachment"), expected=403)
-    assert s3_store.delete_object(artifact["storage_key"])
-    assert not s3_store.delete_object(artifact["storage_key"])
-    assert client.get(url, headers=owner).status_code == 404
-    fallback = data(multipart(client, blob))
-    assert fallback["storage_backend"] == "s3" and fallback["expires_at"] is None
-    assert client.get(fallback["url"], headers=owner).content == blob
-    assert not list(root.iterdir())
+    # Even with ?redirect=1, default server_proxy mode streams through MinoNexus (200, never 307 to COS)
+    no_redir = client.get(relayed["url"] + "?redirect=1&inline=1", headers=owner, follow_redirects=False)
+    assert no_redir.status_code == 200 and no_redir.content == blob
+    assert no_redir.headers["X-Content-Type-Options"] == "nosniff"
+    assert no_redir.headers["Content-Disposition"] == 'inline; filename="sample file.png"'
+
+    # Explicit opt-in direct mode still works if ever enabled
+    with patch.dict(os.environ, MINO_S3_ALLOW_DIRECT_ACCESS="true"):
+        assert data(client.get(STATUS, headers=owner))["relay_mode"] == "direct"
+        result = data(client.post(BASE + "/presign", headers=TOKEN, json=request))
+        assert result["mode"] == "presigned_put" and result["headers"] == {"Content-Type": "image/png"}
+        put, commit = result["upload_url"], result["commit_url"]
+        url = BASE + "/" + result["artifact_id"]
+        assert commit == url + "/commit" and "/bucket/fixtures%20%2B/%E6%B5%8B%E8%AF%95/" in put
+        assert client.post(commit, headers=owner).status_code == 401
+        assert client.get(url, headers=owner).status_code == 404
+        assert all(row["artifact_id"] != result["artifact_id"] for row in store.list_artifacts(RUN))
+        assert client.post(commit, headers=TOKEN).status_code == 400
+        direct("PUT", put, b"short", result["headers"])
+        assert client.post(commit, headers=TOKEN).status_code == 400
+        direct("PUT", put, blob, result["headers"])
+        artifact = data(client.post(commit, headers=TOKEN))
+        assert artifact["storage_backend"] == "s3" and artifact["status"] == "ready" and artifact["url"] == url
+        assert data(client.post(commit, headers=TOKEN)) == artifact
+        assert not list(root.iterdir())
+        response = client.get(url, headers=owner)
+        assert response.status_code == 200 and response.content == blob
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert response.headers["Content-Disposition"] == 'attachment; filename="sample file.png"'
+        assert response.headers["Content-Security-Policy"].startswith("sandbox; default-src 'none'")
+        assert response.headers["Cache-Control"] == "private, no-store"
+        redirect = client.get(url + "?redirect=1&inline=1", headers=owner, follow_redirects=False)
+        assert redirect.status_code == 307 and redirect.headers["Cache-Control"] == "private, no-store"
+        location = redirect.headers["Location"]
+        assert 'inline; filename="sample file.png"' in unquote(location)
+        assert direct("GET", location) == blob
+        direct("GET", location.replace("inline", "attachment"), expected=403)
+        assert s3_store.delete_object(artifact["storage_key"])
+        assert not s3_store.delete_object(artifact["storage_key"])
+        assert client.get(url, headers=owner).status_code == 404
+    assert s3_store.delete_object(relayed["storage_key"])
     with patch.dict(os.environ, MINO_S3_PATH_STYLE="false", MINO_S3_PREFIX="", MINO_S3_PRESIGN_TTL="90"):
         key = s3_store.object_key("run", "id", " ... ")
         assert key == "run/id/artifact"

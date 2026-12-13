@@ -71,6 +71,10 @@ def is_configured() -> bool:
     return bool(_env("ENDPOINT") and _env("BUCKET") and _env("ACCESS_KEY") and _secret_key())
 
 
+def allow_direct_client_access() -> bool:
+    return _env("ALLOW_DIRECT_ACCESS", "false").lower() in ("true", "1", "yes")
+
+
 def _is_tencent_cos(hostname: str) -> bool:
     lower = hostname.lower()
     return lower.endswith(".myqcloud.com") or lower.endswith(".tencentcos.cn")
@@ -274,12 +278,27 @@ def delete_object(key: str) -> bool:
 def verify_connectivity() -> dict:
     """Round-trip PUT -> HEAD -> GET -> DELETE probe against the configured bucket."""
     import io
+    import ipaddress
+    import socket
     import time
     from uuid import uuid4
 
     if not is_configured():
         raise RuntimeError("S3 storage is not configured")
     endpoint = urlsplit(_env("ENDPOINT"))
+    target_host = (endpoint.hostname or "").lower()
+    bucket = _env("BUCKET")
+    path_style = _use_path_style(target_host)
+    if not path_style and not target_host.startswith(f"{bucket.lower()}."):
+        target_host = f"{bucket}.{target_host}"
+    resolved_ip = ""
+    intranet = False
+    try:
+        resolved_ip = socket.getaddrinfo(target_host, None, type=socket.SOCK_STREAM)[0][4][0]
+        addr = ipaddress.ip_address(resolved_ip)
+        intranet = bool(addr.is_private or addr.is_link_local or addr.is_loopback)
+    except (OSError, ValueError):
+        pass
     key = object_key("_healthcheck", uuid4().hex, "probe.txt")
     payload = f"mino-cos-probe:{uuid4().hex}".encode()
     digest = hashlib.sha256(payload).hexdigest()
@@ -300,10 +319,14 @@ def verify_connectivity() -> dict:
             pass
     return {
         "backend": "s3",
-        "bucket": _env("BUCKET"),
+        "relay_mode": "direct" if allow_direct_client_access() else "server_proxy",
+        "bucket": bucket,
         "region": _resolved_region(endpoint.hostname or ""),
         "endpoint": _env("ENDPOINT"),
-        "path_style": _use_path_style(endpoint.hostname or ""),
+        "resolved_host": target_host,
+        "resolved_ip": resolved_ip,
+        "intranet": intranet,
+        "path_style": path_style,
         "prefix": _env("PREFIX", "fabric-artifacts").strip("/"),
         "latency_ms": round((time.monotonic() - started) * 1000, 1),
     }

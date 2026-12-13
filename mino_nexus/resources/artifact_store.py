@@ -103,8 +103,10 @@ def storage_status() -> dict:
     configured = s3_store.is_configured()
     with session_scope() as db:
         _ensure_schema(db)
-        return dict(backend="s3" if configured else "local", local_used_bytes=_used(db),
-                    local_max_bytes=_max_bytes(), ttl_days=_ttl_days(), trace_ttl_days=_ttl_days(True),
+        return dict(backend="s3" if configured else "local",
+                    relay_mode="direct" if (configured and s3_store.allow_direct_client_access()) else "server_proxy",
+                    local_used_bytes=_used(db), local_max_bytes=_max_bytes(),
+                    ttl_days=_ttl_days(), trace_ttl_days=_ttl_days(True),
                     s3_configured=configured)
 
 

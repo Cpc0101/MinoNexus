@@ -130,7 +130,7 @@ def presign_artifact(run_id: str, body: FabricArtifactPresignRequest, request: R
                      authorization: str = Header(default="")):
     _require_upload_token(run_id, authorization)
     try:
-        if not s3_store.is_configured():
+        if not s3_store.is_configured() or not s3_store.allow_direct_client_access():
             artifact_store.validate_upload(run_id, body.name, body.mime, body.sha256, body.size)
             url = request.url_for("upload_fabric_artifact", run_id=run_id)
             return ok({"mode": "multipart", "upload_url": url.path})
@@ -197,7 +197,7 @@ def download_artifact(artifact_id: str, inline: int = Query(0, ge=0, le=1),
     if artifact["storage_backend"] == "s3":
         key = artifact["storage_key"]
         try:
-            if redirect:
+            if redirect and s3_store.allow_direct_client_access():
                 url = s3_store.presign_get(key, artifact["name"], inline=bool(inline))
                 return RedirectResponse(url, status_code=307, headers={"Cache-Control": "private, no-store"})
             stream = s3_store.open_object(key)
