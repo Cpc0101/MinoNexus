@@ -6,7 +6,9 @@ import os
 from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+
+from mino_nexus.core.tls import ssl_context as _ssl_context
 
 
 class FabricError(Exception):
@@ -45,7 +47,10 @@ def _request(method: str, path: str, payload: dict | None = None):
         raise FabricError(503, "fabric_url_invalid", "CCG_FABRIC_URL is invalid") from None
 
     try:
-        with build_opener(_NoRedirects()).open(request, timeout=10) as response:
+        handlers = [_NoRedirects()]
+        if parsed.scheme == "https":
+            handlers.append(HTTPSHandler(context=_ssl_context()))
+        with build_opener(*handlers).open(request, timeout=10) as response:
             raw = response.read()
     except HTTPError as exc:
         with exc:

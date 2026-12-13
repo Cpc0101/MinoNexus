@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from mino_nexus.core.database import session_scope
+from mino_nexus.core.database import ensure_store_schema, session_scope
 from mino_nexus.core.paths import data_dir
 from mino_nexus.resources import s3_store
 
@@ -64,22 +64,26 @@ def resolve_artifact_path(artifact: dict) -> Path:
     return path
 
 
-def _ensure_schema(db):
-    info = text("PRAGMA table_info(fabric_artifacts)")
-    columns = {row.name for row in db.execute(info)}
-    if _COLUMNS.keys() <= columns:
-        return
-    # Another worker may complete the migration while this reader waits for the writer slot.
-    if not db.connection().connection.driver_connection.in_transaction:
-        db.execute(text("BEGIN IMMEDIATE"))
+_READY_DBS: set[str] = set()
+
+
+def _ensure_schema():
+    ensure_store_schema(_READY_DBS, _migrate)
+
+
+def _migrate(db):
     db.execute(_SCHEMA)
-    columns = {row.name for row in db.execute(info)}
+    columns = {row.name for row in db.execute(text("PRAGMA table_info(fabric_artifacts)"))}
     for name, definition in _COLUMNS.items():
         if name not in columns:
             db.execute(text(f"ALTER TABLE fabric_artifacts ADD COLUMN {name} {definition}"))
     db.execute(text("""
         CREATE INDEX IF NOT EXISTS idx_fabric_local_ready ON fabric_artifacts(expires_at, size)
         WHERE storage_backend='local' AND status='ready'
+    """))
+    db.execute(text("""
+        CREATE INDEX IF NOT EXISTS idx_fabric_pending ON fabric_artifacts(created_at)
+        WHERE status='pending'
     """))
 
 
@@ -101,8 +105,8 @@ def _used(db):
 
 def storage_status() -> dict:
     configured = s3_store.is_configured()
+    _ensure_schema()
     with session_scope() as db:
-        _ensure_schema(db)
         return dict(backend="s3" if configured else "local",
                     relay_mode="direct" if (configured and s3_store.allow_direct_client_access()) else "server_proxy",
                     local_used_bytes=_used(db), local_max_bytes=_max_bytes(),
@@ -110,11 +114,28 @@ def storage_status() -> dict:
                     s3_configured=configured)
 
 
-def _prune(db, reserve_bytes: int) -> dict:
+def _remove_stale_pending(db) -> list[str]:
+    cutoff = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    stale = db.execute(text("""
+        DELETE FROM fabric_artifacts WHERE status='pending' AND created_at <= :cutoff
+        RETURNING storage_backend, storage_key
+    """), {"cutoff": cutoff})
+    return [key for backend, key in stale if backend == "s3" and key]
+
+
+def _delete_stale_objects(stale_keys: list[str]):
+    # Never hold the SQLite writer slot during object storage requests.
+    for key in stale_keys:
+        with suppress(RuntimeError, OSError, ValueError):
+            s3_store.delete_object(key)
+
+
+def _prune(db, reserve_bytes: int, stale_keys: list[str]) -> dict:
     limit = _max_bytes()
     if reserve_bytes < 0:
         raise ValueError("Negative storage reservation")
     now = datetime.now(UTC).isoformat()
+    stale_keys.extend(_remove_stale_pending(db))
     count = freed = 0
 
     def evict(row):
@@ -152,9 +173,12 @@ def _prune(db, reserve_bytes: int) -> dict:
 
 
 def prune_local_artifacts(reserve_bytes: int = 0) -> dict:
+    _ensure_schema()
+    stale_keys = []
     with _LOCK, session_scope(immediate=True) as db:
-        _ensure_schema(db)
-        return _prune(db, reserve_bytes)
+        result = _prune(db, reserve_bytes, stale_keys)
+    _delete_stale_objects(stale_keys)
+    return result
 
 
 def validate_upload(run_id: str, name: str, mime: str, sha256: str, size: int):
@@ -238,8 +262,8 @@ def save_artifact(run_id: str, case_id: str, name: str, mime: str, sha256: str,
             _save_local(artifact, stream)
             return artifact
         s3_store.put_object(artifact["storage_key"], stream, size, mime, artifact["sha256"])
+    _ensure_schema()
     with session_scope(immediate=True) as db:
-        _ensure_schema(db)
         _insert(db, artifact)
     return artifact
 
@@ -252,9 +276,11 @@ def create_presigned_upload(run_id: str, case_id: str, name: str, mime: str,
     artifact = _artifact(run_id, case_id, name, mime, sha256, size, remote=True)
     artifact["status"] = "pending"
     upload = s3_store.presign_put(artifact["storage_key"], mime)
+    _ensure_schema()
     with session_scope(immediate=True) as db:
-        _ensure_schema(db)
+        stale_keys = _remove_stale_pending(db)
         _insert(db, artifact)
+    _delete_stale_objects(stale_keys)
     return {"artifact": artifact, "upload": upload}
 
 
@@ -270,17 +296,22 @@ def commit_presigned_upload(run_id: str, artifact_id: str) -> dict:
     if obj is None or obj["content_length"] != artifact["size"]:
         raise ValueError("Uploaded object missing or size mismatch")
     with session_scope() as db:
-        db.execute(text("""
+        updated = db.execute(text("""
             UPDATE fabric_artifacts SET status='ready'
             WHERE run_id=:run_id AND artifact_id=:artifact_id AND status='pending'
         """), artifact)
+    if not updated.rowcount:
+        current = get_artifact(run_id, artifact_id)
+        if not current or current["status"] != "ready":
+            raise LookupError("Fabric artifact expired")
+        return current
     artifact["status"] = "ready"
     return artifact
 
 
 def list_artifacts(run_id: str) -> list[dict]:
+    _ensure_schema()
     with session_scope() as db:
-        _ensure_schema(db)
         rows = db.execute(text("""
             SELECT * FROM fabric_artifacts WHERE run_id = :run_id AND status IN ('ready', 'evicted')
             ORDER BY created_at, artifact_id
@@ -290,9 +321,25 @@ def list_artifacts(run_id: str) -> list[dict]:
 
 def get_artifact(run_id: str, artifact_id: str) -> dict | None:
     params = {"run_id": _validate_id(run_id), "artifact_id": _validate_id(artifact_id)}
+    _ensure_schema()
     with session_scope() as db:
-        _ensure_schema(db)
         row = db.execute(text("""
             SELECT * FROM fabric_artifacts WHERE run_id = :run_id AND artifact_id = :artifact_id
         """), params).mappings().first()
         return dict(row) if row is not None else None
+
+
+def read_artifact_bytes(run_id: str, artifact_id: str) -> bytes:
+    artifact = get_artifact(run_id, artifact_id)
+    if not artifact or artifact["status"] != "ready":
+        raise FileNotFoundError(artifact_id)
+    limit = 4 * 1024 * 1024
+    if artifact["size"] > limit:
+        raise ValueError("Artifact exceeds 4 MiB")
+    stream = (s3_store.open_object(artifact["storage_key"]) if artifact["storage_backend"] == "s3"
+              else resolve_artifact_path(artifact).open("rb"))
+    with stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit or hashlib.sha256(data).hexdigest() != artifact["sha256"]:
+        raise ValueError("Invalid artifact size or digest")
+    return data

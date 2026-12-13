@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import os
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from mino_nexus.api.deps import current_session
+from mino_nexus.api.deps import current_session, require_project_write
 from mino_nexus.casework import fabric_run_store
 from mino_nexus.core.http_util import bearer, ok
 from mino_nexus.core.url_norm import canonical_origin
 from mino_nexus.loop import fabric_dispatch
+from mino_nexus.platform import auth_store
 from mino_nexus.resources import artifact_store, ccg_fabric, s3_store
 
 router = APIRouter(prefix=fabric_dispatch.FABRIC_PREFIX, tags=["FabricRuns"])
@@ -21,14 +23,19 @@ class FabricRunCreateRequest(BaseModel):
     client_request_id: str
     project_id: str = ""
     repo_url: str
-    revision: str
+    revision: str = Field(pattern=fabric_dispatch.REVISION_PATTERN)
     platform: str
     device_id: str
-    cases: list[str] = Field(default_factory=list)
+    cases: list[Annotated[str, Field(pattern=fabric_dispatch.CASE_PATTERN)]] = Field(min_length=1, max_length=64)
     base_url: str | None = None
     bundle_id: str | None = None
     parent_run_id: str | None = None
     timeout_seconds: int = Field(default=3600, gt=0)
+
+    @field_validator("repo_url")
+    @classmethod
+    def validate_repo(cls, value: str) -> str:
+        return fabric_dispatch.validate_repo_url(value)
 
 
 def _fabric_error(exc: ccg_fabric.FabricError) -> HTTPException:
@@ -60,6 +67,8 @@ def list_devices(_sess: dict = Depends(current_session)):
 
 @router.post("/runs")
 def create_run(body: FabricRunCreateRequest, request: Request, sess: dict = Depends(current_session)):
+    if body.project_id.strip():
+        require_project_write(body.project_id.strip(), sess)
     configured = (os.environ.get("MINO_NEXUS_PUBLIC_URL") or os.environ.get("MINO_PUBLIC_URL") or "").strip()
     origin = canonical_origin(configured or str(request.base_url.replace(path="/")))
     public_base_url = origin + request.scope.get("root_path", "") if origin else ""
@@ -110,13 +119,18 @@ def _require_upload_token(run_id: str, authorization: str):
         raise HTTPException(401, detail="Invalid Fabric upload token", headers={"WWW-Authenticate": "Bearer"})
 
 
+def _storage_admin(sess: dict = Depends(current_session)):
+    if not auth_store.is_admin_role(str(sess.get("role") or "")):
+        raise HTTPException(403, detail="Admin role required")
+
+
 @router.get("/storage/status")
-def storage_status(_sess: dict = Depends(current_session)):
+def storage_status(_admin=Depends(_storage_admin)):
     return ok(artifact_store.storage_status())
 
 
 @router.post("/storage/verify")
-def verify_storage(_sess: dict = Depends(current_session)):
+def verify_storage(_admin=Depends(_storage_admin)):
     if not s3_store.is_configured():
         return ok({"verified": True, **artifact_store.storage_status()})
     try:

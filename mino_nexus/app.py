@@ -86,6 +86,12 @@ async def lifespan(app: FastAPI):
     from mino_nexus.resources.allure_report_work import retire_claims as retire_reports
     SLog.i(TAG, f"启动恢复：协调器认领 {retire_server_claims()}，"
                 f"中断工具调用 {retire_server_calls()}，请求租约 {retire_server_leases()}，报告认领 {retire_reports()}")
+    from mino_nexus.loop import fabric_dispatch
+    try:
+        recovered = await asyncio.to_thread(fabric_dispatch.recover_in_flight_runs)
+        SLog.i(TAG, f"启动恢复：Fabric 运行 {recovered} 条")
+    except Exception as exc:
+        SLog.w(TAG, f"Fabric recovery failed: {type(exc).__name__}")
     from mino_nexus.core.build_info import initialize_instance_id
     initialize_instance_id()
     from mino_nexus.platform.auth_store import ensure_seed_users

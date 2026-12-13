@@ -1,10 +1,14 @@
 # HTTP 接口
 
-## Fabric 制品存储
+## Fabric 运行与制品存储
 
-`GET /fabric/storage/status` 需要登录。返回当前上传后端 backend、s3_configured、本地用量 local_used_bytes、上限 local_max_bytes 和保留天数 ttl_days、trace_ttl_days。下载按每条记录的后端读取，切换上传后端不会搬迁已有文件。
+`POST /fabric/runs` 指定项目时需要项目写权限。`revision` 必须是 40 位十六进制提交 ID，`cases` 需包含 1 至 64 个匹配 `^[a-zA-Z0-9_.-]{1,128}$` 的用例 ID。`repo_url` 只接受 HTTP 或 HTTPS，设置 `MINO_FABRIC_ALLOW_LOCAL_REPOS=1` 后才允许本地路径。`MINO_FABRIC_ALLOWED_REPOS` 可指定逗号分隔的仓库地址前缀。
 
-以下路径以 `/fabric/runs/{run_id}/artifacts` 为基准。上传请求使用该次运行的 Bearer upload_token，单件上限 64 MiB。
+`POST /fabric/runs/{run_id}/cancel` 可重试。远端尚未确认停止时返回 `cancelling`，确认停止或租约到期后转为 `cancelled`。
+
+`GET /fabric/storage/status` 和 `POST /fabric/storage/verify` 仅限管理员使用。前者返回当前上传后端 backend、s3_configured、本地用量 local_used_bytes、上限 local_max_bytes 和保留天数 ttl_days、trace_ttl_days。下载按每条记录的后端读取，切换上传后端不会搬迁已有文件。
+
+以下路径以 `/fabric/runs/{run_id}/artifacts` 为基准。上传请求使用该次运行的 Bearer upload_token，单件上限 64 MiB。运行结束后令牌失效。新建预签名上传或清理本地制品时，系统会清除超过一小时的 pending 记录并尝试删除对应远端对象。
 
 - `POST /presign` 提交 JSON 字段 case_id、name、mime、sha256、size。本地返回 multipart 模式，向 upload_url 提交同名表单字段和 file（无需 size）。原有 multipart 上传入口在两种后端均可用，服务端核对 SHA-256。
 - presigned_put 模式下，将原始字节和返回的 headers 通过 PUT 发往 upload_url，成功后用运行令牌 POST 到 commit_url。存储请求无需运行令牌。提交通过 HEAD 核对对象存在且长度相符，SHA-256 由客户端声明。提交前运行详情隐藏该条记录。预签名地址在过期前可重复使用，请勿记录或分享。

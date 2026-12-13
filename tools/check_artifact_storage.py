@@ -71,6 +71,12 @@ class S3Handler(BaseHTTPRequestHandler):
         if not verify(self.command, url, self.headers, body):
             self.send_error(403)
             return
+        if url.path.endswith("/denied"):
+            self.send_response(403)
+            self.end_headers()
+            error = f"<Error><Code>AccessDenied</Code><Message>Denied {ACCESS} {SECRET}</Message></Error>"
+            self.wfile.write(error.encode())
+            return
         objects = self.server.objects
         if self.command == "PUT":
             objects[url.path] = body
@@ -220,6 +226,21 @@ def remote(client, owner, root, endpoint):
     assert data(client.post(BASE + "/presign", headers=TOKEN, json=request)) == {
         "mode": "multipart", "upload_url": BASE}
     relayed = data(multipart(client, blob))
+    assert store.read_artifact_bytes(RUN, relayed["artifact_id"]) == blob
+    oversized = data(multipart(client, b"x" * (4 * 1024 * 1024 + 1)))
+    try:
+        store.read_artifact_bytes(RUN, oversized["artifact_id"])
+    except ValueError as exc:
+        assert "4 MiB" in str(exc)
+    else:
+        raise AssertionError("Receipt read exceeded cap")
+    assert s3_store.delete_object(oversized["storage_key"])
+    try:
+        s3_store.open_object("denied")
+    except RuntimeError as exc:
+        assert "HTTP 403 (AccessDenied: Denied" in str(exc) and ACCESS not in str(exc) and SECRET not in str(exc)
+    else:
+        raise AssertionError("expected S3 access denial")
     assert relayed["storage_backend"] == "s3" and relayed["expires_at"] is None
     assert not list(root.iterdir())
     # Even with ?redirect=1, default server_proxy mode streams through MinoNexus (200, never 307 to COS)
@@ -231,7 +252,20 @@ def remote(client, owner, root, endpoint):
     # Explicit opt-in direct mode still works if ever enabled
     with patch.dict(os.environ, MINO_S3_ALLOW_DIRECT_ACCESS="true"):
         assert data(client.get(STATUS, headers=owner))["relay_mode"] == "direct"
+        from sqlalchemy import text
+        from mino_nexus.core.database import session_scope
+
+        stale = data(client.post(BASE + "/presign", headers=TOKEN, json=request))
+        direct("PUT", stale["upload_url"], blob, stale["headers"])
         result = data(client.post(BASE + "/presign", headers=TOKEN, json=request))
+        stale_id = stale["artifact_id"]
+        stale_key = store.get_artifact(RUN, stale_id)["storage_key"]
+        with session_scope() as db:
+            db.execute(text("UPDATE fabric_artifacts SET created_at='2000-01-01' WHERE artifact_id=:id"),
+                       {"id": stale_id})
+        store.prune_local_artifacts()
+        assert store.get_artifact(RUN, stale_id) is None and s3_store.head_object(stale_key) is None
+        assert store.get_artifact(RUN, result["artifact_id"])["status"] == "pending"
         assert result["mode"] == "presigned_put" and result["headers"] == {"Content-Type": "image/png"}
         put, commit = result["upload_url"], result["commit_url"]
         url = BASE + "/" + result["artifact_id"]
@@ -305,6 +339,36 @@ def remote(client, owner, root, endpoint):
         assert probe["bucket"] == "bucket" and probe["backend"] == "s3", probe
 
 
+def schema_cache(root):
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+    from mino_nexus.core import database
+    from mino_nexus.casework import fabric_run_store
+    from mino_nexus.resources import artifact_store
+
+    path = root / "replacement.sqlite"
+    engine = create_engine(f"sqlite:///{path}")
+    ddl = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def track(conn, cursor, statement, parameters, context, many):
+        if statement.strip().startswith(("CREATE", "ALTER")):
+            ddl.append(statement)
+
+    with patch.object(database, "engine", engine), patch.object(database, "SessionLocal", sessionmaker(bind=engine)):
+        for generation in range(2):
+            path.touch()
+            ddl.clear()
+            try:
+                for _ in range(2):
+                    assert artifact_store.list_artifacts(RUN) == []
+                    assert fabric_run_store.list_in_flight_runs() == []
+                assert sum("CREATE TABLE" in sql for sql in ddl) == 2
+            finally:
+                engine.dispose()
+            path.rename(root / f"old-{generation}.sqlite")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="nexus-storage-") as temp, patch.dict(os.environ):
         for key in list(os.environ):
@@ -323,17 +387,24 @@ def main():
         try:
             migration()
             credentials = dict(username="storage-owner", password="storage-fixture-password")
-            create_local_user(**credentials)
+            user = dict(username="storage-user", password="storage-fixture-password")
+            create_local_user(**user, role="user")
+            nonadmin = {"Authorization": "Bearer " + login(**user)["token"]}
+            create_local_user(**credentials, role="admin")
             session = login(**credentials)
             owner = {"Authorization": "Bearer " + session["token"]}
             fabric_run_store.create_run(
                 RUN, session["user_id"], "fixture", sha256(b"fixture-upload").hexdigest(),
                 dict(client_request_id="request", project_id="project", repo_url="https://example.test",
-                     revision="main", platform="android", device_id="device", cases=["case"]))
+                     revision="a" * 40, platform="android", device_id="device", cases=["case"]))
             with closing(TestClient(create_app())) as client:
+                assert client.get(STATUS, headers=nonadmin).status_code == 403
+                assert client.post("/fabric/storage/verify", headers=nonadmin).status_code == 403
+                assert data(client.post("/fabric/storage/verify", headers=owner))["verified"]
                 local(client, owner, root)
                 with mock_s3() as endpoint:
                     remote(client, owner, root, endpoint)
+            schema_cache(Path(temp))
         finally:
             close_database()
     print("Artifact migration, local quota/TTL, SigV4 direct and multipart storage checks passed")

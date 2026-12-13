@@ -74,10 +74,10 @@ class FabricHandler(BaseHTTPRequestHandler):
         if (method, path) == ("POST", "/leases"):
             lease_id = f"lease-{len(server.leases) + 1}"
             server.leases[lease_id] = body
-            return 201, {"lease_id": lease_id}
+            return 201, {"lease_id": lease_id, "sn": "device-123"}
         if (method, path) == ("POST", "/jobs"):
             revision = body["argv"][body["argv"].index("--sha") + 1]
-            if revision == "reject":
+            if revision == "f" * 40:
                 token = body["env"]["MINO_UPLOAD_TOKEN"]
                 return 422, {"error": {"code": "job_rejected", "message": f"Job refused: {token}"}}
             job_id = f"job-{len(server.jobs) + 1}"
@@ -95,7 +95,13 @@ class FabricHandler(BaseHTTPRequestHandler):
             job_id = path.split("/")[2]
             if method == "POST" and path.endswith("/cancel"):
                 server.cancelled.add(job_id)
-                server.jobs[job_id]["status"] = "cancelled"
+                job = server.jobs[job_id]
+                job["attempts"] = job.get("attempts", 0) + 1
+                if job.get("delayed"):
+                    return 202, {"job": {"status": job["status"]}}
+                job["status"] = "cancelled"
+                if job.get("return_state"):
+                    return 200, {"job": {"status": "cancelled"}}
                 return 204, None
             if method == "GET":
                 return 200, {key: value for key, value in server.jobs[job_id].items() if key != "request"}
@@ -160,17 +166,40 @@ def wait_for(check, description):
     raise AssertionError(f"Timed out waiting for {description}")
 
 
-def exercise(client, server, owner, outsider):
+def exercise(client, server, owner, outsider, project_id):
+    from mino_nexus.loop import fabric_dispatch
+    from mino_nexus.casework import fabric_run_store as store
+
     assert client.get("/fabric/devices").status_code == 401
     devices = data(client.get("/fabric/devices", headers=owner))
     assert devices == {"enabled": True, "devices": [{"device_id": "fixture-device", "platform": "android"}]}
 
     payload = {
-        "client_request_id": "first", "project_id": "fixture-project",
-        "repo_url": "https://example.test/fixture.git", "revision": "good",
+        "client_request_id": "first", "project_id": project_id,
+        "repo_url": "https://example.test/fixture.git", "revision": "aB" * 20,
         "platform": "android", "device_id": "fixture-device", "cases": ["one", "two"],
         "base_url": "https://app.example.test", "bundle_id": "test.example.app",
     }
+
+    assert client.post(RUNS, json=payload, headers=outsider).status_code == 404
+    for changes in ({"revision": "main"}, {"revision": "g" * 40}, {"revision": "a" * 41},
+                    {"cases": []}, {"cases": ["a/b"]}, {"cases": ["a"] * 65}, {"cases": ["x" * 129]},
+                    {"repo_url": "/tmp/repo"}, {"repo_url": "-x"}, {"repo_url": "ssh://host/x"},
+                    {"repo_url": "https://example.test/ repo"}, {"repo_url": "https://example.test/\x00"}):
+        invalid = {**payload, **changes}
+        assert client.post(RUNS, json=invalid, headers=owner).status_code in (400, 422)
+        try:
+            fabric_dispatch.start_run("fixture", invalid, "http://testserver")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(changes)
+    with patch.dict(os.environ, MINO_FABRIC_ALLOW_LOCAL_REPOS="1"):
+        assert fabric_dispatch.validate_repo_url("/tmp/repo") == "/tmp/repo"
+    with patch.dict(os.environ, MINO_FABRIC_ALLOWED_REPOS="https://other.test/, https://allowed.test/"):
+        assert client.post(RUNS, json=payload, headers=owner).status_code == 422
+        assert fabric_dispatch.validate_repo_url("https://allowed.test/x")
+    assert not server.leases
 
     def start(**changes):
         return data(client.post(RUNS, json={**payload, **changes}, headers=owner))["run"]
@@ -191,7 +220,7 @@ def exercise(client, server, owner, outsider):
     assert data(client.get(RUNS, headers=outsider))["runs"] == []
     assert data(client.get(RUNS, headers=owner, params={"project_id": "elsewhere"}))["runs"] == []
     assert [item["run_id"] for item in data(client.get(
-        RUNS, headers=owner, params={"project_id": "fixture-project"}
+        RUNS, headers=owner, params={"project_id": project_id}
     ))["runs"]] == [run_id]
     with server.lock:
         assert len(server.jobs) == len(server.leases) == 1
@@ -199,17 +228,18 @@ def exercise(client, server, owner, outsider):
     assert request["argv"] == [
         "fixture-runner", "--fixture", "run", "--run-id", run_id,
         "--repo", payload["repo_url"], "--sha", payload["revision"], "--platform", "android",
-        "--cases", "one,two", "--base-url", payload["base_url"], "--bundle-id", payload["bundle_id"],
+        "--cases", "one,two", "--timeout", "3590", "--base-url", payload["base_url"],
+        "--bundle-id", payload["bundle_id"], "--device-sn", "device-123",
     ]
     upload_url = request["env"]["MINO_UPLOAD_URL"]
     assert upload_url == f"http://testserver{RUNS}/{run_id}/artifacts"
     upload_path = urlsplit(upload_url).path
     token = request["env"]["MINO_UPLOAD_TOKEN"]
 
-    def upload(blob, mime="image/png", digest=None, credential=token, name="fixture.png", path=upload_path):
+    def upload(blob, mime="image/png", digest=None, credential=token, name="fixture.png", path=upload_path, case="one"):
         return client.post(
             path, headers={"Authorization": f"Bearer {credential}"},
-            data={"case_id": "one", "name": name, "mime": mime,
+            data={"case_id": case, "name": name, "mime": mime,
                   "sha256": digest if digest is not None else hashlib.sha256(blob).hexdigest().upper()},
             files={"file": (name, blob, mime)},
         )
@@ -249,6 +279,20 @@ def exercise(client, server, owner, outsider):
     assert {a["artifact_id"] for a in finished["artifacts"]} == {a["artifact_id"] for a, _ in artifacts}
     assert data(client.post(f"{RUNS}/{run_id}/cancel", headers=owner))["run"]["status"] == "passed"
 
+    assert upload(PNG).status_code == 401
+    batch = start(client_request_id="batch", timeout_seconds=15)
+    batch_job = server.jobs[batch["fabric_job_id"]]
+    argv = batch_job["request"]["argv"]
+    assert argv[argv.index("--timeout") + 1] == "10"
+    large = {**RECEIPT, "result": {"cases": ["case" * 1024] * 64}}
+    data(upload(json.dumps(large).encode(), mime="application/json", case="_run", name="_runner_result.json",
+                credential=batch_job["request"]["env"]["MINO_UPLOAD_TOKEN"],
+                path=f"{RUNS}/{batch['run_id']}/artifacts"))
+    with server.lock:
+        batch_job.update(status="completed", stdout_tail=RESULT_LINE[:32])
+    wait_for(lambda: batch["fabric_lease_id"] in server.released, "batch receipt")
+    assert lookup(batch["run_id"])["result"] == large["result"]
+
     failure_receipt = {**RECEIPT, "framework_status": "error"}
     for name, job_update, expected_status, expected_framework in (
         ("missing", {"status": "succeeded"}, "failed", None),
@@ -267,11 +311,11 @@ def exercise(client, server, owner, outsider):
         assert actual["status"] == expected_status and actual["framework_status"] == expected_framework, actual
         assert actual["error_message"]
 
-    rejected = client.post(RUNS, json={**payload, "client_request_id": "reject", "revision": "reject"},
+    rejected = client.post(RUNS, json={**payload, "client_request_id": "reject", "revision": "f" * 40},
                            headers=owner)
     assert rejected.status_code == 422 and rejected.json()["detail"]["code"] == "job_rejected"
     assert rejected.json()["detail"]["message"] == "Job refused: [redacted]"
-    failed_start = start(client_request_id="reject", revision="reject")
+    failed_start = start(client_request_id="reject", revision="f" * 40)
     assert failed_start["status"] == "failed" and failed_start["fabric_lease_id"] in server.released
 
     cancel = start(client_request_id="cancel")
@@ -281,7 +325,88 @@ def exercise(client, server, owner, outsider):
     for _ in range(2):
         assert data(client.post(cancel_url, headers=owner))["run"]["status"] == "cancelled"
     assert cancel["fabric_job_id"] in server.cancelled
-    assert cancel["fabric_lease_id"] in server.released
+    wait_for(lambda: cancel["fabric_lease_id"] in server.released, "204 cancellation")
+
+    immediate = start(client_request_id="immediate")
+    server.jobs[immediate["fabric_job_id"]]["return_state"] = True
+    response = client.post(f"{RUNS}/{immediate['run_id']}/cancel", headers=owner)
+    assert data(response)["run"]["status"] == "cancelled"
+    wait_for(lambda: immediate["fabric_lease_id"] in server.released, "terminal cancel response")
+    delayed = start(client_request_id="delayed")
+    job = server.jobs[delayed["fabric_job_id"]]
+    job["delayed"] = True
+    for _ in range(2):
+        response = client.post(f"{RUNS}/{delayed['run_id']}/cancel", headers=owner)
+        assert data(response)["run"]["status"] == "cancelling"
+    assert job["attempts"] >= 2
+    time.sleep(0.1)
+    assert delayed["fabric_lease_id"] not in server.released
+    job["status"] = "cancelled"
+    wait_for(lambda: delayed["fabric_lease_id"] in server.released, "confirmed cancellation")
+    assert lookup(delayed["run_id"])["status"] == "cancelled"
+
+    # Hold submission open while the user cancels, before the job ID is durable.
+    from mino_nexus.resources import ccg_fabric
+    submit = ccg_fabric.start_job
+
+    def cancel_during_submit(lease, rid, *args):
+        response = submit(lease, rid, *args)
+        server.jobs[response["job_id"]]["delayed"] = True
+        current = store.get_run(rid)
+        assert fabric_dispatch.cancel_run(current["owner_user_id"], rid)["status"] == "cancelling"
+        return response
+
+    with patch.object(ccg_fabric, "start_job", cancel_during_submit):
+        race = start(client_request_id="submit-race")
+    wait_for(lambda: race["fabric_job_id"] in server.cancelled, "cancel after submission")
+    assert race["fabric_lease_id"] not in server.released
+    server.jobs[race["fabric_job_id"]]["status"] = "cancelled"
+    wait_for(lambda: race["fabric_lease_id"] in server.released, "late submission release")
+
+    for status in ("starting", "running", "cancelling"):
+        rid = "recover-" + status
+        store.create_run(rid, "fixture", rid, "hash", {**payload, "client_request_id": rid})
+        job_id = None if status == "starting" else rid
+        if job_id:
+            server.jobs[job_id] = {"status": "running", "delayed": True}
+        store.update_run(rid, expected_status="starting", status=status, fabric_job_id=job_id, fabric_lease_id=rid)
+    assert fabric_dispatch.recover_in_flight_runs() == 3
+    starting = store.get_run("recover-starting")
+    assert starting["status"] == "failed" and starting["finished_at"] and "recover-starting" in server.released
+    wait_for(lambda: "recover-cancelling" in server.cancelled, "restart cancellation")
+    assert "recover-cancelling" not in server.released
+    server.jobs["recover-cancelling"]["status"] = "cancelled"
+    wait_for(lambda: "recover-running" in server.renewed, "resumed renewal")
+    with server.lock:
+        server.jobs["recover-running"].update(status="completed", stdout_tail=RESULT_LINE)
+    for rid, expected in (("recover-running", "passed"), ("recover-cancelling", "cancelled")):
+        wait_for(lambda: rid in server.released, rid)
+        assert store.get_run(rid)["status"] == expected
+    from sqlalchemy import text
+    from mino_nexus.core.database import session_scope
+
+    def seed(rid, status, job_id):
+        store.create_run(rid, "fixture", rid, "hash", {**payload, "client_request_id": rid, "timeout_seconds": 12})
+        store.update_run(rid, expected_status="starting", status=status, fabric_job_id=job_id, fabric_lease_id=rid)
+
+    seed("expired", "running", "expired")
+    server.jobs["expired"] = {"status": "running"}
+    with session_scope() as db:
+        db.execute(text("UPDATE fabric_runs SET created_at='2000-01-01T00:00:00+00:00' WHERE run_id='expired'"))
+    seed("no-job", "running", None)
+    seed("cancel-no-job", "cancelling", None)
+    assert fabric_dispatch.recover_in_flight_runs() == 3
+    wait_for(lambda: "expired" in server.released, "expired deadline")
+    assert store.get_run("expired")["status"] == "timed_out"
+    assert store.get_run("no-job")["status"] == "failed" and "no-job" in server.released
+    assert store.get_run("cancel-no-job")["status"] == "cancelled" and "cancel-no-job" in server.released
+    seed("disabled", "running", "disabled")
+    seed("disabled-cancel", "cancelling", "disabled-cancel")
+    with patch.object(ccg_fabric, "is_configured", return_value=False):
+        assert fabric_dispatch.recover_in_flight_runs() == 2
+    assert store.get_run("disabled")["error_message"] == "Server restarted without Fabric configured"
+    assert store.get_run("disabled-cancel")["status"] == "cancelled" and "disabled-cancel" in server.released
+    assert not store.list_in_flight_runs()
     return artifacts, token, run_id
 
 
@@ -297,7 +422,8 @@ def main():
         for key in list(os.environ):
             if key.startswith(("MINO_S3_", "MINO_ARTIFACT_")) and key != "MINO_ARTIFACT_DIR":
                 os.environ.pop(key)
-        os.environ.pop("CCG_FABRIC_URL", None)
+        for key in ("CCG_FABRIC_URL", "MINO_PUBLIC_URL", "MINO_FABRIC_ALLOWED_REPOS", "MINO_FABRIC_ALLOW_LOCAL_REPOS"):
+            os.environ.pop(key, None)
         os.environ.pop("MINO_NEXUS_PUBLIC_URL", None)
         from fastapi.testclient import TestClient
         from sqlalchemy import text
@@ -310,15 +436,20 @@ def main():
         def session(username):
             password = "fixture-test-password"
             create_local_user(username=username, password=password)
-            return {"Authorization": "Bearer " + login(username=username, password=password)["token"]}
+            logged_in = login(username=username, password=password)
+            return {"Authorization": "Bearer " + logged_in["token"]}, logged_in
 
-        owner, outsider = session("fabric-owner"), session("fabric-outsider")
+        from mino_nexus.resources.project_store import create_project
+
+        owner, actor = session("fabric-owner")
+        outsider, _ = session("fabric-outsider")
+        project_id = create_project("fixture", owner=actor)["id"]
         try:
             # Exercise the actual mounted app without starting unrelated background workers.
             with closing(TestClient(create_app())) as client:
                 assert data(client.get("/fabric/devices", headers=owner)) == {"enabled": False, "devices": []}
                 with mock_fabric() as server:
-                    artifacts, token, run_id = exercise(client, server, owner, outsider)
+                    artifacts, token, run_id = exercise(client, server, owner, outsider, project_id)
                 # The listener has closed. Retrieval uses only local files and SQLite.
                 for artifact, blob in artifacts:
                     for suffix, disposition in (("", "attachment"), ("?inline=1", "inline")):

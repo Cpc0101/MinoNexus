@@ -6,11 +6,13 @@ import hmac
 import http.client
 import os
 import re
-import ssl
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
+from html import unescape
 from typing import BinaryIO
 from urllib.parse import quote, urlsplit
+
+from mino_nexus.core.tls import ssl_context as _ssl_context
 
 _ALGORITHM = "AWS4-HMAC-SHA256"
 _EMPTY_HASH = hashlib.sha256(b"").hexdigest()
@@ -179,22 +181,6 @@ def presign_get(key: str, filename: str, inline: bool = False, ttl_seconds: int 
     return url.geturl()
 
 
-def _ssl_context() -> ssl.SSLContext:
-    ctx = ssl.create_default_context()
-    if not os.environ.get("SSL_CERT_FILE") and not ctx.cert_store_stats().get("x509_ca"):
-        for candidate in ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"):
-            if os.path.isfile(candidate):
-                ctx.load_verify_locations(cafile=candidate)
-                break
-        else:
-            try:
-                import certifi  # type: ignore
-                ctx.load_verify_locations(cafile=certifi.where())
-            except ImportError:
-                pass
-    return ctx
-
-
 def _open_connection(parsed, timeout):
     if parsed.scheme == "https":
         return http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=timeout, context=_ssl_context())
@@ -235,10 +221,21 @@ def _request(method, key, payload_hash=_EMPTY_HASH, *, stream=None, length=0, mi
         response = connection.getresponse()
         if 200 <= response.status < 300:
             return _ObjectStream(connection, response)
-        response.close()
+        with response:
+            body = response.read(2048).decode("utf-8", errors="replace")
         if response.status == 404 and method != "PUT":
             raise FileNotFoundError(key)
-        raise RuntimeError(f"S3 {method} returned HTTP {response.status}")
+        fields = []
+        for tag in ("Code", "Message"):
+            match = re.search(fr"<{tag}>(.*?)</{tag}>", body, re.DOTALL)
+            if match:
+                fields.append(unescape(match[1]).strip())
+        detail = ": ".join(fields) or unescape(body).strip()
+        for credential in sorted((_secret_key(), _env("ACCESS_KEY")), key=len, reverse=True):
+            if credential:
+                detail = detail.replace(credential, "[redacted]")
+        suffix = f" ({' '.join(detail.split())})" if detail else ""
+        raise RuntimeError(f"S3 {method} returned HTTP {response.status}{suffix}")
     except (http.client.HTTPException, OSError) as exc:
         connection.close()
         if isinstance(exc, FileNotFoundError):

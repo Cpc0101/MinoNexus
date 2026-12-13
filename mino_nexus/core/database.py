@@ -5,6 +5,7 @@ import asyncio
 from contextlib import closing, contextmanager
 import os
 import threading
+from pathlib import Path
 from weakref import WeakSet
 from typing import Iterator
 
@@ -175,6 +176,28 @@ def session_scope(*, immediate: bool = False) -> Iterator[Session]:
             raise
         finally:
             db.close()
+
+
+_schema_lock = threading.Lock()
+
+
+def ensure_store_schema(ready: set[str], migrate) -> None:
+    """Publish readiness only after the migration commits, including after a DB rebind."""
+    ensure_db()
+    with _schema_lock:
+        path = Path(engine.url.database or ":memory:").resolve()
+        try:
+            stat = path.stat()
+            key = f"{path}:{id(engine.pool)}:{stat.st_dev}:{stat.st_ino}"
+        except FileNotFoundError:
+            key = None
+        if key in ready:
+            return
+        with session_scope(immediate=True) as db:
+            migrate(db)
+        ready.clear()
+        if key:
+            ready.add(key)
 
 
 _bootstrap_hook = None
