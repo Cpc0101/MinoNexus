@@ -6,6 +6,7 @@ import hmac
 import http.client
 import os
 import re
+import ssl
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from typing import BinaryIO
@@ -141,9 +142,26 @@ def presign_get(key: str, filename: str, inline: bool = False, ttl_seconds: int 
     return url.geturl()
 
 
+def _ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    if not os.environ.get("SSL_CERT_FILE") and not ctx.cert_store_stats().get("x509_ca"):
+        for candidate in ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"):
+            if os.path.isfile(candidate):
+                ctx.load_verify_locations(cafile=candidate)
+                break
+        else:
+            try:
+                import certifi  # type: ignore
+                ctx.load_verify_locations(cafile=certifi.where())
+            except ImportError:
+                pass
+    return ctx
+
+
 def _open_connection(parsed, timeout):
-    cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
-    return cls(parsed.hostname, parsed.port, timeout=timeout)
+    if parsed.scheme == "https":
+        return http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=timeout, context=_ssl_context())
+    return http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
 
 
 class _ObjectStream(AbstractContextManager):
