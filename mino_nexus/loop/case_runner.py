@@ -141,7 +141,7 @@ def run_cases(
     quality_binding: Optional[dict[str, Any]] = None,
     quality_baseline_id: str = "",
     quality_context_id: str = "",
-    native: Optional[dict[str, str]] = None,
+    native: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     phases: list[tuple[str, int]] = []
@@ -263,9 +263,10 @@ def run_cases(
     skipped_cases: list[dict[str, Any]] = []
     execution_selection: dict[str, Any]
     if native:
-        cases = [{"case_id": native["case_id"], "name": native["case_id"], "project_id": project_id,
-                  "script_path": native["script_path"], "source_revision_id": native["source_sha256"]}]
-        requested_total = 1
+        cases = [{"case_id": spec["case_id"], "name": spec["case_id"], "project_id": project_id,
+                  "script_path": spec["script_path"], "source_revision_id": spec["source_sha256"]}
+                 for spec in native.get("scripts", [native])]
+        requested_total = len(cases)
         cases, execution_selection = select_cases_by_tags(cases, source_revision=revision)
     elif debug:
         cases = [{"case_id": "debug", "name": "本机编写调试", "project_id": app.get("project_id"), "script_path": "debug.py", "run_purpose": "authoring"}]
@@ -347,16 +348,17 @@ def run_cases(
             surface=env_surface_id, script_commit=revision)
     if native:
         from mino_nexus.resources.node_registry import get_registry
-        from mino_nexus.loop.scout_record_tasks import _supports_admission_feature
-        if (device_sns != [native["sn"]] or task_platform != "web" or resolved_env != native["env_profile"]
-                or env_surface_id != native["env_surface"] or package.rstrip("/") != native["base_url"]
+        from mino_nexus.loop.scout_record_tasks import native_blocker
+        if (device_sns != [native["sn"]] or task_platform != ("ios" if "bundle_id" in native else "web") or resolved_env != native["env_profile"]
+                or env_surface_id != native["env_surface"] or package.rstrip("/") != native.get("base_url", native.get("bundle_id"))
                 or repo_public_url != native["repo_url"] or revision != native["revision"]):
             raise ValueError("native_target_changed")
         node, _ = get_registry().resolve(device_sns[0])
-        if not _supports_admission_feature(node, "native_playwright_ts_v1") or node.record_api_version != 1:
+        if native_blocker(node, task_platform, native["sn"], revision, native["lock_sha256"]):
             raise ValueError("native_scout_required")
         execution_selection["native_binding"] = digest(native)
         execution_selection["native_repo"] = repo_public_url
+        execution_selection["native_bindings"] = [digest(spec) for spec in native.get("scripts", [native])]
     playbook = {} if native else aas.get_playbook(app)
     run_id = run_store.new_run_id()
     if targets:
@@ -476,7 +478,7 @@ def run_cases(
             "max_parallelism": parallelism, "phase_budgets": phase_budgets, "queue_timeout_sec": queue_timeout_sec},
         "task_id": run_id,
         **({"execution_kind": "native"} if native else {}),
-        "engine": "playwright" if native else "agent",
+        "engine": ("appium" if task_platform == "ios" else "playwright") if native else "agent",
         "execution_mode": execution_mode,
         "run_type": run_type or "manual",
         "app_id": str(app.get("id") or ""),
@@ -526,7 +528,8 @@ def run_cases(
     if native:
         if derived_from and doc["environment_baseline_digest"] != (run_store.get(derived_from) or {}).get("environment_baseline_digest"):
             raise ValueError("native_baseline_changed")
-        seeded[0]["run_purpose"] = "engineering"
+        for unit in seeded:
+            unit["run_purpose"] = "engineering"
     else:
         from mino_nexus.casework.execution_contracts import freeze_contracts
         freeze_contracts(doc, case_sources=workflow_binding.pop("case_sources", {}))

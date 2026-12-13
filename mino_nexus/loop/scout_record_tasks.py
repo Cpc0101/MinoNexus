@@ -32,6 +32,21 @@ def _supports_admission_feature(node: Any, feature: str) -> bool:
                for cap in (getattr(node, "runtime_capabilities", None) or []))
 
 
+def native_blocker(node, platform, sn, revision, lock):
+    if node is None:
+        return "设备未连接或节点暂停接单"
+    mobile = platform == "ios"
+    feature = "native_appium_ios_v1" if mobile else "native_playwright_ts_v1"
+    if not _supports_admission_feature(node, feature) or node.record_api_version != 1:
+        return "节点未提供对应的原生执行能力"
+    if mobile and not _supports_admission_feature(node, P.native_ios_slot(sn)):
+        return "未绑定本机 Appium 端口"
+    if (mobile or _supports_admission_feature(node, "native_pins_v1")) and not _supports_admission_feature(
+            node, P.native_pin(revision, lock)):
+        return "节点未安装该版本的依赖"
+    return ""
+
+
 def project(row: dict[str, Any]) -> bool:
     """Project only the last durable summary; evidence remains on the original node."""
     from mino_nexus.casework import run_store

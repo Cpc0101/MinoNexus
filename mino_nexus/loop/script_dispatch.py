@@ -127,9 +127,9 @@ def dispatch_script_case(
             )
     if doc.get("execution_kind") == "native":
         from mino_nexus.casework.script_workspace import public_url
-        from mino_nexus.loop.scout_record_tasks import _supports_admission_feature
-        if (project_error or not _supports_admission_feature(node, "native_playwright_ts_v1")
-                or node.record_api_version != 1 or public_url((repo or {}).get("url")) != doc["execution_selection"]["native_repo"]):
+        from mino_nexus.loop.scout_record_tasks import native_blocker
+        if (project_error or native_blocker(node, effective_platform, sn, doc["revision"], case["inputs"]["lock_sha256"])
+                or public_url((repo or {}).get("url")) != doc["execution_selection"]["native_repo"]):
             return _outcome("blocked", "原生节点或仓库不匹配", t0, reason_code="native_target_changed",
                             failure_stage="admission", started="no")
     if node is not None and doc.get('execution_kind') != 'debug':

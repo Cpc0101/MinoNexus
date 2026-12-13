@@ -8,8 +8,10 @@ services:
       - "${MINO_BIND_ADDRESS:-127.0.0.1}:50104:50104"
     volumes:
       - mino-data:/data
+      - ./native-releases:/run/mino-native:ro
       - ${MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE:?Set MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE}:/run/secrets/credential-master.key:ro
     environment:
+      MINO_NATIVE_CATALOG: /run/mino-native/${MINO_NEXUS_IMAGE_TAG}.json
       MINO_NEXUS_PUBLIC_URL: ${MINO_NEXUS_PUBLIC_URL:-}
       MINO_WORKBENCH_PUBLIC_URL: ${MINO_WORKBENCH_PUBLIC_URL:-}
       MINO_SCOUT_MANIFEST_URL: ${MINO_SCOUT_MANIFEST_URL:-}

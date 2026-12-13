@@ -337,6 +337,21 @@ jobs:
           echo "MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=$TENCENT_DEPLOY_DIR/.secrets/credential-master.key" >> "$GITHUB_ENV"
           echo 'Validated existing master key or atomically installed the first key; no rotation performed.'
 
+      - name: Stage reviewed native catalog alongside the pinned image
+        env:
+          CATALOG: ${{ vars.MINO_NATIVE_CATALOG_JSON }}
+        run: |
+          set -euo pipefail
+          target="$TENCENT_USER@$TENCENT_HOST"
+          opts=(-i ~/.ssh/mino-nexus-deploy -o BatchMode=yes)
+          release="$TENCENT_DEPLOY_DIR/native-releases"
+          test -n "$CATALOG" || CATALOG='[]'
+          printf '%s' "$CATALOG" | jq -ce 'if type == "array" and length <= 512 then . else error("expected a release array") end' > "$RUNNER_TEMP/catalog.json"
+          ssh "${opts[@]}" "$target" "mkdir -p '$release'"
+          next="$release/$NEXUS_IMAGE_TAG.$GITHUB_RUN_ID.next"
+          scp "${opts[@]}" "$RUNNER_TEMP/catalog.json" "$target:$next"
+          ssh "${opts[@]}" "$target" "set -eu; chmod 0644 '$next'; mv -f '$next' '$release/$NEXUS_IMAGE_TAG.json'"
+
       - name: Upload deployment files
         run: |
           set -euo pipefail
