@@ -17,8 +17,41 @@ _EMPTY_HASH = hashlib.sha256(b"").hexdigest()
 _CHUNK = 64 * 1024
 
 
+def _file_env() -> dict[str, str]:
+    path = os.environ.get("MINO_S3_ENV_FILE", "").strip()
+    if not path:
+        return {}
+    result: dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8") as stream:
+            for raw in stream:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip().removeprefix("export ").strip()
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                    value = value[1:-1]
+                if key.startswith("MINO_S3_"):
+                    result[key] = value.strip()
+    except OSError:
+        return {}
+    return result
+
+
 def _env(name: str, default: str = "") -> str:
-    return os.environ.get("MINO_S3_" + name, default).strip()
+    full = "MINO_S3_" + name
+    if full in os.environ:
+        direct = os.environ[full].strip()
+        if direct:
+            return direct
+    file_vals = _file_env()
+    if full in file_vals:
+        return file_vals[full]
+    if full in os.environ:
+        return ""
+    return default
 
 
 def _secret_key() -> str:

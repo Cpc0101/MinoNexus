@@ -337,6 +337,35 @@ jobs:
           echo "MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=$TENCENT_DEPLOY_DIR/.secrets/credential-master.key" >> "$GITHUB_ENV"
           echo 'Validated existing master key or atomically installed the first key; no rotation performed.'
 
+      - name: Install optional S3/COS artifact storage config
+        env:
+          MINO_S3_ENDPOINT: ${{ vars.MINO_S3_ENDPOINT }}
+          MINO_S3_BUCKET: ${{ vars.MINO_S3_BUCKET }}
+          MINO_S3_REGION: ${{ vars.MINO_S3_REGION }}
+          MINO_S3_PREFIX: ${{ vars.MINO_S3_PREFIX }}
+          MINO_S3_ACCESS_KEY: ${{ secrets.MINO_S3_ACCESS_KEY }}
+          MINO_S3_SECRET_KEY: ${{ secrets.MINO_S3_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          s3_file="$TENCENT_DEPLOY_DIR/.secrets/cos-artifacts.env"
+          echo "MINO_S3_ENV_FILE=$s3_file" >> "$GITHUB_ENV"
+          if [ -n "$MINO_S3_ENDPOINT" ] && [ -n "$MINO_S3_BUCKET" ] && [ -n "$MINO_S3_ACCESS_KEY" ] && [ -n "$MINO_S3_SECRET_KEY" ]; then
+            {
+              printf 'MINO_S3_ENDPOINT=%s\n' "$MINO_S3_ENDPOINT"
+              printf 'MINO_S3_BUCKET=%s\n' "$MINO_S3_BUCKET"
+              printf 'MINO_S3_REGION=%s\n' "${MINO_S3_REGION:-}"
+              printf 'MINO_S3_PREFIX=%s\n' "${MINO_S3_PREFIX:-fabric-artifacts}"
+              printf 'MINO_S3_ACCESS_KEY=%s\n' "$MINO_S3_ACCESS_KEY"
+              printf 'MINO_S3_SECRET_KEY=%s\n' "$MINO_S3_SECRET_KEY"
+            } | ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; chmod 0700 '$TENCENT_DEPLOY_DIR/.secrets'; umask 077; tmp='$s3_file.next'; cat > \"\$tmp\"; chmod 0600 \"\$tmp\"; mv -f \"\$tmp\" '$s3_file'"
+            echo "Installed S3/COS artifact config for bucket $MINO_S3_BUCKET ($MINO_S3_ENDPOINT)"
+          else
+            ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; if [ ! -f '$s3_file' ]; then umask 077; : > '$s3_file'; fi"
+            echo 'No S3/COS secrets set in workflow; preserving existing server cos-artifacts.env or empty placeholder.'
+          fi
+
       - name: Stage reviewed native catalog alongside the pinned image
         env:
           CATALOG: ${{ vars.MINO_NATIVE_CATALOG_JSON }}
@@ -373,7 +402,7 @@ jobs:
         run: |
           set -euo pipefail
           ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "MINO_PROXY_IPS='$MINO_PROXY_IPS' MINO_DEPLOY_SKIP_PULL=1 MINO_DEPLOY_MIN_FREE_KB='$MINO_DEPLOY_MIN_FREE_KB' MINO_NEXUS_PUBLIC_URL='$MINO_NEXUS_PUBLIC_URL' MINO_WORKBENCH_PUBLIC_URL='$MINO_WORKBENCH_PUBLIC_URL' MINO_SCOUT_MANIFEST_URL='$MINO_SCOUT_MANIFEST_URL' MINO_WORKBENCH_ORIGINS='$MINO_WORKBENCH_ORIGINS' MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE='$MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE' bash '$TENCENT_DEPLOY_DIR/.deploy-tencent.sh' '$NEXUS_VERSION' '$NEXUS_IMAGE_TAG' '$TENCENT_DEPLOY_DIR'"
+            "MINO_PROXY_IPS='$MINO_PROXY_IPS' MINO_DEPLOY_SKIP_PULL=1 MINO_DEPLOY_MIN_FREE_KB='$MINO_DEPLOY_MIN_FREE_KB' MINO_NEXUS_PUBLIC_URL='$MINO_NEXUS_PUBLIC_URL' MINO_WORKBENCH_PUBLIC_URL='$MINO_WORKBENCH_PUBLIC_URL' MINO_SCOUT_MANIFEST_URL='$MINO_SCOUT_MANIFEST_URL' MINO_WORKBENCH_ORIGINS='$MINO_WORKBENCH_ORIGINS' MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE='$MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE' MINO_S3_ENV_FILE='$MINO_S3_ENV_FILE' bash '$TENCENT_DEPLOY_DIR/.deploy-tencent.sh' '$NEXUS_VERSION' '$NEXUS_IMAGE_TAG' '$TENCENT_DEPLOY_DIR'"
 
       - name: Verify deployment from Tencent
         run: |
@@ -391,7 +420,22 @@ jobs:
           grep -Fx "MINO_SCOUT_MANIFEST_URL=$MINO_SCOUT_MANIFEST_URL" /tmp/nexus-runtime-env.txt
           grep -Fx "MINO_WORKBENCH_ORIGINS=$MINO_WORKBENCH_ORIGINS" /tmp/nexus-runtime-env.txt
           grep -Fx 'MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=/run/secrets/credential-master.key' /tmp/nexus-runtime-env.txt
-          echo 'Verified Nexus runtime public URLs and credential key mount'
+          grep -Fx 'MINO_S3_ENV_FILE=/run/secrets/cos-artifacts.env' /tmp/nexus-runtime-env.txt
+          echo 'Verified Nexus runtime public URLs, credential key mount, and S3 env file mount'
+
+      - name: Verify live S3/COS artifact storage connectivity
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "cd '$TENCENT_DEPLOY_DIR' && docker compose exec -T nexus python -" <<'PY'
+          import json
+          from mino_nexus.resources import artifact_store, s3_store
+          status = artifact_store.storage_status()
+          print("STORAGE_STATUS:", json.dumps(status, ensure_ascii=False))
+          if s3_store.is_configured():
+              probe = s3_store.verify_connectivity()
+              print("S3_LIVE_PROBE:", json.dumps(probe, ensure_ascii=False))
+          PY
 
       - name: Verify migrated quality schema
         run: |

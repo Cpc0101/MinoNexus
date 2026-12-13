@@ -10,6 +10,7 @@ services:
       - mino-data:/data
       - ./native-releases:/run/mino-native:ro
       - ${MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE:?Set MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE}:/run/secrets/credential-master.key:ro
+      - ${MINO_S3_ENV_FILE:-./.secrets/cos-artifacts.env}:/run/secrets/cos-artifacts.env:ro
     environment:
       MINO_NATIVE_CATALOG: /run/mino-native/${MINO_NEXUS_IMAGE_TAG}.json
       MINO_NEXUS_PUBLIC_URL: ${MINO_NEXUS_PUBLIC_URL:-}
@@ -17,6 +18,7 @@ services:
       MINO_SCOUT_MANIFEST_URL: ${MINO_SCOUT_MANIFEST_URL:-}
       MINO_WORKBENCH_ORIGINS: ${MINO_WORKBENCH_ORIGINS:-}
       MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE: /run/secrets/credential-master.key
+      MINO_S3_ENV_FILE: /run/secrets/cos-artifacts.env
       # Optional CCG Fabric delegation & S3/COS artifact storage + local quota guards.
       CCG_FABRIC_URL: ${CCG_FABRIC_URL:-}
       CCG_FABRIC_TOKEN: ${CCG_FABRIC_TOKEN:-}

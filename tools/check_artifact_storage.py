@@ -275,6 +275,19 @@ def remote(client, owner, root, endpoint):
     # Verify POST /fabric/storage/verify round-trips PUT -> HEAD -> GET -> DELETE against mock S3
     verified = data(client.post("/fabric/storage/verify", headers=owner))
     assert verified["verified"] is True and verified["backend"] == "s3" and verified["bucket"] == "bucket", verified
+    # Verify MINO_S3_ENV_FILE fallback works cleanly when MINO_S3_* vars are cleared
+    env_file = root.parent / "cos-test.env"
+    env_file.write_text(
+        f"MINO_S3_ENDPOINT={endpoint}\nMINO_S3_BUCKET=bucket\nMINO_S3_REGION={REGION}\n"
+        f"MINO_S3_ACCESS_KEY={ACCESS}\nMINO_S3_SECRET_KEY={SECRET}\nMINO_S3_PATH_STYLE=true\n",
+        encoding="utf-8",
+    )
+    cleared = {k: "" for k in ("MINO_S3_ENDPOINT", "MINO_S3_BUCKET", "MINO_S3_REGION",
+                               "MINO_S3_ACCESS_KEY", "MINO_S3_SECRET_KEY", "MINO_S3_PATH_STYLE")}
+    with patch.dict(os.environ, {**cleared, "MINO_S3_ENV_FILE": str(env_file)}):
+        assert s3_store.is_configured() is True
+        probe = s3_store.verify_connectivity()
+        assert probe["bucket"] == "bucket" and probe["backend"] == "s3", probe
 
 
 def main():
