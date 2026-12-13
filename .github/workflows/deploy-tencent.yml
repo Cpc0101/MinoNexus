@@ -358,11 +358,11 @@ jobs:
               printf 'MINO_S3_ACCESS_KEY=%s\n' "$MINO_S3_ACCESS_KEY"
               printf 'MINO_S3_SECRET_KEY=%s\n' "$MINO_S3_SECRET_KEY"
             } | ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; chmod 0700 '$TENCENT_DEPLOY_DIR/.secrets'; umask 077; tmp='$s3_file.next'; cat > \"\$tmp\"; chmod 0600 \"\$tmp\"; mv -f \"\$tmp\" '$s3_file'"
+              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; chmod 0700 '$TENCENT_DEPLOY_DIR/.secrets'; umask 077; tmp='$s3_file.next'; cat > \"\$tmp\"; chown 10001:10001 \"\$tmp\"; chmod 0400 \"\$tmp\"; mv -f \"\$tmp\" '$s3_file'"
             echo "Installed S3/COS artifact config for bucket $MINO_S3_BUCKET ($MINO_S3_ENDPOINT)"
           else
             ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; if [ ! -f '$s3_file' ]; then umask 077; : > '$s3_file'; fi"
+              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; if [ ! -f '$s3_file' ]; then umask 077; : > '$s3_file'; chown 10001:10001 '$s3_file'; chmod 0400 '$s3_file'; fi"
             echo 'No S3/COS secrets set in workflow; preserving existing server cos-artifacts.env or empty placeholder.'
           fi
 
@@ -424,17 +424,25 @@ jobs:
           echo 'Verified Nexus runtime public URLs, credential key mount, and S3 env file mount'
 
       - name: Verify live S3/COS artifact storage connectivity
+        env:
+          EXPECT_S3_BUCKET: ${{ vars.MINO_S3_BUCKET }}
         run: |
           set -euo pipefail
           ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "cd '$TENCENT_DEPLOY_DIR' && docker compose exec -T nexus python -" <<'PY'
-          import json
+            "cd '$TENCENT_DEPLOY_DIR' && docker compose exec -T -e EXPECT_S3_BUCKET='$EXPECT_S3_BUCKET' nexus python -" <<'PY'
+          import json, os
+          import mino_nexus.startup  # noqa: F401
           from mino_nexus.resources import artifact_store, s3_store
           status = artifact_store.storage_status()
           print("STORAGE_STATUS:", json.dumps(status, ensure_ascii=False))
+          expected_bucket = os.environ.get("EXPECT_S3_BUCKET", "").strip()
+          if expected_bucket:
+              assert s3_store.is_configured(), "Expected S3/COS to be configured inside nexus container"
           if s3_store.is_configured():
               probe = s3_store.verify_connectivity()
               print("S3_LIVE_PROBE:", json.dumps(probe, ensure_ascii=False))
+              if expected_bucket:
+                  assert probe["bucket"] == expected_bucket, (probe["bucket"], expected_bucket)
           PY
 
       - name: Verify migrated quality schema
