@@ -34,6 +34,7 @@ from mino_nexus.api import (
     rCaseRunner,
     rDevice,
     rDocs,
+    rFabricRuns,
     rFlowBlocks,
     rForward,
     rMcp,
@@ -249,6 +250,7 @@ def create_app() -> FastAPI:
     app.include_router(rDevice.router)
     app.include_router(rForward.router)
     app.include_router(rCaseRunner.router)
+    app.include_router(rFabricRuns.router)
     app.include_router(rObserve.router)
     app.include_router(rSettings.router)
     app.include_router(rDocs.router)

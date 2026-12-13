@@ -1,0 +1,135 @@
+"""Authenticated Fabric runs and runner artifact callbacks."""
+from __future__ import annotations
+
+import os
+
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from mino_nexus.api.deps import current_session
+from mino_nexus.casework import fabric_run_store
+from mino_nexus.core.http_util import bearer, ok
+from mino_nexus.core.url_norm import canonical_origin
+from mino_nexus.loop import fabric_dispatch
+from mino_nexus.resources import artifact_store, ccg_fabric
+
+router = APIRouter(prefix=fabric_dispatch.FABRIC_PREFIX, tags=["FabricRuns"])
+
+
+class FabricRunCreateRequest(BaseModel):
+    client_request_id: str
+    project_id: str
+    repo_url: str
+    revision: str
+    platform: str
+    device_id: str
+    cases: list[str] = Field(default_factory=list)
+    base_url: str | None = None
+    bundle_id: str | None = None
+    parent_run_id: str | None = None
+    timeout_seconds: int = Field(default=3600, gt=0)
+
+
+def _fabric_error(exc: ccg_fabric.FabricError) -> HTTPException:
+    status = exc.status_code if 400 <= exc.status_code <= 599 else 502
+    return HTTPException(status, detail={"code": exc.code, "message": exc.message})
+
+
+def _owned_run(run_id: str, sess: dict = Depends(current_session)) -> dict:
+    try:
+        return fabric_dispatch.owned_run(str(sess["user_id"]), run_id)
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+
+def _artifact_response(request: Request, artifact: dict) -> dict:
+    url = request.url_for("download_fabric_artifact", run_id=artifact["run_id"], artifact_id=artifact["artifact_id"])
+    return {**artifact, "url": url.path}
+
+
+@router.get("/devices")
+def list_devices(_sess: dict = Depends(current_session)):
+    enabled = ccg_fabric.is_configured()
+    try:
+        devices = ccg_fabric.list_devices() if enabled else []
+    except ccg_fabric.FabricError as exc:
+        raise _fabric_error(exc) from exc
+    return ok({"enabled": enabled, "devices": devices})
+
+
+@router.post("/runs")
+def create_run(body: FabricRunCreateRequest, request: Request, sess: dict = Depends(current_session)):
+    configured = os.environ.get("MINO_NEXUS_PUBLIC_URL", "").strip()
+    origin = canonical_origin(configured or str(request.base_url.replace(path="/")))
+    public_base_url = origin + request.scope.get("root_path", "") if origin else ""
+    try:
+        run = fabric_dispatch.start_run(str(sess["user_id"]), body.model_dump(), public_base_url)
+    except fabric_dispatch.RunConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    except ccg_fabric.FabricError as exc:
+        raise _fabric_error(exc) from exc
+    return ok({"run": run})
+
+
+@router.get("/runs")
+def list_runs(project_id: str | None = None, sess: dict = Depends(current_session)):
+    return ok({"runs": fabric_run_store.list_runs(str(sess["user_id"]), project_id)})
+
+
+@router.get("/runs/{run_id}")
+def get_run(request: Request, run: dict = Depends(_owned_run)):
+    artifacts = artifact_store.list_artifacts(run["run_id"])
+    return ok({"run": {**run, "artifacts": [_artifact_response(request, artifact) for artifact in artifacts]}})
+
+
+@router.post("/runs/{run_id}/cancel")
+def cancel_run(run_id: str, sess: dict = Depends(current_session)):
+    try:
+        run = fabric_dispatch.cancel_run(str(sess["user_id"]), run_id)
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ccg_fabric.FabricError as exc:
+        raise _fabric_error(exc) from exc
+    return ok({"run": run})
+
+
+@router.post("/runs/{run_id}/artifacts")
+def upload_artifact(
+    run_id: str, request: Request, case_id: str = Form(...), name: str = Form(...),
+    mime: str = Form(...), sha256: str = Form(...), file: UploadFile = File(...),
+    authorization: str = Header(default=""),
+):
+    if (not authorization.strip().lower().startswith("bearer ")
+            or not fabric_run_store.verify_upload_token(run_id, bearer(authorization))):
+        raise HTTPException(401, detail="Invalid Fabric upload token", headers={"WWW-Authenticate": "Bearer"})
+    try:
+        if file.size is not None and file.size > artifact_store.MAX_ARTIFACT_SIZE:
+            raise ValueError("Artifact exceeds 64 MiB")
+        artifact = artifact_store.save_artifact(run_id, case_id, name, mime, sha256, file.file)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    return ok(_artifact_response(request, artifact))
+
+
+@router.get("/runs/{run_id}/artifacts/{artifact_id}", name="download_fabric_artifact")
+def download_artifact(artifact_id: str, inline: int = Query(0, ge=0, le=1), run: dict = Depends(_owned_run)):
+    try:
+        artifact = artifact_store.get_artifact(run["run_id"], artifact_id)
+        if artifact:
+            path = artifact_store.resolve_artifact_path(artifact)
+            if path.is_file():
+                return FileResponse(
+                    path, media_type=artifact["mime"], filename=artifact["name"],
+                    content_disposition_type="inline" if inline else "attachment",
+                    headers={
+                        "X-Content-Type-Options": "nosniff",
+                        "Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+                        "Cache-Control": "private, no-store",
+                    },
+                )
+    except ValueError as exc:
+        raise HTTPException(404, detail="Fabric artifact not found") from exc
+    raise HTTPException(404, detail="Fabric artifact not found")
