@@ -3,6 +3,7 @@ from typing import Any
 import time
 from mino_nexus.core.schemas import PlanEvent, EventResult
 from mino_nexus.core.protocol import EventStatus
+from mino_nexus.loop.entry_dispatch import dispatch_entry
 from mino_nexus.loop.local_executors import (_result, _dispatch_device, _hierarchy_nodes,
     _FSM_DEGRADE_HINT, _FSM_SAME_PAGE_HINT, _skip_tab_fallback,
     _fold_tap_label, _params_tap_label, _tap_params_has_point, _tap_selector_likely_on_screen, _visible_tab_labels)
@@ -98,8 +99,6 @@ def plan_and_dispatch_next(
     if not fsm:
         # 没有已发布路线图时，不再转去开环乱点；先查页面入口档案。
         # 入口也缺失就明确报缺口，由 dispatch_pending 阻断当前用例。
-        from mino_nexus.navigation.entries.plan import dispatch_entry
-
         return dispatch_entry(
             event=event,
             ctx=ctx,
@@ -311,8 +310,6 @@ def plan_and_dispatch_next(
             nav_attempt["plan_ok"] = False
             nav_attempt["plan_error"] = err
             if _skip_tab_fallback(localized, ctx):
-                from mino_nexus.navigation.entries.plan import dispatch_entry
-
                 return dispatch_entry(
                     event=event,
                     ctx=ctx,
@@ -335,8 +332,6 @@ def plan_and_dispatch_next(
                     nav_attempt["fallback_tab"] = step_params.get("selector_text") or ""
                 else:
                     # 图上没有路，也没有可直点的 Tab：查入口档案，不转开环乱点。
-                    from mino_nexus.navigation.entries.plan import dispatch_entry
-
                     return dispatch_entry(
                         event=event,
                         ctx=ctx,

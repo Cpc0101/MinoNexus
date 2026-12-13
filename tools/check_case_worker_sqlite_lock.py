@@ -96,7 +96,7 @@ def main():
                 assert not result.get('error')  # Writer exclusion also prevents error persistence.
             else:
                 assert len(failed) == 1 and result['status'] not in {'running', 'queued'}, result
-                assert 'sqlite_code=5' in result['error'] and 'casework/run_store.py:' in result['error']
+                assert 'sqlite_code=5' in result['error'] and 'casework/run_schedule.py:' in result['error']
                 assert 'holder=unknown' in result['error']
                 assert result['resource_queue']['fixture-group']['state'] == 'waiting'
             assert elapsed < 2, elapsed

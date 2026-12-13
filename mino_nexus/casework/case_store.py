@@ -5,14 +5,9 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from mino_nexus.core.protocol import normalize_case_tags as _normalize_case_tags
+from mino_nexus.resources.project_case_reader import list_cases, normalize_case_tags, public_case as _public
 
 ConflictAction = Literal["overwrite", "skip"]
-
-
-def normalize_case_tags(value: Any) -> list[str]:
-    """Normalize execution tags while keeping their display spelling stable."""
-    return _normalize_case_tags(value)
 
 
 def _now() -> str:
@@ -24,31 +19,6 @@ def _client_updated_at(raw):
     if len(stamps) == 2 and stamps[0] != stamps[1]:
         raise ValueError('case_revision_conflict')
     return stamps[0] if stamps else None
-
-
-def _public(row) -> dict[str, Any]:
-    extra = dict(row.extra or {}) if isinstance(row.extra, dict) else {}
-    out = {
-        **extra,
-        "case_id": row.case_id,
-        "project_id": row.project_id,
-        "name": row.name or extra.get("name") or row.case_id,
-        "module": row.module or extra.get("module") or "",
-        "platform": row.platform or extra.get("platform") or "",
-        "aspect": row.aspect or extra.get("aspect") or "正向",
-        "precondition": row.precondition or extra.get("precondition") or "",
-        "steps": list(row.steps or extra.get("steps") or []),
-        "expected": list(row.expected or extra.get("expected") or []),
-        "steps_raw": row.steps_raw or extra.get("steps_raw") or "",
-        "expected_raw": row.expected_raw or extra.get("expected_raw") or "",
-        "point_ids": list(row.point_ids or extra.get("point_ids") or []),
-        "source": row.source or extra.get("source") or "",
-        "requirement_id": row.requirement_id or extra.get("requirement_id") or "",
-        "tags": normalize_case_tags(extra.get("tags")),
-        "index": row.sort_index,
-        "updated_at": row.updated_at or "",
-    }
-    return out
 
 
 def allocate_case_id(project_id: str, *, db=None) -> str:
@@ -81,7 +51,7 @@ def list_case_page(project_id: str, *, limit: int, offset: int = 0, search: str 
     from sqlalchemy import func, or_
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.case import ProjectCase
-    from mino_nexus.casework.run_store import last_case_results
+    from mino_nexus.casework.run_history import last_case_results
 
     results = last_case_results(app_id) if result != "all" else {}
     with session_scope() as db:
@@ -149,26 +119,6 @@ def count_cases(project_id: str, requirement_id: str = "") -> int:
         if rid:
             q = q.filter(ProjectCase.requirement_id == rid)
         return q.count()
-    finally:
-        db.close()
-
-
-def list_cases(project_id: str, requirement_id: str = "") -> list[dict[str, Any]]:
-    from mino_nexus.core.database import SessionLocal, ensure_db
-    from mino_nexus.models.case import ProjectCase
-
-    pid = str(project_id or "").strip()
-    if not pid:
-        return []
-    ensure_db()
-    db = SessionLocal()
-    try:
-        q = db.query(ProjectCase).filter(ProjectCase.project_id == pid)
-        rid = str(requirement_id or "").strip()
-        if rid:
-            q = q.filter(ProjectCase.requirement_id == rid)
-        rows = q.order_by(ProjectCase.sort_index, ProjectCase.pk).all()
-        return [_public(r) for r in rows]
     finally:
         db.close()
 

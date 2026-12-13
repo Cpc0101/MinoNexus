@@ -5,23 +5,10 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from mino_nexus.casework.run_merge import CHECKPOINT_KEY as KEY, initial_checkpoint as initial  # noqa: F401
 from mino_nexus.core.database import override_sqlite_busy_timeout, session_scope
 from mino_nexus.models.run import AppRegressionRun
 from mino_nexus.platform.identity import require_user_id
-
-KEY = 'worker_checkpoint'
-
-
-def initial(doc):
-    doc.pop(KEY, None)
-    if (doc.get('execution_kind', 'case') == 'case' and doc.get('owner_user_id')
-            and doc.get('cases') and any(case.get('script_path') for case in doc['cases'])
-            and all(case.get('status') in {None, 'pending'}
-                    and not case.get('attempt_id') and not case.get('started_at')
-                    for case in doc['cases'])
-            and not any(entry.get('mode') == 'bundle' for entry in (doc.get('resource_queue') or {}).values())):
-        # Created in the original request/admission transaction, before any job.
-        doc[KEY] = dict(contract=1, generation=0, phase='unstarted', token='', units=[])
 
 
 def current(doc):

@@ -1,12 +1,18 @@
 """Pure task projection: execution units, expectations and assertions never mix."""
 from __future__ import annotations
 from datetime import datetime
+from typing import Any
 
+LIVE_TASK_STATUSES = frozenset({"running", "queued"})
 LIVE = {"pending", "queued", "running", "accepted", "cancel_requested"}
 ALIASES = {"product_fail": "fail", "tool_blocked": "blocked", "env_blocked": "blocked",
            "skip": "skipped", "unverified": "unverified", "unknown": "unverified",
            "untestable": "unverified", "unverifiable": "unverified", "unexecutable": "unverified"}
 STATES = ("passed", "failed", "blocked", "declined", "skipped", "cancelled", "unverified", "pending")
+
+
+def task_is_live(doc: dict[str, Any] | None) -> bool:
+    return str((doc or {}).get("status") or "") in LIVE_TASK_STATUSES
 
 
 def purpose(case, doc):
@@ -144,3 +150,28 @@ def task_report(doc):
                        "execution_finished_at": max((c["finished_at"] for c in cases if timestamp(c.get("finished_at")) == max(known_ends)), default=None) if duration is not None else None,
                        "duration_ms": duration, "issue": issue},
             "source": {"task_id": doc.get("run_id") or doc.get("task_id") or "", "parent_task_id": (doc.get("source_context") or {}).get("parent_task_id") or doc.get("derived_from") or ""}}
+
+
+def refresh_task_statistics(doc: dict[str, Any]) -> dict[str, Any]:
+    """Update only derived counters on the supplied working copy before storage or rendering."""
+    cases = [c for c in (doc.get("cases") or []) if isinstance(c, dict)]
+    report = task_report(doc)
+    doc["statistics"] = report
+    execution, formal = report["execution_units"], report["formal"]
+    doc.update(total=execution["total"], completed=execution["completed"],
+               executed=execution["executed"], not_run=execution["not_run"],
+               execution_unknown=execution["execution_unknown"],
+               **{key: formal[key] for key in ("passed", "failed", "blocked", "declined", "cancelled", "skipped", "unverified")})
+    for terminal in ("product_fail", "tool_blocked", "env_blocked"):
+        doc[terminal] = sum(1 for c in cases if c.get("status") == terminal)
+    completed = execution["completed"]
+    current = ""
+    for c in cases:
+        if c.get("status") == "running":
+            current = str(c.get("case_id") or "")
+            break
+    doc["current_case_id"] = current
+    total = doc["total"]
+    doc["progress"] = min(100, int(completed / total * 100 + 0.5)) if total else 0
+    doc["pass_rate"] = formal["pass_rate"]
+    return doc

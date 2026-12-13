@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from mino_nexus.catalog import registry as plugin_registry
+from mino_nexus.catalog.flow_block_resolution import dispatchable_block_ids
 from mino_nexus.catalog.models import Capability
 from mino_nexus.runtime.run_context import RunContext
 
@@ -151,8 +152,6 @@ def available_menu_brief(
     if (kind == "agent" and str(phase or "do") in ("prep", "do", "check")
             and "run_flow_block" not in seen):
         try:
-            from mino_nexus.loop.block_dispatch import dispatchable_block_ids
-
             block_ids = dispatchable_block_ids(app_id=str(getattr(ctx, "app_id", "") or ""))
         except Exception:  # noqa: BLE001 - 菜单降级不能拖垮整个决策
             block_ids = []
@@ -183,8 +182,6 @@ def recovery_menu_brief(ctx: RunContext, *, platform: str = "") -> list[dict[str
     rows: list[dict[str, Any]] = []
     if any(plugin_registry.platform_ok(list(rule.platforms or []), plat)
            for rule in plugin_registry.list_recovery_rules(enabled_only=True)):
-        from mino_nexus.loop.block_dispatch import dispatchable_block_ids
-
         ids = dispatchable_block_ids(app_id=str(getattr(ctx, "app_id", "") or ""))
         if ids:
             rows.append({

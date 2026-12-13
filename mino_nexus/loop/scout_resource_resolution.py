@@ -206,7 +206,7 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
             doc.update(resource_isolated=False, resource_resolution=resolution)
             run.payload = doc
             db.flush()
-        run_store._LIVE.pop(task_id, None)
+        run_store.invalidate_cached_run(task_id)
         run_store.notify_resource_change()
     return run_store.to_task_json(doc)
 
@@ -313,7 +313,7 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
         run.payload = doc
         db.flush()
     with run_store.locked():
-        run_store._LIVE.pop(task_id, None)
+        run_store.invalidate_cached_run(task_id)
         run_store.notify_resource_change()
 
 

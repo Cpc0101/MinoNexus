@@ -540,7 +540,8 @@ def request_receipt(request_id: str, _sess: dict = Depends(current_session)):
     receipt = run_store.request_receipt(request_id)
     if receipt is None:
         raise HTTPException(status_code=404, detail="run_request_not_found")
-    return ok(receipt)
+    # This durable admission binds the request to a task, not to a Scout verdict.
+    return ok({**receipt, "task_id": receipt["run_id"], "admission_state": "accepted"})
 
 
 @router.get("/tasks/{task_id}/comparison")
@@ -830,7 +831,7 @@ def promote_baseline(body: PromoteBaselineRequest, _sess: dict = Depends(current
 
 @router.post("/tasks/{task_id}/write-safety/recheck")
 async def recheck_write_safety(task_id: str, _sess: dict = Depends(current_session)):
-    from mino_nexus.casework.run_write_safety import recover_stopped
+    from mino_nexus.loop.run_write_recovery import recover_stopped
     from mino_nexus.loop.scout_record_proxy import RecordReadError
     try:
         return ok(await recover_stopped(task_id))
@@ -842,7 +843,7 @@ async def recheck_write_safety(task_id: str, _sess: dict = Depends(current_sessi
 
 @router.post("/tasks/{task_id}/write-safety/baseline")
 async def baseline_write_safety(task_id: str, _sess: dict = Depends(current_session)):
-    from mino_nexus.casework.run_write_safety import confirm_baseline
+    from mino_nexus.loop.run_write_recovery import confirm_baseline
     from mino_nexus.loop.scout_record_proxy import RecordReadError
     try:
         return ok(await confirm_baseline(task_id))

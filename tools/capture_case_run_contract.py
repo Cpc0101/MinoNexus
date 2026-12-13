@@ -19,7 +19,30 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-async def capture(*, exercise=None):
+async def _capture_recovery(client, headers, payload, task, output):
+    """Read the same committed request via MCP and HTTP; never submit a second run."""
+    request = payload["client_request_id"]
+    response = await client.post("/mcp", headers=headers, json={"id": 3, "jsonrpc": "2.0",
+        "method": "tools/call", "params": {"name": "task_admission", "arguments": {"request_id": request}}})
+    response.raise_for_status()
+    result = response.json()["result"]
+    body = json.loads(result["content"][0]["text"])
+    assert not result["isError"] and body["ok"], body
+    receipt = await client.get(f"/case-runner/requests/{request}", headers=headers)
+    detail = await client.get(f"/case-runner/tasks/{task}", headers=headers)
+    missing = await client.get("/case-runner/requests/no-such-request", headers=headers)
+    receipt.raise_for_status()
+    detail.raise_for_status()
+    assert missing.status_code == 404 and missing.json()["detail"] == "run_request_not_found"
+    data = receipt.json()["data"]
+    assert data == body["data"]
+    assert data["request_id"] == request and data["run_id"] == data["task_id"] == task
+    assert data["admission_state"] == "accepted"
+    output.write_text(json.dumps({"payload": payload, "receipt": data, "task": detail.json()["data"],
+                                  "mcp": result}, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+async def capture(*, exercise=None, recovery_output=None):
     import httpx
     from mino_nexus.app import app
     from mino_nexus.assistant import agent_tasks, assistant_tools, store
@@ -66,10 +89,10 @@ async def capture(*, exercise=None):
                 json={"id": 1, "jsonrpc": "2.0", "method": "initialize"})
             initialized.raise_for_status()
             headers["Mcp-Session-Id"] = initialized.headers["Mcp-Session-Id"]
+            payload = {"agent_task_id": "contract-board", "app_id": aid, "sn": sn,
+                       "case_ids": ["CASE-1"], "client_request_id": "case-contract-request"}
             response = await client.post("/mcp", headers=headers, json={"id": 2, "jsonrpc": "2.0",
-                "method": "tools/call", "params": {"name": "case_run", "arguments": {
-                    "agent_task_id": "contract-board", "app_id": aid, "sn": sn,
-                    "case_ids": ["CASE-1"], "client_request_id": "case-contract-request"}}})
+                "method": "tools/call", "params": {"name": "case_run", "arguments": payload}})
             response.raise_for_status()
             result = response.json()["result"]
             body = json.loads(result["content"][0]["text"])
@@ -78,6 +101,8 @@ async def capture(*, exercise=None):
             with session_scope() as db:
                 row = db.get(AppRegressionRun, task)
                 assert row and row.owner_user_id == owner and row.run_id == body["data"]["run_id"]
+            if recovery_output is not None:
+                await _capture_recovery(client, headers, payload, task, recovery_output)
             if exercise is not None:
                 await exercise(client, token, task)
             return result
@@ -86,9 +111,10 @@ async def capture(*, exercise=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--recovery-output", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="nexus-receipt-") as folder:
         os.environ.update(MINO_NEXUS_DATA_DIR=folder, MINO_NEXUS_DEV_DATA_DIR=folder,
                           MINO_WORKBENCH_PUBLIC_URL="https://fixture.invalid")
-        result = asyncio.run(capture())
+        result = asyncio.run(capture(recovery_output=args.recovery_output))
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

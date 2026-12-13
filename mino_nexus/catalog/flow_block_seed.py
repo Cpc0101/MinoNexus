@@ -436,7 +436,7 @@ def verify_referenced_blocks(
     全局骨架缺一块不再阻止启动；但用例引用了不存在的块，必须在预检里报 B 类缺口，
     而不是等到执行时才发现（规划 §4）。
     """
-    from mino_nexus.navigation.atlas.nav_flow_block_catalog import resolve_effective_steps
+    from mino_nexus.catalog.flow_block_resolution import resolve_effective_steps
 
     missing: list[str] = []
     for raw in referenced or []:

@@ -149,11 +149,11 @@ def _private_intents(app_id: str, project_id: str = "") -> list[dict[str, Any]]:
     app = str(app_id or "").strip()
     if not app:
         return []
-    from mino_nexus.navigation.atlas.nav_flow_block_catalog import list_catalog
+    from mino_nexus.catalog.flow_block_rows import list_catalog
 
     metrics: dict[str, dict[str, Any]] = {}
     if str(project_id or "").strip():
-        from mino_nexus.casework.private_blocks import reverse_metrics
+        from mino_nexus.knowledge.private_block_metrics import reverse_metrics
 
         metrics = {str(row.get("block_id") or ""): row
                    for row in (reverse_metrics(str(project_id), app).get("blocks") or [])}

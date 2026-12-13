@@ -245,7 +245,7 @@ def main():
                 from mino_nexus.platform.identity import require_user_id
                 assert require_user_id() == 'owner'
                 return deepcopy({'record.status': review_summary, 'record.resource_status': review_proof, 'record.events': review_page}[capability])
-            from mino_nexus.casework.run_write_safety import confirm_baseline, recover_stopped
+            from mino_nexus.loop.run_write_recovery import confirm_baseline, recover_stopped
             from mino_nexus.casework.run_safety_status import status as safety_status
             import asyncio
             with patch.object(evidence, '_request', side_effect=review_request):

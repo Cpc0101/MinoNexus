@@ -132,7 +132,7 @@ def force_release_task_resources(task_id: str, *, reason: str, actor: str | None
             current["resource_resolution"] = resolution
             run.payload = current
             db.flush()
-        run_store._LIVE.pop(rid, None)
+        run_store.invalidate_cached_run(rid)
     return {**run_store.to_task_json(current), "already_released": not (
         resolution["account_leases_released"] or resolution["device_resources_released"]
         or resolution["device_leases_released"] or resolution["device_reservations_released"])}

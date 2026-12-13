@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from mino_nexus.catalog.flow_block_resolution import dispatchable_block_ids  # noqa: F401
+
 TAG = "block_dispatch"
 
 
@@ -19,37 +21,15 @@ def recovery_block_ids() -> list[str]:
     return sorted(set(RECOVERY_RULE_BLOCKS.values()))
 
 
-def dispatchable_block_ids(*, app_id: str = "") -> list[str]:
-    """所有已启用、可在当前应用下解析到步骤的块。
-
-    规划 §4/§6：登录、协议、私有分支由意图图调度，不再靠 recovery 白名单藏能力。
-    这里只按目录（块是否存在、是否 enabled）判断，不按块名猜用途。
-    """
-    from mino_nexus.navigation.atlas.nav_flow_block_catalog import list_catalog, resolve_effective_steps
-
-    out: list[str] = []
-    for row in list_catalog(app_id=str(app_id or "")):
-        bid = str(row.get("block_id") or "").strip()
-        if not bid or bid in out:
-            continue
-        try:
-            steps = resolve_effective_steps(app_id=str(app_id or ""), block_id=bid)
-        except Exception:  # noqa: BLE001 - 单个坏块不能清空整个菜单
-            continue
-        if steps:
-            out.append(bid)
-    return sorted(out)
-
-
 def is_block_dispatchable(block_id: str, *, app_id: str = "") -> bool:
-    from mino_nexus.navigation.atlas.nav_flow_block_catalog import load_block_row
+    from mino_nexus.catalog.flow_block_rows import load_block_row
 
     row = load_block_row(app_id=str(app_id or ""), block_id=str(block_id or ""))
     return bool(row and row.get("enabled") and row.get("steps_json"))
 
 
 def resolve_block_steps(block_id: str, *, app_id: str = "") -> list[dict[str, Any]]:
-    from mino_nexus.navigation.atlas.nav_flow_block_catalog import resolve_effective_steps
+    from mino_nexus.catalog.flow_block_resolution import resolve_effective_steps
 
     return list(resolve_effective_steps(app_id=str(app_id or ""), block_id=str(block_id or "")) or [])
 

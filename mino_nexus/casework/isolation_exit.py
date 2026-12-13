@@ -290,7 +290,7 @@ def commit_baseline_release(task_id: str, *, actor: str, sns: set[str], observat
                       "settlement_id": released["settlement_id"]}
             committed = True
         if committed:
-            run_store._LIVE.pop(task_id, None)
+            run_store.invalidate_cached_run(task_id)
             SLog.i("IsolationExit", f"baseline task={task_id} accounts={len(result['account_leases_released'])} "
                    f"resources={len(result['device_resources_released'])}")
         return result
@@ -340,7 +340,7 @@ def try_commit_stop_baseline_exit(task_id: str) -> dict:
                       "baseline_applied": baselines, "settlement_id": released["settlement_id"]}
             committed = True
         if committed:
-            run_store._LIVE.pop(task_id, None)
+            run_store.invalidate_cached_run(task_id)
             SLog.i("IsolationExit", f"released task={task_id} accounts={len(result['account_leases_released'])} "
                    f"resources={len(result['device_resources_released'])}")
         return result

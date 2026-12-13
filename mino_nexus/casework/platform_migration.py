@@ -253,7 +253,7 @@ def _run_unresolved(payload):
         return _unresolved(payload)
     if not isinstance(ledger, dict):
         return True
-    from mino_nexus.casework.run_write_safety import _proof_mode_valid
+    from mino_nexus.casework.run_write_safety import stop_proof_matches
     for key, item in ledger.items():
         if not isinstance(item, dict):
             return True
@@ -271,12 +271,9 @@ def _run_unresolved(payload):
             recovery = item.get("recovery")
             proof = recovery.get("proof") if isinstance(recovery, dict) else None
             if (not isinstance(proof, dict) or not recovery.get("reviewed_by")
-                    or proof.get("contract") != "write_stop.v1" or proof.get("stop_confirmed") is not True
-                    or proof.get("action_ref") != ref or proof.get("sn") != item["sn"]
                     or not isinstance(proof.get("scout_process_generation"), str)
                     or not proof["scout_process_generation"]
-                    or not _proof_mode_valid(proof, str(item.get("scout_process_generation") or ""),
-                                             proof["scout_process_generation"], payload)):
+                    or not stop_proof_matches(proof, item, current_generation=proof["scout_process_generation"], doc=payload)):
                 return True
         else:
             return True

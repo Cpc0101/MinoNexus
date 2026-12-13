@@ -101,8 +101,6 @@ def check_tag_selection() -> None:
         "cases": [{"execution_unit_id": "unit-1", "case_id": "c1", "sn": "web-fixture", "status": "running"}],
     }
     with patch("mino_nexus.core.database.session_scope", session_scope), \
-         patch("mino_nexus.casework.run_write_safety.merge", return_value=[]), \
-         patch("mino_nexus.casework.write_reconciliation.merge_receipts", return_value={}), \
          patch("mino_nexus.resources.device_admission.admit_in_transaction"):
         run_store._upsert_run(incoming)
     assert incoming["execution_selection"] == frozen_selection

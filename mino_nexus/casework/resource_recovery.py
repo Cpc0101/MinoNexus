@@ -214,6 +214,6 @@ def recover(project_id, run_id, body):
         db.flush()
         # Never mutate verdicts or replay the original write. Future runs acquire new epochs.
         db.commit()
-        run_store._LIVE.pop(run_id, None)
+        run_store.invalidate_cached_run(run_id)
         run_store.notify_resource_change()
         return result

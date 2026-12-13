@@ -10,14 +10,14 @@
     python3 tools/arch_report.py --check       # 有违规时退出码 1
     python3 tools/arch_report.py --top 40      # fan-in 前 N
 
-为什么必须扫函数内 import：本仓 4,205 处 `from mino_nexus ...` 里有 3,279 处在函数体内，
-只扫顶层会把 78% 的真实依赖漏掉，看到的结构是假的。
+扫描模块和函数内的静态导入，向上依赖严格按 UPWARD_BASELINE 核对。
 """
 from __future__ import annotations
 
 import argparse
 import ast
 import collections
+from importlib.util import resolve_name
 import json
 import os
 import sys
@@ -65,8 +65,10 @@ LAYER = {
 # 旧包名 → 新名。services/websocket/semantic/routers 已解散（2026-10-22），现在没有别名了。
 LEGACY: dict[str, str] = {}
 
-# 唯一允许 execution -> connectors 的文件
-WIRING_ALLOW = {"mino_nexus.execution.schedule.wiring", "mino_nexus.loop.case_runner"}
+# 存量反向依赖精确到源模块、目标模块和次数。拆掉调用时同步删除相应额度。
+UPWARD_BASELINE = {
+    ("assistant.assistant_tools", "app"): 1,  # 未绑定进程内 ASGI app 时的回退
+}
 
 
 def pkg_of(rel_path: str) -> str:
@@ -81,41 +83,23 @@ def module_of(rel_path: str) -> str:
     return "mino_nexus." + rel_path[:-3].replace(os.sep, ".")
 
 
-def imports_of(path: str) -> list[tuple[int, str]]:
-    try:
-        tree = ast.parse(open(path, encoding="utf-8").read())
-    except (OSError, SyntaxError):
-        return []
-    out: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("mino_nexus"):
-            if node.module == "mino_nexus" and node.names:
-                # `from mino_nexus import models` 依赖的是子模块，不是包根
-                for alias in node.names:
-                    out.append((node.lineno, f"mino_nexus.{alias.name}"))
-            else:
-                out.append((node.lineno, node.module))
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.startswith("mino_nexus"):
-                    out.append((node.lineno, alias.name))
-    return out
+def _targets(node: ast.Import | ast.ImportFrom, module: str) -> list[str]:
+    if isinstance(node, ast.Import):
+        return [a.name for a in node.names if a.name.split(".")[0] in {"mino_nexus", "mino_scout"}]
+    name = node.module or ""
+    if node.level:
+        name = resolve_name("." * node.level + name, module.rpartition(".")[0])
+    if name == "mino_nexus":
+        return [f"mino_nexus.{a.name}" for a in node.names]
+    return [name] if name.split(".")[0] in {"mino_nexus", "mino_scout"} else []
 
 
-def module_names(tree: ast.AST) -> set[str]:
-    return {m for _, m in imports_of_tree(tree)}
-
-
-def imports_of_tree(tree: ast.AST) -> set[tuple[int, str]]:
-    out: set[tuple[int, str]] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("mino_nexus"):
-            out.add((node.lineno, node.module))
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.startswith("mino_nexus"):
-                    out.add((node.lineno, alias.name))
-    return out
+def _dst_pkg(dep: str, modules: dict) -> str:
+    # app/cli/startup 是装配根模块，不是未声明分层的包。
+    if dep in modules:
+        return modules[dep]["pkg"]
+    head = dep.removeprefix("mino_nexus.").split(".")[0]
+    return LEGACY.get(head, head)
 
 
 def scan() -> dict:
@@ -134,41 +118,37 @@ def scan() -> dict:
             path = os.path.join(dirpath, name)
             rel = os.path.relpath(path, PKG)
             mod = module_of(rel)
-            src = open(path, encoding="utf-8").read()
+            with open(path, encoding="utf-8") as file:
+                src = file.read()
+            deps: list[str] = []
+            lines: list[int] = []
             try:
-                tree = ast.parse(src)
-            except SyntaxError as exc:
+                for node in ast.walk(ast.parse(src)):
+                    if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                        continue
+                    targets = _targets(node, mod)
+                    if not targets:
+                        continue
+                    count = len(targets) if isinstance(node, ast.Import) else 1
+                    total_imports += count
+                    if node.col_offset > 0:
+                        lazy_imports += count
+                    deps.extend(targets)
+                    lines.extend([node.lineno] * len(targets))
+            except (SyntaxError, ImportError) as exc:
                 modules[mod] = {"rel": rel, "pkg": pkg_of(rel), "deps": [], "error": str(exc)}
                 continue
-            deps: list[str] = []
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("mino_nexus"):
-                    total_imports += 1
-                    if node.col_offset > 0:
-                        lazy_imports += 1
-                    if node.module == "mino_nexus" and node.names:
-                        deps.extend(f"mino_nexus.{a.name}" for a in node.names)
-                    else:
-                        deps.append(node.module)
-                elif isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name.startswith("mino_nexus"):
-                            total_imports += 1
-                            if node.col_offset > 0:
-                                lazy_imports += 1
-                            deps.append(alias.name)
             setattr_total += src.count("setattr(")
             ctx_setattr += src.count("setattr(ctx")
             if "setattr(" in src:
                 files_with_setattr.add(rel)
-            modules[mod] = {"rel": rel, "pkg": pkg_of(rel), "deps": deps, "error": None}
+            modules[mod] = {"rel": rel, "pkg": pkg_of(rel), "deps": deps, "lines": lines, "error": None}
 
     edges = collections.Counter()
     for mod, info in modules.items():
         src_pkg = info["pkg"]
         for dep in info["deps"]:
-            dst_pkg = dep.split(".")[1] if len(dep.split(".")) > 1 else "<root>"
-            dst = LEGACY.get(dst_pkg, dst_pkg)
+            dst = _dst_pkg(dep, modules)
             if dst != src_pkg:
                 edges[(src_pkg, dst)] += 1
 
@@ -190,33 +170,32 @@ def violations(data: dict) -> list[dict]:
     def add(rule: str, mod: str, dep: str, lineno: int = 0) -> None:
         out.append({"rule": rule, "module": mod, "imports": dep, "line": lineno})
 
+    remaining = collections.Counter(UPWARD_BASELINE)
     for mod, info in mods.items():
         pkg = info["pkg"]
         layer = LAYER.get(pkg, -1)
-        for dep in info["deps"]:
-            parts = dep.split(".")
-            dst_raw = parts[1] if len(parts) > 1 else "<root>"
-            dst = LEGACY.get(dst_raw, dst_raw)
-            dst_layer = LAYER.get(dst, -1)
-
-            # R1：底座不得 import 上层
-            if pkg in {"core", "contract", "models"} and dst not in {"core", "contract", "models"}:
-                add("R1-base-imports-upper", mod, dep)
-            # R2：records 是叶子
-            if pkg == "records" and dst not in {"core", "contract", "models", "records"}:
-                add("R2-records-not-leaf", mod, dep)
-            # R3：任何域不得 import api
-            if pkg not in {"api", "legacy:routers", "legacy:websocket", "<root>"} and dst in {"api", "legacy:routers"}:
-                add("R3-domain-imports-api", mod, dep)
-            # R5：execution 不得 import connectors（wiring 例外）
-            if layer == 2 and pkg in {"execution", "legacy:loop"} and dst == "connectors" and mod not in WIRING_ALLOW:
-                add("R5-execution-imports-connectors", mod, dep)
-            # R6：connectors 不得 import execution
-            if pkg == "connectors" and dst in {"execution", "legacy:loop"}:
-                add("R6-connectors-imports-execution", mod, dep)
-            # R7：assistant 不得 import api
-            if pkg == "assistant" and dst in {"api", "legacy:routers"}:
-                add("R7-assistant-imports-api", mod, dep)
+        if info.get("error"):
+            add("R0-import-scan-failed", mod, info["error"])
+        for index, dep in enumerate(info["deps"]):
+            line = info["lines"][index] if "lines" in info else 0
+            dst = _dst_pkg(dep, mods)
+            if dep.split(".")[0] == "mino_scout":
+                add("R0-imports-scout", mod, dep, line)
+            elif pkg in {"core", "contract", "models"} and dst not in {"core", "contract", "models"}:
+                add("R1-base-imports-upper", mod, dep, line)
+            elif pkg == "records" and dst not in {"core", "contract", "models", "records"}:
+                add("R2-records-not-leaf", mod, dep, line)
+            elif pkg not in {"api", "<root>"} and dst == "api":
+                add("R3-domain-imports-api", mod, dep, line)
+            elif 0 <= layer < LAYER.get(dst, -1):
+                key = mod.removeprefix("mino_nexus."), dep.removeprefix("mino_nexus.")
+                if remaining[key] > 0:
+                    remaining[key] -= 1
+                else:
+                    add("R4-imports-upper-layer", mod, dep, line)
+    for (source, target), count in remaining.items():
+        if count:
+            add("R4-reduce-stale-baseline", "mino_nexus." + source, "mino_nexus." + target)
     return out
 
 
@@ -376,12 +355,14 @@ def report(data: dict, top: int = 25) -> str:
     by_rule: dict[str, list[dict]] = collections.defaultdict(list)
     for v in viol:
         by_rule[v["rule"]].append(v)
+    lines.append(f"-- 存量向上依赖额度（含装配根）：{sum(UPWARD_BASELINE.values())} 处")
     lines.append(f"-- 分层规则违规：{len(viol)} 条 " + "-" * 40)
     for rule in sorted(by_rule):
         rows = by_rule[rule]
         lines.append(f"  {rule:36} {len(rows)}")
         for row in rows[:8]:
-            lines.append(f"      {row['module'].replace('mino_nexus.', '')} -> {row['imports'].replace('mino_nexus.', '')}")
+            pos = f":{row['line']}" if row["line"] else ""
+            lines.append(f"      {row['module'].removeprefix('mino_nexus.')}{pos} -> {row['imports'].removeprefix('mino_nexus.')}")
     lines.append("")
 
     lines.append(f"-- fan-in 前 {top} " + "-" * 40)
@@ -409,6 +390,7 @@ def main() -> int:
             "cycles": cycles(data),
             "package_cycles": package_cycles(data),
             "ring_cycles": package_cycles(data, collapse_base=True),
+            "upward_baseline": {f"{s}->{d}": c for (s, d), c in UPWARD_BASELINE.items()},
             "violations": violations(data),
             "fan_in": [{"module": m, "count": c} for m, c in fan_in(data)[: args.top]],
         }
@@ -421,7 +403,8 @@ def main() -> int:
         if viol:
             print(f"\n[FAIL] {len(viol)} 条分层规则违规", file=sys.stderr)
             return 1
-        print("\n[OK] 分层规则通过")
+        if not args.json:
+            print("\n[OK] 分层规则通过")
     return 0
 
 

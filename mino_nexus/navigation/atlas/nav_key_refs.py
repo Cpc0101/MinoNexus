@@ -3,11 +3,7 @@ from __future__ import annotations
 
 import re
 
-
-def default_block_key_ref(block_id: str) -> str:
-    bid = str(block_id or "").strip()
-    slug = re.sub(r"[^\w]+", "_", bid).strip("_").lower()
-    return f"operation.block.{slug or 'unknown'}"
+from mino_nexus.catalog.flow_block_rows import default_block_key_ref  # noqa: F401
 
 
 def default_screen_key_ref(state_id: str) -> str:

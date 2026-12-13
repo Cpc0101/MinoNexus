@@ -35,8 +35,7 @@ def _execute(work, *, recovery_probe: bool = True):
         try:
             deadline = time.monotonic() + PULSE_SECONDS
             with bind(lambda: time.monotonic() < deadline and queue.current(work), cursor=work["cursor"]):
-                with run_store.locked():
-                    run_store._LIVE.pop(work["task_id"], None)
+                run_store.invalidate_cached_run(work["task_id"])
                 doc = run_store.get(work["task_id"]) or {}
                 if run_store.task_is_live(doc):
                     from mino_nexus.casework.worker_checkpoint import current

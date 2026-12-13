@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-_LIVE_STATUS = frozenset({"running", "queued"})
+from mino_nexus.contract.execution_report import task_is_live as _task_is_live
+
 _impl: dict[str, Callable[..., Any]] = {}
 
 
@@ -25,7 +26,7 @@ def task_is_live(doc: dict[str, Any] | None) -> bool:
     fn = _impl.get("task_is_live")
     if fn is not None:
         return bool(fn(doc))
-    return str((doc or {}).get("status") or "") in _LIVE_STATUS
+    return _task_is_live(doc)
 
 
 def running_run_ids_for_sn(sn: str, *, limit: int = 400) -> list[str]:

@@ -320,7 +320,7 @@ def approve(task_id, session_id, *, admin, review_id, stopped, writes_resolved):
             doc = run_store._recompute(doc)
             db.merge(run_store._run_row(doc))
             result = _view(run, receipt, actor, admin, allow_self_approve=allow_self)
-        run_store._LIVE.pop(task_id, None)
+        run_store.invalidate_cached_run(task_id)
         run_store.notify_resource_change()
     if finished:
         from mino_nexus.loop.observe.agent_stream import emit_testing_task

@@ -1,21 +1,36 @@
 """用例运行库。任务中心与 GET /case-runner/run 共用，落 app_regression_runs。"""
 from __future__ import annotations
 
-from contextlib import contextmanager
-from mino_nexus.core.callback_scope import callback_boundary
-from mino_nexus.action_space.scheme import normalize_action_scheme
-
 import copy
-from mino_nexus.platform.identity import current_user_id, require_user_id
 import json
-import re
-
-from mino_nexus.core.case_text import line_text, looks_like_engine_step, spec_lines  # noqa: F401,E402
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Optional
+
+from mino_nexus.casework import run_schedule
+from mino_nexus.casework.run_history import (
+    count_runs as _count_runs, distinct_app_ids as _distinct_app_ids,
+    fetch_payloads as _fetch_payloads, parse_payload as _parse_payload,
+    last_case_results,  # noqa: F401
+)
+from mino_nexus.casework.run_schedule import CASE_TERMINAL as _CASE_TERMINAL  # noqa: F401
+from mino_nexus.casework.run_transaction import (
+    run_row as _run_row,  # noqa: F401
+    slim_doc as _slim_doc,
+    upsert_run as _upsert_run,
+)
+from mino_nexus.casework.run_projection import (
+    _CASE_BRIEF_KEYS, _case_brief, _case_display_title, _public_case, _report_url,  # noqa: F401
+    app_summary, to_task_json,
+)
+
+from mino_nexus.contract.execution_report import refresh_task_statistics as _recompute, task_is_live
+from mino_nexus.core.callback_scope import callback_boundary
+from mino_nexus.core.case_text import line_text, looks_like_engine_step, spec_lines  # noqa: F401
+from mino_nexus.platform.identity import current_user_id, require_user_id
 
 _LOCK = threading.RLock()
 _RESOURCE_CHANGED = threading.Condition(_LOCK)
@@ -39,21 +54,13 @@ def wait_resource_change_since(epoch: int, timeout: float) -> None:
         if _RESOURCE_EPOCH == epoch:
             _RESOURCE_CHANGED.wait(timeout=timeout)
 
+
 @contextmanager
 def locked():
     # Every callback acquires its authenticated node fence before the run lock;
     # session_scope may re-enter the same fence inside the critical section.
     with callback_boundary(), _LOCK:
         yield
-
-
-_CASE_TERMINAL = {
-    "pass", "fail", "blocked", "declined", "skipped", "skip", "cancelled",
-    "untestable", "unverifiable", "unexecutable",
-    "product_fail", "tool_blocked", "env_blocked", "unverified",
-}
-
-_TASK_LIVE = frozenset({"running", "queued"})
 
 
 def _now() -> str:
@@ -66,256 +73,6 @@ _TRIM_NEXT_AT = 0.0
 _TRIM_BATCH = 100
 _TRIM_CURSOR = 0
 _TRIM_SWEEP_LOCK = threading.Lock()
-_THUMB_RE = re.compile(r'"thumb"\s*:\s*"(?!/static/)(?:[^"\\]|\\.)*"')
-
-
-def _parse_payload(raw: Any) -> dict[str, Any]:
-    """Drop legacy inline thumbnails before parsing; keep persisted static references."""
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8", errors="replace")
-    if raw is None:
-        return {}
-    text_payload = raw if isinstance(raw, str) else str(raw)
-    if not text_payload:
-        return {}
-    if len(text_payload) > 200_000 and '"thumb"' in text_payload:
-        text_payload = _THUMB_RE.sub('"thumb":""', text_payload)
-    try:
-        data = json.loads(text_payload)
-    except (TypeError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _slim_doc(doc: dict[str, Any]) -> dict[str, Any]:
-    """落库前去掉 engine_steps 里的截图，避免单条任务涨到几十 MB。"""
-    for case in doc.get("cases") or []:
-        if not isinstance(case, dict):
-            continue
-        steps = case.get("engine_steps")
-        if not isinstance(steps, list):
-            continue
-        for step in steps:
-            if not isinstance(step, dict):
-                continue
-            thumb = str(step.get("thumb") or "")
-            if thumb.startswith("/static/"):
-                continue
-            if thumb:
-                step["thumb"] = ""
-    return doc
-
-
-def _fetch_payloads(
-    *,
-    limit: int,
-    offset: int = 0,
-    app_id: str = "",
-    status: str = "",
-    run_id: str = "",
-) -> list[dict[str, Any]]:
-    """先按索引列取出 run_id，再只读这一页的 payload。避免排序时把历史截图整表拉进内存。"""
-    from sqlalchemy import text
-
-    from mino_nexus.core.database import engine, ensure_db
-
-    ensure_db()
-    where = " WHERE 1=1"
-    params: dict[str, Any] = {}
-    if current_user_id():
-        where += " AND owner_user_id = :owner"
-        params["owner"] = current_user_id()
-    if run_id:
-        where += " AND run_id = :run_id"
-        params["run_id"] = run_id
-    if app_id:
-        where += " AND app_id = :app_id"
-        params["app_id"] = app_id
-    if status:
-        where += " AND status = :status"
-        params["status"] = status
-    with engine.connect() as conn:
-        if run_id:
-            id_rows = conn.execute(
-                text(f"SELECT run_id FROM app_regression_runs{where}"),
-                params,
-            ).fetchall()
-        else:
-            params["limit"] = max(0, int(limit))
-            params["offset"] = max(0, int(offset))
-            id_rows = conn.execute(
-                text(
-                    "SELECT run_id FROM app_regression_runs"
-                    f"{where} ORDER BY started_at DESC LIMIT :limit OFFSET :offset"
-                ),
-                params,
-            ).fetchall()
-        ids = [str(r[0]) for r in id_rows if r and r[0]]
-        if not ids:
-            return []
-        binds = {f"id{i}": rid for i, rid in enumerate(ids)}
-        placeholders = ", ".join(f":id{i}" for i in range(len(ids)))
-        payload_rows = conn.execute(
-            text(f"SELECT run_id, payload FROM app_regression_runs WHERE run_id IN ({placeholders})"),
-            binds,
-        ).fetchall()
-    by_id: dict[str, dict[str, Any]] = {}
-    for rid, raw in payload_rows:
-        doc = _parse_payload(raw)
-        if doc.get("run_id"):
-            by_id[str(rid)] = doc
-    return [by_id[rid] for rid in ids if rid in by_id]
-
-
-def _count_runs(*, app_id: str = "", status: str = "") -> int:
-    from sqlalchemy import text
-
-    from mino_nexus.core.database import engine, ensure_db
-
-    ensure_db()
-    sql = "SELECT COUNT(*) FROM app_regression_runs WHERE 1=1"
-    params: dict[str, Any] = {}
-    if current_user_id():
-        sql += " AND owner_user_id = :owner"
-        params["owner"] = current_user_id()
-    if app_id:
-        sql += " AND app_id = :app_id"
-        params["app_id"] = app_id
-    if status:
-        sql += " AND status = :status"
-        params["status"] = status
-    with engine.connect() as conn:
-        return int(conn.execute(text(sql), params).scalar() or 0)
-
-
-def _distinct_app_ids() -> list[str]:
-    from sqlalchemy import text
-
-    from mino_nexus.core.database import engine, ensure_db
-
-    ensure_db()
-    with engine.connect() as conn:
-        rows = conn.execute(
-            text("SELECT DISTINCT app_id FROM app_regression_runs WHERE app_id != '' AND (:owner = '' OR owner_user_id = :owner)"), {"owner": current_user_id()}
-        ).fetchall()
-    return [str(r[0]) for r in rows if r and r[0]]
-
-
-def _upsert_run(doc: dict[str, Any], *, cancel_attempts: bool = False) -> None:
-    from mino_nexus.core.database import session_scope
-
-    from sqlalchemy import text
-    from mino_nexus.resources.device_admission import admit_in_transaction
-    with session_scope() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
-        from mino_nexus.models.run import AppRegressionRun
-        from mino_nexus.casework.run_write_safety import merge
-        previous = db.get(AppRegressionRun, str(doc.get("run_id") or ""))
-        if previous is None and doc.get("client_request_id"):
-            from mino_nexus.models.run_admission import RunAdmission
-            receipt = db.query(RunAdmission).filter_by(owner_user_id=doc["owner_user_id"], request_id=doc["client_request_id"]).one_or_none()
-            if receipt:
-                if receipt.request_digest != doc.get("request_digest"):
-                    raise ValueError("run_request_conflict")
-                original = db.get(AppRegressionRun, receipt.run_id)
-                if original is None:
-                    raise ValueError("run_receipt_target_missing")
-                doc.clear()
-                doc.update(copy.deepcopy(original.payload))
-                return
-            from mino_nexus.core.ids import prefixed
-            db.add(RunAdmission(id=prefixed("admission"), owner_user_id=doc["owner_user_id"],
-                request_id=doc["client_request_id"], request_digest=doc["request_digest"], run_id=doc["run_id"]))
-        from mino_nexus.casework.worker_checkpoint import initial, KEY
-        if previous is not None and KEY in previous.payload:
-            doc[KEY] = copy.deepcopy(previous.payload[KEY])
-        elif previous is not None:
-            doc.pop(KEY, None)
-        guards = merge(previous.payload if previous else None, doc)
-        from mino_nexus.casework.write_reconciliation import merge_receipts
-        reconciliations = merge_receipts(previous.payload if previous else None, doc)
-        if previous is not None:
-            frozen = previous.payload
-            preserved_scout_summary = False
-            if "resource_queue" in frozen:
-                doc["resource_queue"] = copy.deepcopy(frozen["resource_queue"])
-                if task_is_live(doc):
-                    doc["status"] = previous.status
-            if frozen.get("cancel_requested"):
-                doc["cancel_requested"] = True
-            for field in ("owner_user_id", "plugin_user_id", "client_request_id", "request_digest", "derived_from",
-                          "workflow_binding", "sheet_result_binding", "quality_binding", "revision", "expected_build", "source_context", "debug_origin", "execution_kind", "workspace", "debug_app_key", "debug_node_id", "debug_start_request", "case_inputs", "case_matrix", "requested_total", "skipped_cases", "coverage", "sns", "device_targets", "platforms_by_sn",
-                          "environment_baseline_digest", "execution_policy", "execution_selection", "retry_contract", "bundle_queue_rank"):
-                if field in frozen:
-                    doc[field] = copy.deepcopy(frozen[field])
-            before = {case.get("execution_unit_id"): case for case in frozen.get("cases") or []}
-            incoming = {case.get("execution_unit_id"): case for case in doc.get("cases") or []}
-            if before and all(before) and set(before) != set(incoming):
-                raise ValueError("run_execution_selection_immutable")
-            for case in doc.get("cases") or []:
-                original_case = before.get(case.get("execution_unit_id")) or {}
-                if original_case.get("reason_code") == "record_manually_closed":
-                    case.clear()
-                    case.update(copy.deepcopy(original_case))
-                    continue
-                if original_case.get("dynamic_account_retry") and case.get("report_run_id") != original_case.get("report_run_id"):
-                    case.clear()
-                    case.update(copy.deepcopy(original_case))
-                if (case.get("report_run_id") == original_case.get("report_run_id")
-                        and original_case.get("record_source") == "scout"
-                        and int(original_case.get("summary_version") or 0) > int(case.get("summary_version") or 0)):
-                    case.clear()
-                    case.update(copy.deepcopy(original_case))
-                    preserved_scout_summary = True
-                for field in ("execution_contract", "execution_target_id", "expected_build", "inputs", "matrix_variant_id", "script_path", "case_id", "sn", "execution_unit_id", "frozen_identity", "source_revision_id", "v5_publication", "retry_count", "retry_of", "retry_of_execution_unit_id", "attempt_deadline_at", "scout_admission_deadline_at", "admission_account_id", "admission_account_slots", "admission_account_filters", "runtime_account_selectors", "dynamic_account_retry", "bundle_order", "account_requirements"):
-                    if field in original_case:
-                        case[field] = copy.deepcopy(original_case[field])
-            if preserved_scout_summary:
-                _recompute(doc)
-        if previous is not None and previous.status not in _TASK_LIVE:
-            frozen = copy.deepcopy(previous.payload)
-            doc.clear()
-            doc.update(frozen)
-        if guards:
-            doc["write_safety"] = guards
-        if reconciliations:
-            doc["write_reconciliation"] = reconciliations
-        admit_in_transaction(db, doc)
-        if previous is None:
-            initial(doc)
-        if previous is None and doc.get('execution_policy'):
-            from collections import Counter
-            from mino_nexus.models.device_reservation import DeviceReservation
-            from mino_nexus.contract.batch_policy import finalize_admitted_budget
-            from mino_nexus.contract.step_pointer import compute_case_wall_budget_sec
-            db.flush()
-            reservations = db.query(DeviceReservation).filter_by(run_id=doc['run_id']).all()
-            lanes = Counter()
-            for row in reservations:
-                if row.resource_key.startswith('web:') and ':lane:' in row.resource_key:
-                    lanes[row.resource_key[4:].rsplit(':lane:', 1)[0]] += 1
-            finalize_admitted_budget(doc, lanes, compute_case_wall_budget_sec)
-        if doc.get('workflow_binding'):
-            from mino_nexus.casework.workflow_gate import register_task
-            register_task(doc['owner_user_id'], doc, db=db)
-        from mino_nexus.casework.task_sheet_outbox import register as register_sheet_outbox
-        register_sheet_outbox(db, doc)
-        was_cancelled = bool((previous.payload if previous else {}).get("cancel_requested"))
-        was_live = previous is None or previous.status in _TASK_LIVE
-        db.merge(_run_row(doc))
-        if cancel_attempts and task_is_live(doc):
-            from mino_nexus.resources.scout_record_store import request_cancel_in_transaction
-
-            request_cancel_in_transaction(db, doc["run_id"], doc["owner_user_id"])
-        if doc.get("durable_reconciliation"):
-            from mino_nexus.resources.run_reconciliation import ensure_in_transaction
-            ensure_in_transaction(db, doc, wake=bool(doc.get("cancel_requested") and
-                                                     (cancel_attempts or not was_cancelled)))
-            if was_live and not task_is_live(doc) and doc.get("cases"):
-                from mino_nexus.resources.allure_report_work import ensure_in_transaction as ensure_report
-                ensure_report(db, doc)
 
 
 def trim_history() -> None:
@@ -426,27 +183,6 @@ def _trim_runs(keep: int = _KEEP_RUNS) -> None:
             _LOCK.release()
 
 
-def _run_row(row: dict) -> Any:
-    from mino_nexus.models.run import AppRegressionRun
-
-    return AppRegressionRun(
-        run_id=str(row["run_id"]),
-        owner_user_id=str(row.get("owner_user_id") or row.get("plugin_user_id") or ""),
-        app_id=str(row.get("app_id") or ""),
-        run_type=str(row.get("run_type") or "manual"),
-        sn=str(row.get("sn") or ""),
-        platform=str(row.get("platform") or "android"),
-        status=str(row.get("status") or ""),
-        total=float(row.get("total") or 0),
-        passed=float(row.get("passed") or 0),
-        failed=float(row.get("failed") or 0),
-        error=str(row.get("error") or ""),
-        payload=dict(row),
-        started_at=str(row.get("started_at") or ""),
-        finished_at=row.get("finished_at"),
-    )
-
-
 _RUN_ID_LOCK = threading.Lock()
 _LAST_RUN_ID = ""
 
@@ -551,211 +287,6 @@ def seed_case(run_id: str, raw: dict[str, Any], index: int, *, sn: str = "", cov
     }
 
 
-def _recompute(doc: dict[str, Any]) -> dict[str, Any]:
-    cases = [c for c in (doc.get("cases") or []) if isinstance(c, dict)]
-    from mino_nexus.contract.execution_report import task_report
-    report = task_report(doc)
-    doc["statistics"] = report
-    execution, formal = report["execution_units"], report["formal"]
-    doc.update(total=execution["total"], completed=execution["completed"],
-               executed=execution["executed"], not_run=execution["not_run"],
-               execution_unknown=execution["execution_unknown"],
-               **{key: formal[key] for key in ("passed", "failed", "blocked", "declined", "cancelled", "skipped", "unverified")})
-    for terminal in ("product_fail", "tool_blocked", "env_blocked"):
-        doc[terminal] = sum(1 for c in cases if c.get("status") == terminal)
-    completed = execution["completed"]
-    current = ""
-    for c in cases:
-        if c.get("status") == "running":
-            current = str(c.get("case_id") or "")
-            break
-    doc["current_case_id"] = current
-    total = doc["total"]
-    doc["progress"] = min(100, int(completed / total * 100 + 0.5)) if total else 0
-    doc["pass_rate"] = formal["pass_rate"]
-    return doc
-
-
-def _report_url(doc: dict[str, Any], *, db=None) -> str:
-    from urllib.parse import quote
-    from mino_nexus.core.public_endpoints import workbench_base
-    origin = workbench_base()
-    if not origin:
-        return ""
-    project = str(doc.get("project_id") or "")
-    if not project and doc.get("app_id"):
-        from mino_nexus.resources.project_store import require_app
-        try:
-            project = str(require_app(doc["app_id"], db=db).get("project_id") or "")
-        except (KeyError, ValueError, PermissionError):
-            return ""
-    if not project or not doc.get("app_id"):
-        return ""
-    return origin + "/testing/projects/" + quote(project, safe="") + "/apps/" + quote(str(doc["app_id"]), safe="") + "/tasks/" + quote(str(doc.get("run_id") or ""), safe="")
-
-
-def to_task_json(doc: dict[str, Any] | None, *, include_cases: bool = True, db=None) -> dict[str, Any]:
-    from mino_nexus.casework.run_write_safety import unresolved
-    from mino_nexus.resources.device_admission import only_resource_waits, public_account_waits, public_dispatch_waits, public_waits
-
-    from mino_nexus.core.nexus_time import timestamp
-    doc = copy.deepcopy(doc or {})
-    for field in ("created_at", "started_at", "finished_at"):
-        if doc.get(field):
-            doc[field] = timestamp(doc[field])
-    doc = _recompute(doc)
-    if not doc.get("app_name") and doc.get("app_id"):
-        from mino_nexus.resources.project_store import find_app
-        app = find_app(str(doc["app_id"]), db=db)
-        if app:
-            doc["app_name"] = app["name"]
-    sns = [str(x).strip() for x in (doc.get("sns") or []) if str(x).strip()]
-    sn = str(doc.get("sn") or (sns[0] if sns else ""))
-    if sn and sn not in sns:
-        sns.insert(0, sn)
-    waits = [*public_waits(doc), *public_account_waits(doc), *public_dispatch_waits(doc)]
-    task = {
-        "task_id": doc.get("run_id") or doc.get("task_id") or "",
-        "client_request_id": doc.get("client_request_id") or "",
-        "execution_kind": doc.get("execution_kind", "case"),
-        **({"workspace": doc.get("workspace", "")} if doc.get("execution_kind") == "debug" else {}),
-        "derived_from": doc.get("derived_from") or "",
-        "execution_policy": copy.deepcopy(doc.get("execution_policy") or {}),
-        "run_id": doc.get("run_id") or "",
-        "app_id": doc.get("app_id") or "",
-        "app_name": doc.get("app_name") or "",
-        "project_id": doc.get("project_id") or "",
-        "source_context": copy.deepcopy(doc.get("source_context") or {}),
-        "debug_origin": copy.deepcopy(doc.get("debug_origin") or {}),
-        "workflow_binding": copy.deepcopy(doc.get("workflow_binding") or {}),
-        "report_url": _report_url(doc, db=db),
-        "cancel_requested": bool(doc.get("cancel_requested")),
-        "execution_pending": task_is_live(doc),
-        "waiting_resources": waits,
-        "resource_wait_only": only_resource_waits(doc, waits),
-        "run_type": doc.get("run_type") or "manual",
-        "sn": sn,
-        "sns": sns,
-        "coverage": doc.get("coverage") or "once",
-        "platform": doc.get("platform") or "android",
-        "platforms_by_sn": dict(doc.get("platforms_by_sn") or {}),
-        "env_profile": doc.get("env_profile") or "",
-        "env_surface": doc.get("env_surface") or "",
-        "action_scheme": normalize_action_scheme(doc.get("action_scheme")),
-        "resource_isolated": bool(unresolved(doc) or doc.get("resource_isolated")
-                                  or any(case.get("resource_isolated") for case in doc.get("cases") or [])
-                                  or any(wait.get("verification_state") == "timed_out" for wait in waits)),
-        "resource_resolution": copy.deepcopy(doc.get("resource_resolution")),
-        "isolation_exit": copy.deepcopy(doc.get("isolation_exit")),
-        "package": doc.get("package") or "",
-        "requirement_id": doc.get("requirement_id") or "",
-        "release_id": doc.get("release_id") or "",
-        "slot_id": doc.get("slot_id") or "",
-        "status": doc.get("status") or "running",
-        "total": doc.get("total") or 0,
-        "requested_total": doc.get("requested_total", doc.get("total") or 0),
-        "skipped_cases": copy.deepcopy(doc.get("skipped_cases") or []),
-        "execution_selection": copy.deepcopy(doc.get("execution_selection") or {}),
-        "completed": doc.get("completed") or 0,
-        "passed": doc.get("passed") or 0,
-        "failed": doc.get("failed") or 0,
-        "blocked": doc.get("blocked") or 0,
-        "declined": doc.get("declined") or 0,
-        "skipped": doc.get("skipped") or 0,
-        "revision": doc.get("revision") or "",
-        "repo_url": doc.get("repo_url") or "",
-        "repo_branch": doc.get("repo_branch") or "",
-        "untestable": doc.get("untestable") or 0,
-        "progress": doc.get("progress") or 0,
-        "pass_rate": doc.get("pass_rate"),
-        "statistics": copy.deepcopy(doc["statistics"]),
-        "result_status": doc["statistics"]["result_status"],
-        "executed": doc["executed"], "not_run": doc["not_run"],
-        "execution_unknown": doc["execution_unknown"],
-        "cancelled": doc["cancelled"], "unverified": doc["unverified"],
-        "error": doc.get("error") or "",
-        "provider_name": doc.get("provider_name") or "",
-        "model_name": doc.get("model_name") or "",
-        "started_at": doc.get("started_at") or "",
-        "finished_at": doc.get("finished_at") or None,
-        "busy": task_is_live(doc),
-        "current_case_id": doc.get("current_case_id") or "",
-        "title": doc.get("title") or "",
-        "engine": doc.get("engine") or "agent",
-        "execution_mode": doc.get("execution_mode") or "",
-        "boot_ms": int(doc.get("boot_ms") or 0),
-        "boot_phases": list(doc.get("boot_phases") or []),
-        "allure_report": copy.deepcopy(doc.get("allure_report") or {}),
-        "case_matrix": copy.deepcopy(doc.get("case_matrix") or {}),
-    }
-    cases = [c for c in (doc.get("cases") or []) if isinstance(c, dict)]
-    if any(c.get("record_source") == "scout" for c in cases):
-        from mino_nexus.resources.scout_record_store import for_task
-        from mino_nexus.platform.identity import execution_user
-        with execution_user(str(doc.get("owner_user_id") or doc.get("plugin_user_id") or "")):
-            index = {row["session_id"]: row for row in for_task(str(doc.get("run_id") or ""))}
-        for case in cases:
-            record = index.get(case.get("session_id"))
-            if record:
-                case.update(status_sync_at=record["updated_at"], summary_version=record["summary_version"],
-                            detail_availability=record["summary"].get("detail_availability", "pending"))
-    if include_cases:
-        task["cases"] = [_public_case(c) for c in cases]
-    else:
-        # 列表也要带用例名/状态，否则执行批次只能显示任务号。
-        task["cases"] = [_case_brief(c) for c in cases]
-    if not task["title"] and cases:
-        names = [str(c.get("name") or c.get("case_id") or "").strip() for c in cases]
-        names = [n for n in names if n]
-        if len(names) == 1:
-            task["title"] = names[0]
-        elif names:
-            task["title"] = f"{names[0]} 等 {len(cases)} 条"
-    if include_cases:
-        from mino_nexus.contract.case_receipts import project
-        task["observability"] = project(task)
-    return task
-
-
-_CASE_BRIEF_KEYS = (
-    "case_id", "name", "title", "sn", "status", "summary", "report_run_id", "matrix_variant_id",
-    "session_id", "duration_ms", "attempt_id", "record_source", "record_node_id",
-    "detail_availability", "status_sync_at", "summary_version", "assertions", "source_coverage",
-    "phases", "elapsed_ms", "module", "platform", "hitl", "test_report", "run_purpose",
-    "execution_started", "started_at", "finished_at", "sealed", "last_event_seq", "reason_code", "source_hash", "contract_hash", "source_text_hash", "case_body_started", "execution_evidence", "script_path", "revision",
-    "failure_stage", "case_step", "session_state", "session_age_ms", "command", "active_command",
-)
-
-
-def _case_display_title(case: dict[str, Any]) -> str:
-    return str(case.get("title") or case.get("name") or case.get("case_id") or "").strip()
-
-
-def _case_brief(case: dict[str, Any]) -> dict[str, Any]:
-    out = {k: case.get(k) for k in _CASE_BRIEF_KEYS}
-    out["title"] = _case_display_title(case)
-    out["elapsed_ms"] = int(case.get("elapsed_ms") or 0)
-    out["hitl"] = bool(case.get("hitl"))
-    duration = case.get("duration_ms")
-    out["duration_ms"] = int(duration) if isinstance(duration, int) else None
-    out["session_id"] = str(case.get("session_id") or "") or None
-    return out
-
-
-def _public_case(case: dict[str, Any]) -> dict[str, Any]:
-    """详情接口：保留用例原文，执行轨迹单独放 engine_steps。"""
-    row = dict(case)
-    row.pop("runtime_account_selectors", None)
-    row["title"] = _case_display_title(row)
-    leaked = [x for x in (row.get("steps") or []) if looks_like_engine_step(x)]
-    if leaked and not row.get("engine_steps"):
-        row["engine_steps"] = leaked
-    if leaked:
-        row["steps"] = spec_lines(row.get("steps"))
-    row.setdefault("engine_steps", [])
-    return row
-
-
 def put(doc: dict[str, Any], *, cancel_attempts: bool = False) -> dict[str, Any]:
     started = time.perf_counter()
     doc = _slim_doc(_recompute(doc))
@@ -791,12 +322,8 @@ def _cache_committed_locked(run_id: str, doc: dict) -> None:
 
 def wait_for_resource_group(run_id: str, group: str, *, wait=True) -> dict[str, Any] | None:
     """Claim a queued group without changing its task or execution unit identity."""
-    from sqlalchemy import text
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.run import AppRegressionRun
-    from mino_nexus.resources.device_admission import claim_waiting_group
     from mino_nexus.resources.run_budget import remaining
-    from mino_nexus.resources.queue_deadline import expired, mark_expired, wait_seconds
+    from mino_nexus.resources.queue_deadline import expired, wait_seconds
 
     while True:
         with locked():
@@ -811,42 +338,20 @@ def wait_for_resource_group(run_id: str, group: str, *, wait=True) -> dict[str, 
             policy = doc.get("execution_policy") or {}
             if policy.get("run_wall_budget_sec") and remaining(doc) == 0 and not expired(doc, entry):
                 return None
-            with session_scope() as db:
-                db.execute(text("BEGIN IMMEDIATE"))
-                row = db.get(AppRegressionRun, run_id)
-                if row is None or row.owner_user_id != require_user_id() or row.status not in _TASK_LIVE:
-                    return None
-                current = copy.deepcopy(row.payload)
-                if current.get("cancel_requested"):
-                    return None
-                current_entry = current["resource_queue"][group]
-                timed_out = current_entry["state"] == "expired" or (
-                    current_entry["state"] == "waiting" and expired(current, current_entry))
-                if timed_out:
-                    mark_expired(current_entry)
-                acquired = not timed_out and claim_waiting_group(db, current, group)
-                timed_out = current_entry["state"] == "expired"
-                if acquired:
-                    # An implicit batch execution budget must not be used up by time waiting for a device.
-                    policy = current.get("execution_policy") or {}
-                    if not policy.get("run_wall_budget_sec") and policy.get("batch_budget_seconds"):
-                        policy["batch_deadline_at"] = max(float(policy.get("batch_deadline_at") or 0),
-                                                         time.time() + policy["batch_budget_seconds"])
-                    row.status = current["status"]
-                changed = current != row.payload
-                if changed:
-                    row.payload = current
-            if changed:
-                _cache_committed_locked(run_id, current)
-                _notify_resource_changed_locked()
-            if timed_out:
+            claim = run_schedule.claim_waiting(run_id, group)
+            if claim is None:
                 return None
-            if acquired:
-                return current
+            if claim.changed:
+                _cache_committed_locked(run_id, claim.doc)
+                _notify_resource_changed_locked()
+            if claim.timed_out:
+                return None
+            if claim.acquired:
+                return claim.doc
             if not wait:
                 return None
             epoch = _RESOURCE_EPOCH
-            delay = wait_seconds(current, current_entry)
+            delay = wait_seconds(claim.doc, claim.entry)
         wait_resource_change_since(epoch, delay)
 
 
@@ -861,73 +366,24 @@ def wait_resource_change(timeout=2) -> None:
 
 
 def resume_account_execution_budget(run_id: str) -> None:
-    from sqlalchemy import text
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.run import AppRegressionRun
-    from mino_nexus.resources.run_budget import remaining
-
     with locked():
-        with session_scope() as db:
-            db.execute(text("BEGIN IMMEDIATE"))
-            row = db.get(AppRegressionRun, run_id)
-            if row is None or row.owner_user_id != require_user_id() or row.status not in _TASK_LIVE:
-                return
-            doc = copy.deepcopy(row.payload)
-            policy = doc.get("execution_policy") or {}
-            if policy.get("run_wall_budget_sec") or not policy.get("batch_budget_seconds") or remaining(doc) != 0:
-                return
-            policy["batch_deadline_at"] = time.time() + policy["batch_budget_seconds"]
-            row.payload = doc
-        _cache_committed_locked(run_id, doc)
+        doc = run_schedule.resume_account_execution_budget(run_id)
+        if doc is not None:
+            _cache_committed_locked(run_id, doc)
 
 
 def release_finished_resource_group(run_id: str, group: str) -> None:
-    from sqlalchemy import text
-    from mino_nexus.core.database import session_scope
-    from mino_nexus.models.device_reservation import DeviceReservation
-    from mino_nexus.models.execution_resource import ExecutionResource
-    from mino_nexus.models.resource_ops import DeviceResourceLease
-    from mino_nexus.models.run import AppRegressionRun
-    from mino_nexus.models.scout_record import ScoutRecord
-    from mino_nexus.records.write_state import unresolved
-    from mino_nexus.resources.device_admission import _reservation_in_group, public_waits
-    from mino_nexus.resources.scout_record_store import release_evidence_confirmed, view
-
     with locked():
-        with session_scope() as db:
-            db.execute(text("BEGIN IMMEDIATE"))
-            row = db.get(AppRegressionRun, run_id)
-            if row is None or row.owner_user_id != require_user_id() or row.status not in _TASK_LIVE:
-                return
-            doc = copy.deepcopy(row.payload)
-            entry = (doc.get("resource_queue") or {}).get(group)
-            if not entry or entry["state"] != "reserved":
-                return
-            sns = entry["sns"]
-            if any(str(case.get("status") or "pending") not in _CASE_TERMINAL
-                   for case in doc.get("cases") or [] if case.get("sn") in sns):
-                return
-            if any(not write.get("sn") or write["sn"] in sns for write in unresolved(doc)):
-                return
-            if db.query(ExecutionResource).filter(ExecutionResource.run_id == run_id,
-                    ExecutionResource.sn.in_(sns), ExecutionResource.state != "released").first():
-                return
-            if db.query(DeviceResourceLease).filter(DeviceResourceLease.run_id == run_id,
-                    DeviceResourceLease.sn.in_(sns)).first():
-                return
-            for record in db.query(ScoutRecord).filter(ScoutRecord.task_id == run_id, ScoutRecord.sn.in_(sns)):
-                if not release_evidence_confirmed(view(record)):
-                    return
-            for reservation in db.query(DeviceReservation).filter_by(run_id=run_id):
-                if _reservation_in_group(reservation.resource_key, group):
-                    db.delete(reservation)
-            entry["state"] = "released"
-            if not any(item["state"] == "reserved" for item in doc["resource_queue"].values()) and public_waits(doc):
-                row.status = doc["status"] = "queued"
-            row.payload = doc
-        _cache_committed_locked(run_id, doc)
-        _notify_resource_changed_locked()
+        doc = run_schedule.release_finished_resource_group(run_id, group)
+        if doc is not None:
+            _cache_committed_locked(run_id, doc)
+            _notify_resource_changed_locked()
 
+
+def invalidate_cached_run(run_id: str) -> None:
+    """Discard a live overlay after direct DB commits or a new reconciliation claim."""
+    with locked():
+        _LIVE.pop(run_id, None)
 
 
 def get(run_id: str) -> Optional[dict[str, Any]]:
@@ -998,47 +454,6 @@ def _task_summaries(app_id: str, status: str, limit: int, offset: int) -> list[d
     return [to_task_json(row, include_cases=False) for row in rows]
 
 
-def last_case_results(app_id: str, case_ids: list[str] | None = None) -> dict[str, dict[str, Any]]:
-    from sqlalchemy import bindparam, text
-    from mino_nexus.core.database import engine, ensure_db
-
-    ensure_db()
-    if case_ids == []:
-        return {}
-    case_filter = " AND json_extract(item.value, '$.case_id') IN :case_ids" if case_ids is not None else ""
-    statement = text(f"""
-        WITH history AS (
-            SELECT json_extract(item.value, '$.case_id') AS case_id,
-                   COALESCE(json_extract(item.value, '$.status'), json_extract(item.value, '$.overall_status')) AS status,
-                   COALESCE(json_extract(item.value, '$.fail_reason'), json_extract(item.value, '$.failure'),
-                            json_extract(item.value, '$.error'), json_extract(item.value, '$.summary'), '') AS reason,
-                   json_extract(item.value, '$.finished_at') AS at,
-                   item.value AS case_json, run.run_id AS task_id,
-                   ROW_NUMBER() OVER (PARTITION BY json_extract(item.value, '$.case_id')
-                                      ORDER BY run.started_at DESC, run.run_id DESC) AS position
-            FROM app_regression_runs AS run, json_each(run.payload, '$.cases') AS item
-            WHERE run.app_id = :app_id AND (:owner = '' OR run.owner_user_id = :owner)
-              AND COALESCE(json_extract(run.payload, '$.source_context.purpose'), '') != 'prepare'
-              AND COALESCE(json_extract(item.value, '$.run_purpose'), json_extract(item.value, '$.test_report.run_purpose'), 'regression') IN ('regression', 'verification') {case_filter}
-        )
-        SELECT case_id, status, reason, at, case_json, task_id FROM history WHERE position = 1 AND case_id IS NOT NULL
-    """)
-    params: dict[str, Any] = {"app_id": app_id, "owner": current_user_id()}
-    if case_ids is not None:
-        statement = statement.bindparams(bindparam("case_ids", expanding=True))
-        params["case_ids"] = list(dict.fromkeys(case_ids))
-    with engine.connect() as conn:
-        from mino_nexus.contract.execution_report import result
-        latest = {}
-        for row in conn.execute(statement, params).mappings():
-            case = _parse_payload(row["case_json"])
-            state = result(case)
-            latest[row["case_id"]] = {"status": {"passed": "pass", "failed": "fail", "pending": "running"}.get(state, state),
-                "reason": str(row["reason"] or ""), "at": row["at"] or "", "task_id": row["task_id"],
-                "attempt_id": case.get("attempt_id") or "", "session_id": case.get("session_id") or "", "source_hash": case.get("source_hash") or ""}
-        return latest
-
-
 def list_tasks(app_id: str = "", status: str = "", limit: int = 50, offset: int = 0, summary: bool = False) -> dict[str, Any]:
     want = str(status or "").strip().lower()
     offset = max(0, int(offset or 0))
@@ -1066,31 +481,8 @@ def summary_for_apps(app_ids: list[str]) -> list[dict[str, Any]]:
     out = []
     for aid in ids:
         rows = list_runs(limit=max(1, _count_runs(app_id=aid)), app_id=aid)
-        running = [r for r in rows if task_is_live(r)]
-        latest = rows[0] if rows else {}
-        task = to_task_json(latest, include_cases=False) if latest else {}
-        out.append({
-            "app_id": aid,
-            "running_count": len(running),
-            "latest_task_id": task.get("task_id") or "",
-            "status": task.get("status") or "",
-            "completed": task.get("completed") or 0,
-            "total": task.get("total") or 0,
-            "started_at": task.get("started_at"),
-            "pass_rate": task.get("pass_rate"),
-            "last_status": task.get("status") or "",
-            "last_task_id": task.get("task_id") or "",
-            "last_started_at": task.get("started_at"),
-            "last_pass_rate": task.get("pass_rate"),
-            "statistics": task.get("statistics"),
-            "result_status": task.get("result_status"),
-            "total_count": len(rows),
-        })
+        out.append(app_summary(aid, rows))
     return out
-
-
-def task_is_live(doc: dict[str, Any] | None) -> bool:
-    return str((doc or {}).get("status") or "") in _TASK_LIVE
 
 
 def request_receipt(request_id: str) -> dict[str, Any] | None:

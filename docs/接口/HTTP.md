@@ -212,6 +212,8 @@ Nexus 在每次发现项目、发现会话和读取用例时注入该地址；�
 `PUT /project/{project_id}/requirements/{requirement_id}` 接收 `{app_id, source_url, title}`，
 用来改链接或名称。`GET` 在原字段外返回 `source_url` 和 `app_id`。
 
+`GET /case-runner/requests/{request_id}`（MCP `task_admission`）：按当前用户和原 `client_request_id` 查询。成功时 `data` 保留 `request_id`、`run_id`，增补同值的 `task_id` 和 `admission_state: "accepted"`。仅确认 Nexus 受理，不表示 Scout 已接单、执行或通过。已知任务号后只查原任务，详情失败也不改为新提交。未找到回执返回 404、`detail: "run_request_not_found"`，不证明写入没有发生。Agent 不重放；工作台仅在用户显式恢复、精确收到此响应且原请求完整时才可按同号同内容提交，由服务端事务去重。
+
 `POST /case-runner/run` 的设备选择可以是明确的 `sn`/`sns`，或 `pool_tags`（最多 16 项，各项不超过 64 个字符且不含空白）。两种选法不能混用。标签采用全匹配，只在当前账号可执行的兼容虚拟槽位中按负载选一台；允许排队时没有空闲候选才考虑占用中的兼容槽位。`GET /device/pool` 仅列资源，不代替应用/渠道准入。
 
 `POST /case-runner/run` 增加可选 `script_targets: [{requirement_id, case_ids}]`。
@@ -809,6 +811,8 @@ MCP 对应 `resource_account_data_list/save/delete`。业务标签仅在脚本�
 
 
 ## 任务统计与报告
+
+任务列表和详情的 `cases[]` 同时给出原始 `status`、按完整用例和任务上下文推导的 `result_status`（`passed/failed/blocked/declined/cancelled/skipped/unverified/pending`）及该用例的 `resource_isolated` 布尔值。正式用例仅凭 `status=pass`、没有相应断言证据时为 `unverified`；调试和准备任务的 `passed` 仍不计入正式通过。用例隔离与任务级隔离各自独立，不从任务级标记反推用例。以上字段不改变 `task_snapshot` 分页契约。
 
 任务列表/详情含 `statistics`（version=1、unit=case_execution）：execution_units、formal、authoring、preparation、unclassified，expectations、assertions、auxiliary_assertions，result_status、source、timing。顶层 passed/failed/blocked/declined/skipped/cancelled/unverified 与正式分组一致；total/completed 与全部执行分组一致，completed 仅代表已结束。无正式判定 pass_rate=null。列表用例摘要保留用途、test_report、封存和时间字段。应用 tasks/summary 的 items 使用同一投影。完整字段含义见 [执行统计与报告口径](../专题/执行统计与报告口径.md)。
 

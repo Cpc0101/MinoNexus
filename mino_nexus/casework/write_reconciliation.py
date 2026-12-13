@@ -3,11 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-
-def merge_receipts(old, new):
-    # Receipt identity is immutable; stale task projections cannot remove or replace it.
-    return {**deepcopy((new or {}).get("write_reconciliation") or {}),
-            **deepcopy((old or {}).get("write_reconciliation") or {})}
+from mino_nexus.casework.run_merge import merge_receipts  # noqa: F401
 
 
 def record_late_result(identity: dict, result, *, receipt_id: str) -> bool:
@@ -16,7 +12,7 @@ def record_late_result(identity: dict, result, *, receipt_id: str) -> bool:
     from mino_nexus.models.session_event import SessionMeta
     from mino_nexus.casework import run_store
     from mino_nexus.casework.isolation_exit import baseline_mark
-    from mino_nexus.casework.run_write_safety import _proof_mode_valid
+    from mino_nexus.casework.run_write_safety import stop_proof_matches
 
     owner = identity.get("owner_user_id")
     if (not owner or current_user_id() not in {"", owner} or not receipt_id
@@ -55,10 +51,7 @@ def record_late_result(identity: dict, result, *, receipt_id: str) -> bool:
             boundary = "yes" if boundary is True or type(boundary) is str and boundary == "yes" else "no" if boundary is False or type(boundary) is str and boundary == "no" else "unknown"
             proof = data.get("stop_evidence")
             proof = proof if isinstance(proof, dict) else {}
-            stopped = bool(stop_query and proof.get("contract") == "write_stop.v1"
-                and proof.get("stop_confirmed") is True and proof.get("action_ref") == ref
-                and proof.get("sn") == item["sn"] and proof.get("scout_process_generation") == generation
-                and _proof_mode_valid(proof, str(item.get("scout_process_generation") or ""), generation, doc))
+            stopped = stop_query and stop_proof_matches(proof, item, current_generation=generation, doc=doc)
             # Keep only protocol evidence, never response text, screenshots, input or secrets.
             receipts[receipt_id] = {"action_ref": deepcopy(ref), "request_ref": {
                     "run_id": result.run_id, "step_idx": result.step_idx},
