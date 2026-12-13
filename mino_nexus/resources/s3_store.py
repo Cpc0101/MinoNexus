@@ -7,12 +7,14 @@ import http.client
 import os
 import re
 from contextlib import AbstractContextManager
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from html import unescape
 from typing import BinaryIO
 from urllib.parse import quote, urlsplit
 
 from mino_nexus.core.tls import ssl_context as _ssl_context
+
+UTC = timezone.utc
 
 _ALGORITHM = "AWS4-HMAC-SHA256"
 _EMPTY_HASH = hashlib.sha256(b"").hexdigest()

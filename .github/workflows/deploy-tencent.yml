@@ -241,13 +241,12 @@ jobs:
               export DOCKER_CONFIG=\$(mktemp -d)
               trap 'rm -rf -- \"\$DOCKER_CONFIG\"' EXIT
               docker login '$TCR_REGISTRY' --username '$TCR_USERNAME' --password-stdin > /dev/null
-              for attempt in 1 2; do
+              for attempt in 1; do
                 echo \"Direct registry pull attempt \$attempt for $image\"
-                if timeout 4m docker pull --platform linux/amd64 '$image'; then
+                if timeout 2m docker pull --platform linux/amd64 '$image'; then
                   exit 0
                 fi
                 echo \"Direct registry pull attempt \$attempt failed\" >&2
-                sleep 5
               done
               exit 1
             "; then
