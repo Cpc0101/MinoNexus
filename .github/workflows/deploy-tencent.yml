@@ -218,6 +218,12 @@ jobs:
         env:
           TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
           TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
+          MINO_S3_ENDPOINT: ${{ vars.MINO_S3_ENDPOINT }}
+          MINO_S3_BUCKET: ${{ vars.MINO_S3_BUCKET }}
+          MINO_S3_REGION: ${{ vars.MINO_S3_REGION }}
+          MINO_S3_PREFIX: ${{ vars.MINO_S3_PREFIX }}
+          MINO_S3_ACCESS_KEY: ${{ secrets.MINO_S3_ACCESS_KEY }}
+          MINO_S3_SECRET_KEY: ${{ secrets.MINO_S3_SECRET_KEY }}
         run: |
           set -euo pipefail
           image="$TCR_IMAGE:$NEXUS_IMAGE_TAG"
@@ -235,17 +241,17 @@ jobs:
               export DOCKER_CONFIG=\$(mktemp -d)
               trap 'rm -rf -- \"\$DOCKER_CONFIG\"' EXIT
               docker login '$TCR_REGISTRY' --username '$TCR_USERNAME' --password-stdin > /dev/null
-              for attempt in 1 2 3; do
+              for attempt in 1 2; do
                 echo \"Direct registry pull attempt \$attempt for $image\"
-                if timeout 12m docker pull --platform linux/amd64 '$image'; then
+                if timeout 4m docker pull --platform linux/amd64 '$image'; then
                   exit 0
                 fi
                 echo \"Direct registry pull attempt \$attempt failed\" >&2
-                sleep 10
+                sleep 5
               done
               exit 1
             "; then
-            echo 'Direct registry pull failed after 3 attempts; relaying the same immutable image over resumable SSH.'
+            echo 'Direct registry pull failed; staging the same immutable image from GitHub runner.'
             export DOCKER_CONFIG
             DOCKER_CONFIG=$(mktemp -d)
             local_file="$RUNNER_TEMP/nexus-image.tar.gz"
@@ -259,25 +265,64 @@ jobs:
             local_sha=$(sha256sum "$local_file" | awk '{print $1}')
             echo "Prepared immutable image archive: ${local_size} bytes (sha256=${local_sha})"
             transferred=0
-            for attempt in $(seq 1 6); do
-              remote_size=$(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-                "stat -c%s '$remote_file' 2>/dev/null || echo 0")
-              echo "SSH relay attempt $attempt: remote=${remote_size}/${local_size} bytes"
-              if [ "$remote_size" -eq "$local_size" ]; then
-                transferred=1
-                break
+            if [ -n "$MINO_S3_ENDPOINT" ] && [ -n "$MINO_S3_BUCKET" ] && [ -n "$MINO_S3_ACCESS_KEY" ] && [ -n "$MINO_S3_SECRET_KEY" ]; then
+              cos_key="_deploy-tmp/nexus-image-${NEXUS_IMAGE_TAG}-${GITHUB_RUN_ID}.tar.gz"
+              echo "Uploading immutable archive to Tencent COS (${MINO_S3_BUCKET}) for fast intranet pull on Tencent CVM..."
+              presigned_file="$RUNNER_TEMP/cos-image-url.txt"
+              cleanup_cos() {
+                PYTHONPATH=. python3 - "$cos_key" <<'PY' || true
+          import sys
+          from mino_nexus.resources import s3_store
+          s3_store.delete_object(sys.argv[1])
+          PY
+                rm -f "$presigned_file"
+              }
+              trap 'cleanup_cos; rm -rf -- "$DOCKER_CONFIG" "$local_file"' EXIT
+              if PYTHONPATH=. python3 - "$local_file" "$cos_key" "$local_size" "$local_sha" "$presigned_file" <<'PY'
+          import sys
+          from pathlib import Path
+          from mino_nexus.resources import s3_store
+          local_file, key, size_str, sha_hex, out_path = sys.argv[1:]
+          with open(local_file, "rb") as stream:
+              s3_store.put_object(key, stream, int(size_str), "application/gzip", sha_hex)
+          url = s3_store.presign_get(key, "nexus-image.tar.gz", ttl_seconds=600)
+          Path(out_path).write_text(f'url = "{url}"\n', encoding="utf-8")
+          PY
+              then
+                echo 'Uploaded to COS; downloading archive over Tencent Cloud intranet...'
+                if ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+                  "curl --fail --silent --show-error --retry 3 --max-time 300 -o '$remote_file' -K -" < "$presigned_file"; then
+                  transferred=1
+                  echo 'Downloaded immutable archive on Tencent CVM via COS intranet.'
+                else
+                  echo 'COS download on Tencent CVM failed; falling back to resumable SSH relay.' >&2
+                fi
+              else
+                echo 'COS upload from GitHub runner failed; falling back to resumable SSH relay.' >&2
               fi
-              if [ "$remote_size" -gt "$local_size" ]; then
-                ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" "rm -f '$remote_file'"
-                remote_size=0
-              fi
-              tail -c "+$((remote_size + 1))" "$local_file" | \
-                timeout 4m ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes -o ControlMaster=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-                "$TENCENT_USER@$TENCENT_HOST" "cat >> '$remote_file'" || true
-            done
+              cleanup_cos
+            fi
+            if [ "$transferred" -ne 1 ]; then
+              for attempt in $(seq 1 6); do
+                remote_size=$(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+                  "stat -c%s '$remote_file' 2>/dev/null || echo 0")
+                echo "SSH relay attempt $attempt: remote=${remote_size}/${local_size} bytes"
+                if [ "$remote_size" -eq "$local_size" ]; then
+                  transferred=1
+                  break
+                fi
+                if [ "$remote_size" -gt "$local_size" ]; then
+                  ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" "rm -f '$remote_file'"
+                  remote_size=0
+                fi
+                tail -c "+$((remote_size + 1))" "$local_file" | \
+                  timeout 4m ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes -o ControlMaster=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+                  "$TENCENT_USER@$TENCENT_HOST" "cat >> '$remote_file'" || true
+              done
+            fi
             if [ "$transferred" -ne 1 ]; then
               ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" "rm -f '$remote_file'" || true
-              echo "Resumable SSH relay did not complete after 6 attempts." >&2
+              echo "Image staging relay did not complete." >&2
               exit 1
             fi
             ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" "
