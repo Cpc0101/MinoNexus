@@ -10,6 +10,8 @@ STATES = ("passed", "failed", "blocked", "declined", "skipped", "cancelled", "un
 
 
 def purpose(case, doc):
+    if doc.get("execution_kind") == "native":
+        return "unclassified"
     if doc.get("execution_kind") == "debug":
         return "authoring"
     if (doc.get("source_context") or {}).get("purpose") == "prepare":
@@ -20,6 +22,8 @@ def purpose(case, doc):
 
 def has_formal_evidence(case, doc=None):
     doc = doc or {}
+    if doc.get("execution_kind") == "native":
+        return False
     from mino_nexus.contract.execution_evidence import passed
     requires_contract = bool(case.get("script_path") or case.get("execution_contract")
                              or doc.get("workflow_binding") or doc.get("execution_kind") == "script_run")

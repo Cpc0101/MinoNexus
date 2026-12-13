@@ -141,6 +141,7 @@ def run_cases(
     quality_binding: Optional[dict[str, Any]] = None,
     quality_baseline_id: str = "",
     quality_context_id: str = "",
+    native: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     phases: list[tuple[str, int]] = []
@@ -148,7 +149,7 @@ def run_cases(
     def mark(name: str) -> None:
         phases.append((name, int((time.perf_counter() - t0) * 1000)))
 
-    execution_mode = "agent"  # One current execution path; old request labels do not select an engine.
+    execution_mode = "native" if native else "agent"  # Public labels never select the engine.
     action_scheme = normalize_action_scheme(action_scheme)
     require_user_id(plugin_user_id or None)
     from mino_nexus.core.stable_digest import digest
@@ -235,6 +236,8 @@ def run_cases(
         "provider_id": provider_id, "playwright_headless": playwright_headless, "env_profile": env_profile,
         "env_surface": env_surface, "action_scheme": action_scheme, "execution_mode": execution_mode, "expected_build": expected_build,
         "revision": revision, "workflow_id": workflow_id, "plan_part_id": plan_part_id, **({"rerun_request_id": rerun_request_id, "rerun_base_run_id": rerun_base_run_id} if rerun_request_id or rerun_base_run_id else {}), "script_targets": targets, "case_inputs": case_inputs, "case_matrix": case_matrix, "case_wall_budget_sec": case_wall_budget_sec, "run_wall_budget_sec": run_wall_budget_sec, **({"queue_timeout_sec": queue_timeout_sec} if queue_timeout_sec != DEFAULT_QUEUE_TIMEOUT_SEC else {}), "max_parallelism": max_parallelism, "phase_budgets": phase_budgets, "source_context": source_context, "debug": debug, "debug_origin": debug_origin or {}, "quality_binding": quality_binding or {}, "quality_baseline_id": quality_baseline_id, "quality_context_id": quality_context_id})
+    if native:
+        request_digest = digest([request_digest, native, derived_from])
     if client_request_id:
         from mino_nexus.core.database import session_scope
         from mino_nexus.models.run_admission import RunAdmission
@@ -259,7 +262,12 @@ def run_cases(
 
     skipped_cases: list[dict[str, Any]] = []
     execution_selection: dict[str, Any]
-    if debug:
+    if native:
+        cases = [{"case_id": native["case_id"], "name": native["case_id"], "project_id": project_id,
+                  "script_path": native["script_path"], "source_revision_id": native["source_sha256"]}]
+        requested_total = 1
+        cases, execution_selection = select_cases_by_tags(cases, source_revision=revision)
+    elif debug:
         cases = [{"case_id": "debug", "name": "本机编写调试", "project_id": app.get("project_id"), "script_path": "debug.py", "run_purpose": "authoring"}]
         requested_total = 1
         cases, execution_selection = select_cases_by_tags(cases, source_revision=revision)
@@ -322,7 +330,7 @@ def run_cases(
         _repo = get_repo(project_id)
         repo_public_url, repo_branch = public_url(_repo.get("url") or ""), str(_repo.get("branch") or "")
 
-    if not debug and (targets or any(c.get("script_path") for c in cases)):
+    if not native and not debug and (targets or any(c.get("script_path") for c in cases)):
         from mino_nexus.loop.script_dispatch import resolve_script_revision
         revision = resolve_script_revision(sn=device_sns[0] if device_sns else "", platform=platforms_by_sn.get(device_sns[0], task_platform) if device_sns else task_platform,
             repo_url=repo_public_url, branch=repo_branch, revision=str(revision or "").strip())
@@ -337,7 +345,19 @@ def run_cases(
         quality_binding = execution_binding(project_id, quality_baseline_id, quality_context_id,
             app_id=str(app['id']), platform=task_platform, environment=resolved_env,
             surface=env_surface_id, script_commit=revision)
-    playbook = aas.get_playbook(app)
+    if native:
+        from mino_nexus.resources.node_registry import get_registry
+        from mino_nexus.loop.scout_record_tasks import _supports_admission_feature
+        if (device_sns != [native["sn"]] or task_platform != "web" or resolved_env != native["env_profile"]
+                or env_surface_id != native["env_surface"] or package.rstrip("/") != native["base_url"]
+                or repo_public_url != native["repo_url"] or revision != native["revision"]):
+            raise ValueError("native_target_changed")
+        node, _ = get_registry().resolve(device_sns[0])
+        if not _supports_admission_feature(node, "native_playwright_ts_v1") or node.record_api_version != 1:
+            raise ValueError("native_scout_required")
+        execution_selection["native_binding"] = digest(native)
+        execution_selection["native_repo"] = repo_public_url
+    playbook = {} if native else aas.get_playbook(app)
     run_id = run_store.new_run_id()
     if targets:
         from mino_nexus.loop.script_targets import expand_script_targets
@@ -358,7 +378,7 @@ def run_cases(
         cases, execution_selection = select_cases_by_tags(cases, source_revision=revision)
         if not cases:
             raise ValueError("没有可执行的脚本。")
-    if not debug and not targets and any(c.get('script_path') for c in cases):
+    if not native and not debug and not targets and any(c.get('script_path') for c in cases):
         from mino_nexus.casework.workflow_gate import require_run_scope
         workflow_binding = require_run_scope(require_user_id(plugin_user_id or None), workflow_id,
             project_id=project_id, environment=resolved_env, plan_part_id=plan_part_id,
@@ -420,7 +440,7 @@ def run_cases(
             # what a scripted browser run needs to open pages, read state and copy.
             seeded_case["web_capabilities"] = list(DEFAULT_WEB_CAPABILITIES)
 
-    provider, gate = resolve_regression_provider(str(provider_id or "").strip() or None)
+    provider, gate = ({}, {}) if native else resolve_regression_provider(str(provider_id or "").strip() or None)
     from mino_nexus.loop.step_pointer import compute_case_wall_budget_sec
     parallelism = max_parallelism or (4 if case_matrix else 0)
     # Admission can grant one lane; default SLA is safe for that fallback.
@@ -455,7 +475,8 @@ def run_cases(
             "case_wall_budget_sec": case_wall_budget_sec, "run_wall_budget_sec": run_wall_budget_sec,
             "max_parallelism": parallelism, "phase_budgets": phase_budgets, "queue_timeout_sec": queue_timeout_sec},
         "task_id": run_id,
-        "engine": "agent",
+        **({"execution_kind": "native"} if native else {}),
+        "engine": "playwright" if native else "agent",
         "execution_mode": execution_mode,
         "run_type": run_type or "manual",
         "app_id": str(app.get("id") or ""),
@@ -502,10 +523,15 @@ def run_cases(
         "boot_ms": phases[-1][1] if phases else 0,
         "boot_phases": [{"name": name, "ms": ms} for name, ms in phases],
     }
-    from mino_nexus.casework.execution_contracts import freeze_contracts
-    freeze_contracts(doc, case_sources=workflow_binding.pop("case_sources", {}))
-    from mino_nexus.assistant.task_sheet_results import prepare_formal
-    prepare_formal(doc['owner_user_id'], doc)
+    if native:
+        if derived_from and doc["environment_baseline_digest"] != (run_store.get(derived_from) or {}).get("environment_baseline_digest"):
+            raise ValueError("native_baseline_changed")
+        seeded[0]["run_purpose"] = "engineering"
+    else:
+        from mino_nexus.casework.execution_contracts import freeze_contracts
+        freeze_contracts(doc, case_sources=workflow_binding.pop("case_sources", {}))
+        from mino_nexus.assistant.task_sheet_results import prepare_formal
+        prepare_formal(doc['owner_user_id'], doc)
     persisted = run_store.put(doc)
     if persisted.get("run_id") != run_id:
         return run_store.to_task_json(persisted)

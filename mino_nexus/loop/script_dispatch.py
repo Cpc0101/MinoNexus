@@ -125,10 +125,17 @@ def dispatch_script_case(
                 failure_stage="admission",
                 started="no",
             )
+    if doc.get("execution_kind") == "native":
+        from mino_nexus.casework.script_workspace import public_url
+        from mino_nexus.loop.scout_record_tasks import _supports_admission_feature
+        if (project_error or not _supports_admission_feature(node, "native_playwright_ts_v1")
+                or node.record_api_version != 1 or public_url((repo or {}).get("url")) != doc["execution_selection"]["native_repo"]):
+            return _outcome("blocked", "原生节点或仓库不匹配", t0, reason_code="native_target_changed",
+                            failure_stage="admission", started="no")
     if node is not None and doc.get('execution_kind') != 'debug':
         if not any(r.get('id') == 'case.execution' and r.get('contract_version') == 1 for r in (getattr(node, 'runtime_capabilities', None) or []) if isinstance(r, dict)):
             return _outcome('blocked', '目标 Scout 缺执行证据硬门禁', t0, reason_code='case_execution_runtime_required', failure_stage='admission', started='no')
-        if case.get('execution_contract'):
+        if case.get('execution_contract') or doc.get('execution_kind') == 'native':
             from mino_nexus.casework.execution_contracts import verify_environment
             try:
                 verify_environment(doc)

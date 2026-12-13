@@ -28,7 +28,7 @@ _ACTIVE_HOLDINGS_SQL = """
               WHERE v.run_id=scout_record_index.task_id))
 """
 _SUMMARY_FIELDS = frozenset({
-    "execution_kind", "debug_state", "workspace_hash", "debug_origin_matched",
+    "native_result", "execution_kind", "debug_state", "workspace_hash", "debug_origin_matched",
     "session_state", "session_age_ms", "command", "active_command", "otp_wait",
     "task_id", "run_id", "session_id", "attempt_id", "case_id", "owner_user_id", "node_id", "sn", "platform",
     "revision", "script_path", "state", "status", "summary", "reason_code", "failure_stage", "elapsed_ms",
@@ -576,6 +576,18 @@ def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) ->
         summary.update(validate_data_summary(summary))
         if row.status in TERMINAL and row.summary.get("sealed") is True and any(row.summary.get(key, default) != summary[key] for key, default in (("data_outputs", {}), ("data_missing", []))):
             raise ValueError("record_terminal_conflict")
+        if row.payload.get("execution_kind") == "native":
+            if status == "pass" or summary.get("test_report") or summary.get("revision") != row.payload["revision"]:
+                raise ValueError("native_record_mismatch")
+            result = summary.get("native_result")
+            if result and (not isinstance(result, dict) or result.get("status") not in
+                           {"passed", "failed", "skipped", "timedOut", "interrupted"}
+                           or not isinstance(result.get("source"), dict)
+                           or not all(isinstance(result.get(k), list) for k in ("steps", "artifacts", "errors", "runner_errors"))
+                           or result["source"].get("sha256") != row.payload["inputs"]["source_sha256"]):
+                raise ValueError("native_result_invalid")
+        elif "native_result" in summary:
+            raise ValueError("native_result_unexpected")
         if "test_report" in summary:
             from mino_nexus.contract.business_report import normalize_test_report
             summary["test_report"] = normalize_test_report(summary["test_report"])
@@ -594,7 +606,7 @@ def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) ->
             summary["assertions"] = {key: raw_counts.get(key, raw_counts.get(alias)) for key, alias in aliases.items()}
         from mino_nexus.contract.business_report import validate_report_summary
         validate_report_summary(summary, row.payload)
-        if row.status in TERMINAL and row.summary.get("sealed") is True and any(row.summary.get(key) != summary.get(key) for key in ("execution_evidence", "contract_hash", "source_text_hash", "test_report", "assertions", "source_coverage", "source_hash", "revision", "started_at", "finished_at", "elapsed_ms", "last_event_seq", "run_purpose")):
+        if row.status in TERMINAL and row.summary.get("sealed") is True and any(row.summary.get(key) != summary.get(key) for key in ("native_result", "execution_evidence", "contract_hash", "source_text_hash", "test_report", "assertions", "source_coverage", "source_hash", "revision", "started_at", "finished_at", "elapsed_ms", "last_event_seq", "run_purpose")):
             raise ValueError("record_terminal_conflict")
         verification = active(context)
         if verification and version == row.summary_version:

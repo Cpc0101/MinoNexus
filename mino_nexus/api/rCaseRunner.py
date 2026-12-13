@@ -20,7 +20,10 @@ from mino_nexus.api.observation_transport import ObservationStreamResponse, obse
 from mino_nexus.resources.ui_devices import ui_devices
 from mino_nexus.core.slots import web_lane_snapshot
 
+from mino_nexus.api.native_web import router as native_router
+
 router = APIRouter(prefix="/case-runner", tags=["CaseRunner"])
+router.include_router(native_router)
 
 
 class DebugStartRequest(BaseModel):
