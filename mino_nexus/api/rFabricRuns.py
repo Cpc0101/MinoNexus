@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from mino_nexus.api.deps import current_session
@@ -12,7 +12,7 @@ from mino_nexus.casework import fabric_run_store
 from mino_nexus.core.http_util import bearer, ok
 from mino_nexus.core.url_norm import canonical_origin
 from mino_nexus.loop import fabric_dispatch
-from mino_nexus.resources import artifact_store, ccg_fabric
+from mino_nexus.resources import artifact_store, ccg_fabric, s3_store
 
 router = APIRouter(prefix=fabric_dispatch.FABRIC_PREFIX, tags=["FabricRuns"])
 
@@ -96,40 +96,127 @@ def cancel_run(run_id: str, sess: dict = Depends(current_session)):
     return ok({"run": run})
 
 
-@router.post("/runs/{run_id}/artifacts")
+class FabricArtifactPresignRequest(BaseModel):
+    case_id: str
+    name: str
+    mime: str
+    sha256: str
+    size: int = Field(ge=0)
+
+
+def _require_upload_token(run_id: str, authorization: str):
+    if (not authorization.strip().lower().startswith("bearer ")
+            or not fabric_run_store.verify_upload_token(run_id, bearer(authorization))):
+        raise HTTPException(401, detail="Invalid Fabric upload token", headers={"WWW-Authenticate": "Bearer"})
+
+
+@router.get("/storage/status")
+def storage_status(_sess: dict = Depends(current_session)):
+    return ok(artifact_store.storage_status())
+
+
+@router.post("/runs/{run_id}/artifacts/presign")
+def presign_artifact(run_id: str, body: FabricArtifactPresignRequest, request: Request,
+                     authorization: str = Header(default="")):
+    _require_upload_token(run_id, authorization)
+    try:
+        if not s3_store.is_configured():
+            artifact_store.validate_upload(run_id, body.name, body.mime, body.sha256, body.size)
+            url = request.url_for("upload_fabric_artifact", run_id=run_id)
+            return ok({"mode": "multipart", "upload_url": url.path})
+        result = artifact_store.create_presigned_upload(run_id, **body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    artifact_id = result["artifact"]["artifact_id"]
+    commit = request.url_for("commit_fabric_artifact", run_id=run_id, artifact_id=artifact_id)
+    return ok({"mode": "presigned_put", "artifact_id": artifact_id,
+               "upload_url": result["upload"]["url"], "headers": result["upload"]["headers"],
+               "commit_url": commit.path})
+
+
+@router.post("/runs/{run_id}/artifacts/{artifact_id}/commit", name="commit_fabric_artifact")
+def commit_artifact(run_id: str, artifact_id: str, request: Request, authorization: str = Header(default="")):
+    _require_upload_token(run_id, authorization)
+    try:
+        artifact = artifact_store.commit_presigned_upload(run_id, artifact_id)
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(502, detail="Artifact storage unavailable") from exc
+    return ok(_artifact_response(request, artifact))
+
+
+@router.post("/runs/{run_id}/artifacts", name="upload_fabric_artifact")
 def upload_artifact(
     run_id: str, request: Request, case_id: str = Form(...), name: str = Form(...),
     mime: str = Form(...), sha256: str = Form(...), file: UploadFile = File(...),
     authorization: str = Header(default=""),
 ):
-    if (not authorization.strip().lower().startswith("bearer ")
-            or not fabric_run_store.verify_upload_token(run_id, bearer(authorization))):
-        raise HTTPException(401, detail="Invalid Fabric upload token", headers={"WWW-Authenticate": "Bearer"})
+    _require_upload_token(run_id, authorization)
     try:
         if file.size is not None and file.size > artifact_store.MAX_ARTIFACT_SIZE:
             raise ValueError("Artifact exceeds 64 MiB")
         artifact = artifact_store.save_artifact(run_id, case_id, name, mime, sha256, file.file)
+    except RuntimeError as exc:
+        raise HTTPException(502, detail="Artifact storage unavailable") from exc
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc)) from exc
     return ok(_artifact_response(request, artifact))
 
 
 @router.get("/runs/{run_id}/artifacts/{artifact_id}", name="download_fabric_artifact")
-def download_artifact(artifact_id: str, inline: int = Query(0, ge=0, le=1), run: dict = Depends(_owned_run)):
+def download_artifact(artifact_id: str, inline: int = Query(0, ge=0, le=1),
+                      redirect: int = Query(0, ge=0, le=1), run: dict = Depends(_owned_run)):
+    missing = HTTPException(404, detail="Fabric artifact not found")
     try:
         artifact = artifact_store.get_artifact(run["run_id"], artifact_id)
-        if artifact:
-            path = artifact_store.resolve_artifact_path(artifact)
-            if path.is_file():
-                return FileResponse(
-                    path, media_type=artifact["mime"], filename=artifact["name"],
-                    content_disposition_type="inline" if inline else "attachment",
-                    headers={
-                        "X-Content-Type-Options": "nosniff",
-                        "Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
-                        "Cache-Control": "private, no-store",
-                    },
-                )
     except ValueError as exc:
-        raise HTTPException(404, detail="Fabric artifact not found") from exc
-    raise HTTPException(404, detail="Fabric artifact not found")
+        raise missing from exc
+    if artifact and artifact["status"] == "evicted":
+        raise HTTPException(410, detail="Artifact expired or evicted by retention quota")
+    if not artifact or artifact["status"] != "ready":
+        raise missing
+
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+        "Cache-Control": "private, no-store",
+    }
+    if artifact["storage_backend"] == "s3":
+        key = artifact["storage_key"]
+        try:
+            if redirect:
+                url = s3_store.presign_get(key, artifact["name"], inline=bool(inline))
+                return RedirectResponse(url, status_code=307, headers={"Cache-Control": "private, no-store"})
+            stream = s3_store.open_object(key)
+        except FileNotFoundError as exc:
+            raise missing from exc
+        except (RuntimeError, OSError) as exc:
+            raise HTTPException(502, detail="Artifact storage unavailable") from exc
+
+        headers["Content-Disposition"] = s3_store.content_disposition(artifact["name"], bool(inline))
+        return _ArtifactStream(stream, media_type=artifact["mime"], headers=headers)
+
+    try:
+        path = artifact_store.resolve_artifact_path(artifact)
+    except ValueError as exc:
+        raise missing from exc
+    if not path.is_file():
+        raise missing
+    return FileResponse(path, media_type=artifact["mime"], filename=artifact["name"],
+                        content_disposition_type="inline" if inline else "attachment", headers=headers)
+
+
+class _ArtifactStream(StreamingResponse):
+    def __init__(self, stream, **kwargs):
+        self.stream = stream
+        super().__init__(iter(lambda: stream.read(64 * 1024), b""), **kwargs)
+
+    async def __call__(self, scope, receive, send):
+        # Also release the connection if the client leaves before the first chunk.
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.stream.close()

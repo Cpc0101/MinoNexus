@@ -1,5 +1,19 @@
 # HTTP 接口
 
+## Fabric 制品存储
+
+`GET /fabric/storage/status` 需要登录。返回当前上传后端 backend、s3_configured、本地用量 local_used_bytes、上限 local_max_bytes 和保留天数 ttl_days、trace_ttl_days。下载按每条记录的后端读取，切换上传后端不会搬迁已有文件。
+
+以下路径以 `/fabric/runs/{run_id}/artifacts` 为基准。上传请求使用该次运行的 Bearer upload_token，单件上限 64 MiB。
+
+- `POST /presign` 提交 JSON 字段 case_id、name、mime、sha256、size。本地返回 multipart 模式，向 upload_url 提交同名表单字段和 file（无需 size）。原有 multipart 上传入口在两种后端均可用，服务端核对 SHA-256。
+- presigned_put 模式下，将原始字节和返回的 headers 通过 PUT 发往 upload_url，成功后用运行令牌 POST 到 commit_url。存储请求无需运行令牌。提交通过 HEAD 核对对象存在且长度相符，SHA-256 由客户端声明。提交前运行详情隐藏该条记录。预签名地址在过期前可重复使用，请勿记录或分享。
+- 运行所有者登录后可用 `GET /{artifact_id}` 下载，`inline=1` 请求内联显示。S3 默认由 Nexus 流式转发，`redirect=1` 返回 307 预签名地址。已淘汰文件返回 410，未提交或缺失返回 404。
+
+本地目录由 `MINO_ARTIFACT_DIR` 指定。`MINO_ARTIFACT_MAX_BYTES` 默认 2 GiB。每次本地保存前或调用 `prune_local_artifacts()` 时清除到期文件，再优先淘汰 ZIP，各类按最早创建顺序淘汰。普通文件和 ZIP 的保留期分别由 `MINO_ARTIFACT_TTL_DAYS`、`MINO_ARTIFACT_TRACE_TTL_DAYS` 指定，默认 7 天和 3 天。
+
+配置 `MINO_S3_ENDPOINT`、`MINO_S3_BUCKET`、`MINO_S3_ACCESS_KEY` 和 `MINO_S3_SECRET_KEY` 后启用对象存储。`MINO_S3_REGION` 默认 auto，`MINO_S3_PREFIX` 默认 fabric-artifacts，`MINO_S3_PATH_STYLE=false` 启用虚拟主机寻址，`MINO_S3_PRESIGN_TTL` 默认 600 秒。远端保留期由桶生命周期策略管理。
+
 ## 原生 quality 交付与 provider 退役（2026-12-04 工作树）
 
 以下为当前源码接口，**开发回归结果已登记，非线上/业务验收**，不表示已发布、认证已完成或真实业务验证通过。Lark/Meegle/Figma 由 Agent 官方原生工具连接、读取、写入及读回；Nexus 只接收资料和回执，目标 UI/执行证据仍在 Scout。实现细节见 [原生资料与质量规范](../架构/原生资料与质量规范.md)。参考入口未取得本轮 web 校验结果，不能写成官网已核验。

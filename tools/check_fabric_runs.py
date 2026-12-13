@@ -293,6 +293,10 @@ def main():
             MINO_RUNNER_CMD='["fixture-runner", "--fixture"]', CCG_FABRIC_TOKEN=FABRIC_TOKEN,
             CCG_FABRIC_LEASE_TTL="2", CCG_FABRIC_POLL_INTERVAL="0.03",
         )
+        # Never contact a configured artifact bucket from this local fixture.
+        for key in list(os.environ):
+            if key.startswith(("MINO_S3_", "MINO_ARTIFACT_")) and key != "MINO_ARTIFACT_DIR":
+                os.environ.pop(key)
         os.environ.pop("CCG_FABRIC_URL", None)
         os.environ.pop("MINO_NEXUS_PUBLIC_URL", None)
         from fastapi.testclient import TestClient

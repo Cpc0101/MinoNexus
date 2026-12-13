@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Exercise the mounted Fabric API with a disposable SQLite DB and a SigV4-verifying HTTP peer."""
+from __future__ import annotations
+
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+import hmac
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import threading
+from unittest.mock import patch
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+RUN = "storage-check"
+BASE = f"/fabric/runs/{RUN}/artifacts"
+STATUS = "/fabric/storage/status"
+TOKEN = {"Authorization": "Bearer fixture-upload"}
+ACCESS, SECRET, REGION = "fixture-access", "fixture-secret", "ap-guangzhou"
+ALGORITHM = "AWS4-HMAC-SHA256"
+
+
+def verify(method, url, headers, body):
+    assert url.path == quote(unquote(url.path), safe="/")
+    params = dict(parse_qsl(url.query, keep_blank_values=True))
+    if params:
+        assert params["X-Amz-Algorithm"] == ALGORITHM
+        credential = params["X-Amz-Credential"]
+        timestamp = params["X-Amz-Date"]
+        names = params["X-Amz-SignedHeaders"]
+        assert names == "host" and int(params["X-Amz-Expires"]) == 600
+        signature = params.pop("X-Amz-Signature")
+        payload = "UNSIGNED-PAYLOAD"
+    else:
+        algorithm, auth = headers["Authorization"].split(" ", 1)
+        assert algorithm == ALGORITHM
+        fields = dict(item.split("=", 1) for item in auth.split(", "))
+        credential, signature = fields["Credential"], fields["Signature"]
+        names = fields["SignedHeaders"]
+        assert names == "host;x-amz-content-sha256;x-amz-date"
+        timestamp = headers["x-amz-date"]
+        payload = headers["x-amz-content-sha256"]
+        assert payload == sha256(body).hexdigest()
+    date = datetime.strptime(timestamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    assert abs((datetime.now(UTC) - date).total_seconds()) < 600
+    scope = f"{timestamp[:8]}/{REGION}/s3/aws4_request"
+    assert credential == ACCESS + "/" + scope
+    query = urlencode(sorted(params.items()), quote_via=quote)
+    canonical = "".join(f"{name}:{headers[name].strip()}\n" for name in names.split(";"))
+    request = f"{method}\n{url.path}\n{query}\n{canonical}\n{names}\n{payload}"
+    message = f"{ALGORITHM}\n{timestamp}\n{scope}\n{sha256(request.encode()).hexdigest()}"
+    key = ("AWS4" + SECRET).encode()
+    for part in (timestamp[:8], REGION, "s3", "aws4_request"):
+        key = hmac.new(key, part.encode(), sha256).digest()
+    return hmac.compare_digest(hmac.new(key, message.encode(), sha256).hexdigest(), signature)
+
+
+class S3Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def serve_object(self):
+        url = urlsplit(self.path)
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if not verify(self.command, url, self.headers, body):
+            self.send_error(403)
+            return
+        objects = self.server.objects
+        if self.command == "PUT":
+            objects[url.path] = body
+        if url.path not in objects:
+            self.send_error(404)
+            return
+        stored = objects[url.path]
+        if self.command == "DELETE":
+            del objects[url.path]
+        self.send_response(200)
+        self.send_header("ETag", '"fixture"')
+        self.send_header("Content-Length", str(len(stored) if self.command in ("HEAD", "GET") else 0))
+        self.end_headers()
+        if self.command == "GET":
+            self.wfile.write(stored)
+
+    do_HEAD = do_GET = do_PUT = do_DELETE = serve_object
+
+
+@contextmanager
+def mock_s3():
+    from mino_nexus.resources import s3_store
+
+    address = ("127.0.0.1", 0)
+    try:
+        server = ThreadingHTTPServer(address, S3Handler)
+    except PermissionError:
+        with ThreadingHTTPServer(address, S3Handler, bind_and_activate=False) as server:
+            server.objects = {}
+
+            class LocalConnection(HTTPConnection):
+                def connect(self):
+                    self.sock, peer = socket.socketpair()
+                    self.sock.settimeout(self.timeout)
+                    server.process_request(peer, ("socketpair", 0))
+
+            def connect(parsed, timeout):
+                return LocalConnection(parsed.netloc, timeout=timeout)
+
+            with patch.object(s3_store, "_open_connection", connect):
+                yield "http://127.0.0.1:1"
+        return
+    with server:
+        server.objects = {}
+        thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def direct(method, url, blob=None, headers=None, expected=200):
+    from mino_nexus.resources import s3_store
+
+    parsed = urlsplit(url)
+    assert parsed.netloc == urlsplit(os.environ["MINO_S3_ENDPOINT"]).netloc
+    with closing(s3_store._open_connection(parsed, timeout=5)) as connection:
+        connection.request(method, parsed.path + "?" + parsed.query, body=blob, headers=headers or {})
+        with connection.getresponse() as result:
+            assert result.status == expected, result.status
+            return result.read()
+
+
+def data(response):
+    assert response.status_code == 200, (response.status_code, response.text)
+    return response.json()["data"]
+
+
+def metadata(blob, mime="image/png"):
+    return dict(case_id="case", name="sample file.png", mime=mime, sha256=sha256(blob).hexdigest())
+
+
+def multipart(client, blob, mime="image/png"):
+    return client.post(BASE, headers=TOKEN, data=metadata(blob, mime), files={"file": ("blob", blob, mime)})
+
+
+def migration():
+    from sqlalchemy import text
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.resources import artifact_store as store
+
+    with session_scope() as db:
+        db.execute(text("""CREATE TABLE fabric_artifacts (
+            run_id TEXT, artifact_id TEXT, case_id TEXT, name TEXT, mime TEXT,
+            sha256 TEXT, size INTEGER, created_at TEXT, PRIMARY KEY(run_id, artifact_id))"""))
+        db.execute(text("""INSERT INTO fabric_artifacts VALUES
+            ('legacy','old','case','original','text/plain',:digest,0,'2026-01-01')"""),
+                   {"digest": sha256(b"").hexdigest()})
+    row = store.get_artifact("legacy", "old")
+    assert row["name"] == "original" and row["storage_backend"] == "local" and row["storage_key"] == ""
+    assert row["status"] == "ready" and row["expires_at"] is row["evicted_at"] is None
+
+
+def local(client, owner, root):
+    from sqlalchemy import text
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.resources import artifact_store as store
+
+    assert client.get(STATUS).status_code == 401
+    request = dict(**metadata(b"a"), size=1)
+    assert data(client.post(BASE + "/presign", headers=TOKEN, json=request)) == {
+        "mode": "multipart", "upload_url": BASE}
+    trace = data(multipart(client, b"t" * 120, "application/zip"))
+    first = data(multipart(client, b"x" * 60))
+    second = data(multipart(client, b"y" * 90))
+    assert multipart(client, b"z" * 201).status_code == 400
+    for row, days in ((trace, 3), (first, 7)):
+        assert datetime.fromisoformat(row["expires_at"]) - datetime.fromisoformat(row["created_at"]) == timedelta(days)
+    assert sum(p.stat().st_size for p in root.rglob("*") if p.is_file()) == 150
+    gone = store.get_artifact(RUN, trace["artifact_id"])
+    assert gone["status"] == "evicted" and gone["evicted_at"] and not store.resolve_artifact_path(gone).exists()
+    assert client.get(trace["url"], headers=owner).status_code == 410
+    for row, blob in ((first, b"x" * 60), (second, b"y" * 90)):
+        response = client.get(row["url"], headers=owner)
+        assert response.status_code == 200 and response.content == blob
+    assert data(client.get(STATUS, headers=owner)) == dict(
+        backend="local", local_used_bytes=150, local_max_bytes=200, ttl_days=7, trace_ttl_days=3, s3_configured=False)
+    # A newer trace must also go before an older PNG.
+    newer = data(multipart(client, b"t" * 40, "application/zip"))
+    assert store.prune_local_artifacts(50)["freed_bytes"] == 40
+    assert client.get(newer["url"], headers=owner).status_code == 410
+    with session_scope() as db:
+        db.execute(text("UPDATE fabric_artifacts SET expires_at='2000-01-01' WHERE artifact_id=:id"),
+                   {"id": first["artifact_id"]})
+    data(multipart(client, b"a"))
+    assert client.get(first["url"], headers=owner).status_code == 410
+    assert store.prune_local_artifacts(200)["freed_bytes"] == 91
+    assert root.is_dir() and not list(root.iterdir())
+
+
+def remote(client, owner, root, endpoint):
+    from mino_nexus.resources import artifact_store as store, s3_store
+
+    os.environ.update(MINO_S3_ENDPOINT=endpoint, MINO_S3_ACCESS_KEY=ACCESS, MINO_S3_SECRET_KEY=SECRET,
+                      MINO_S3_REGION=REGION, MINO_S3_BUCKET="bucket", MINO_S3_PREFIX="fixtures +/测试")
+    status = data(client.get(STATUS, headers=owner))
+    assert status["backend"] == "s3" and status["s3_configured"] and status["local_used_bytes"] == 0
+    blob = bytes(range(256)) * 1025
+    request = dict(**metadata(blob), size=len(blob))
+    assert client.post(BASE + "/presign", headers=owner, json=request).status_code == 401
+    result = data(client.post(BASE + "/presign", headers=TOKEN, json=request))
+    assert result["mode"] == "presigned_put" and result["headers"] == {"Content-Type": "image/png"}
+    put, commit = result["upload_url"], result["commit_url"]
+    url = BASE + "/" + result["artifact_id"]
+    assert commit == url + "/commit" and "/bucket/fixtures%20%2B/%E6%B5%8B%E8%AF%95/" in put
+    assert client.post(commit, headers=owner).status_code == 401
+    assert client.get(url, headers=owner).status_code == 404
+    assert all(row["artifact_id"] != result["artifact_id"] for row in store.list_artifacts(RUN))
+    assert client.post(commit, headers=TOKEN).status_code == 400
+    direct("PUT", put, b"short", result["headers"])
+    assert client.post(commit, headers=TOKEN).status_code == 400
+    direct("PUT", put, blob, result["headers"])
+    artifact = data(client.post(commit, headers=TOKEN))
+    assert artifact["storage_backend"] == "s3" and artifact["status"] == "ready" and artifact["url"] == url
+    assert data(client.post(commit, headers=TOKEN)) == artifact
+    assert not list(root.iterdir())
+    response = client.get(url, headers=owner)
+    assert response.status_code == 200 and response.content == blob
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Content-Disposition"] == 'attachment; filename="sample file.png"'
+    assert response.headers["Content-Security-Policy"].startswith("sandbox; default-src 'none'")
+    assert response.headers["Cache-Control"] == "private, no-store"
+    redirect = client.get(url + "?redirect=1&inline=1", headers=owner, follow_redirects=False)
+    assert redirect.status_code == 307 and redirect.headers["Cache-Control"] == "private, no-store"
+    location = redirect.headers["Location"]
+    assert 'inline; filename="sample file.png"' in unquote(location)
+    assert direct("GET", location) == blob
+    direct("GET", location.replace("inline", "attachment"), expected=403)
+    assert s3_store.delete_object(artifact["storage_key"])
+    assert not s3_store.delete_object(artifact["storage_key"])
+    assert client.get(url, headers=owner).status_code == 404
+    fallback = data(multipart(client, blob))
+    assert fallback["storage_backend"] == "s3" and fallback["expires_at"] is None
+    assert client.get(fallback["url"], headers=owner).content == blob
+    assert not list(root.iterdir())
+    with patch.dict(os.environ, MINO_S3_PATH_STYLE="false", MINO_S3_PREFIX="", MINO_S3_PRESIGN_TTL="90"):
+        key = s3_store.object_key("run", "id", " ... ")
+        assert key == "run/id/artifact"
+        url = s3_store.presign_put(key, "image/png")["url"]
+        assert urlsplit(url).hostname == "bucket.127.0.0.1" and "X-Amz-Expires=90" in url
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="nexus-storage-") as temp, patch.dict(os.environ):
+        for key in list(os.environ):
+            if key.startswith(("MINO_S3_", "MINO_ARTIFACT_")):
+                del os.environ[key]
+        root = Path(temp) / "artifacts"
+        os.environ.update(MINO_NEXUS_MODE="production", MINO_NEXUS_DATA_DIR=temp,
+                          MINO_ARTIFACT_DIR=str(root), MINO_ARTIFACT_MAX_BYTES="200")
+        from fastapi.testclient import TestClient
+        from mino_nexus.app import create_app
+        from mino_nexus.casework import fabric_run_store
+        from mino_nexus.core.database import DB_PATH, close_database
+        from mino_nexus.platform.auth_store import create_local_user, login
+
+        assert DB_PATH == Path(temp).resolve() / "mino.db"
+        try:
+            migration()
+            credentials = dict(username="storage-owner", password="storage-fixture-password")
+            create_local_user(**credentials)
+            session = login(**credentials)
+            owner = {"Authorization": "Bearer " + session["token"]}
+            fabric_run_store.create_run(
+                RUN, session["user_id"], "fixture", sha256(b"fixture-upload").hexdigest(),
+                dict(client_request_id="request", project_id="project", repo_url="https://example.test",
+                     revision="main", platform="android", device_id="device", cases=["case"]))
+            with closing(TestClient(create_app())) as client:
+                local(client, owner, root)
+                with mock_s3() as endpoint:
+                    remote(client, owner, root, endpoint)
+        finally:
+            close_database()
+    print("Artifact migration, local quota/TTL, SigV4 direct and multipart storage checks passed")
+
+
+if __name__ == "__main__":
+    main()
