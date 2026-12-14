@@ -437,25 +437,20 @@ fi
 
 prune_old_nexus_images() {
   repository="hkccr.ccs.tencentyun.com/mino/mino-nexus"
-  keep_previous_tag=""
-  if [ -n "$previous_image_tag" ]; then
-    keep_previous_tag="$repository:$previous_image_tag"
-  fi
   images=$(docker image ls --format '{{.Repository}}:{{.Tag}}' "$repository") || {
     echo "Warning: unable to list old Nexus images for cleanup." >&2
     return 0
   }
   while IFS= read -r candidate; do
     case "$candidate" in
-      ''|"$image"|"$previous_image"|"$keep_previous_tag"|"$repository:latest"|*'<none>') continue ;;
+      ''|"$image"|*'<none>') continue ;;
     esac
     docker image rm "$candidate" >/dev/null 2>&1 || true
   done <<< "$images"
 }
 
-# Keep the current and previous release for rollback, but remove older immutable
-# tags that the generic image prune leaves behind and eventually fill the disk.
+# Remove all historical Nexus tags after verified cutover, keeping only the active latest image.
 prune_old_nexus_images
-docker image prune -f --filter 'until=168h' >/dev/null 2>&1 || true
+docker image prune -f >/dev/null 2>&1 || true
 docker builder prune -f >/dev/null 2>&1 || true
 echo "Deployed Nexus $version using $image_tag to $deploy_dir"

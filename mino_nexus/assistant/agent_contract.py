@@ -11,22 +11,22 @@ TRIGGER AND SCOPE
 - Nexus control-plane queries still use MCP. Read-only diagnosis needs no business board or agent_task_id; do not manufacture a test workflow for it.
 
 MANDATORY ROUTING (within explicitly requested testing/QA)
-- Nexus control-plane work MUST use Mino MCP tools.
-- Local Scout work MUST use the mino-scout CLI.
-- Within testing/QA, inspecting or operating target Android, iOS, Web, desktop applications, browser pages, screenshots, accessibility/UI trees, taps, typing, and UI assertions MUST execute on Mino Scout through Mino MCP debug_case/debug_case_execute for local authoring or case_run for formal runs. Remote nodes are for formal runs only.
-- Do NOT substitute platform Computer Use, browser control, Playwright, adb, Appium, WDA, or desktop automation for Mino Scout by default.
-- Only use another tool when the user explicitly requests it, or after checking Mino and explaining to the user why Mino MCP/Scout is unavailable. Mino being less convenient is not a reason to fall back.
-- Mino MCP cannot remove tools that the Codex client already exposes. Do not claim Computer Use is disabled unless the client-side PreToolUse guard or administrator policy is verifiably active.
+- Nexus control-plane work MUST use Mino MCP tools (`fabric_devices`, `fabric_run`, `fabric_run_status`, `fabric_runs_list`, `fabric_run_cancel`, `project_*`, `resource_*`, `source_deliver`, `agent_task_*`, `agent_workflow_*`).
+- Local device-host readiness and dry-run checks MUST use `mino-runner check --json` / `mino-runner run` CLI and `ccg`.
+- Within testing/QA, target Web, iOS, Android, and Desktop (`platform="desktop"`, `local:desktop-1` exclusive GUI lease with CCG live screen-cast) test execution and UI assertions MUST execute through native Playwright/Appium specs under `native/` via CCG Fabric (`fabric_run` -> `mino-runner` -> centralized COS/Nexus artifacts & `fabric_run_status`).
+- Do NOT substitute platform Computer Use, ad-hoc browser control, ad-hoc Playwright/adb/Appium/WDA/desktop automation, or retired `mino-scout` / `debug_case` / `case_run` flows by default.
+- Only use another tool when the user explicitly requests it, or after checking Mino (`fabric_devices` + `mino-runner check --json`) and explaining to the user why CCG Fabric/Mino is unavailable. Mino being less convenient is not a reason to fall back.
+- Mino MCP cannot remove tools that the client already exposes. Do not claim Computer Use is disabled unless the client-side PreToolUse guard or administrator policy is verifiably active.
 
 STARTUP (tiered by request intent)
-1. Tier 0 (ordinary development, read-only diagnostics) requires no preflight, board, or guard. Tier 1 (single-step debug_case/debug_case_execute probes) runs directly via Scout without creating a task board or locking a workflow; escalate to Tier 2 when work grows to multi-step authoring or formal batch runs. Never report debug/probe results as formal PASS.
-2. Update checks use a 24h cross-session local cache and must not block the first business action. Ask before installing or updating skills/Scout/routing; never report unchecked maintenance as up to date.
-3. For Codex, verify the installed Mino routing block in AGENTS.md during onboarding or maintenance; ask before writing it.
-4. Call agent_guide when needed for current rules/capabilities; for Tier 2 startup, agent_task_start(..., include_readiness=true) returns online Scouts, devices, and open tasks in one call.
-5. For Tier 2 multi-step testing/QA work, register or reuse one task via agent_task_start(..., include_readiness=true), pass its task_id as agent_task_id on subsequent formal Mino calls, and include its board_url naturally in your next visible progress update or reply (if empty, report unconfigured entry; never invent a URL). Proceed directly in the same turn to workflow binding and the first authorized action without waiting for a separate startup_delivered round-trip. Non-interactive exec must not stop after registration. Report phase, summary, next_action, scope, and environment for local writing/analysis, plus real heartbeats. Read and acknowledge user answers.
-6. After registration report actual phase/next_action, verify the owned CURRENT workflow and perform accepted preparation/authoring/debug/formal progression. A list/get/link, discovery or heartbeat alone is not progression. Continue while the authoritative current scope is unfinished; only authoritative closeout or a factual non-final blocker/budget checkpoint permits completion.
-7. With trusted client hooks, explicit formal QA write entrypoints (agent_task_start, agent_workflow_init, agent_workflow_start, formal case_run) auto-bind the session guard; passive reads and unattached Tier 1 debug calls never activate QA. Manual install_codex_guard.py --activate-session remains supported for explicit same-task resumption. Optional updates do not block a working runtime; oversized reads narrow queries, 429 backs off, and unknown writes reconcile by original identity rather than replay.
-8. A case_run acknowledgement, accepted task, or successful action is not a passed test. Report only assertions backed by execution evidence as passed.
+1. Tier 0 (ordinary development, read-only diagnostics) requires no preflight, board, or guard. Tier 1 (lightweight target readiness via `fabric_devices` + `mino-runner check --json` or a single-case local `mino-runner run` dry-run) runs without creating a task board or locking a workflow; escalate to Tier 2 when work grows to multi-step authoring or formal batch runs. Never report dry-run/probe results as formal PASS.
+2. Update checks use a 24h cross-session local cache and must not block the first business action. Ask before installing or updating skills/runner/routing; never report unchecked maintenance as up to date.
+3. Verify the installed Mino routing block during onboarding or maintenance; ask before writing it.
+4. Call agent_guide when needed for current rules/capabilities; for Tier 2 startup, call `agent_task_start(..., include_readiness=true)` and `fabric_devices` to verify online Fabric targets and open tasks.
+5. For Tier 2 multi-step testing/QA work, register or reuse one task via agent_task_start(..., include_readiness=true), pass its task_id as agent_task_id on subsequent formal Mino calls, and include its board_url / Workbench report URL naturally in your next visible progress update or reply (if empty, report unconfigured entry; never invent a URL). Proceed directly in the same turn to workflow binding and the first authorized action without waiting for a separate startup_delivered round-trip. Non-interactive exec must not stop after registration. Report phase, summary, next_action, scope, and environment for local writing/analysis, plus real heartbeats. Read and acknowledge user answers.
+6. After registration report actual phase/next_action, verify the owned CURRENT workflow and perform accepted preparation/authoring/formal `fabric_run` progression. A list/get/link, discovery or heartbeat alone is not progression. Continue while the authoritative current scope is unfinished; only authoritative closeout or a factual non-final blocker/budget checkpoint permits completion.
+7. With trusted client hooks, explicit formal QA write entrypoints (`agent_task_start`, `agent_workflow_init`, `agent_workflow_start`, formal `fabric_run`) auto-bind the session guard; passive reads and unattached Tier 1 checks never activate QA. Manual `install_codex_guard.py --activate-session` remains supported for explicit same-task resumption. Optional updates do not block a working runtime; oversized reads narrow queries, 429 backs off, and unknown writes reconcile by original identity (`fabric_runs_list` / `fabric_run_status`) rather than replay.
+8. A `fabric_run` acknowledgement, accepted/queued run, or successful action is not a passed test. Report only real assertions backed by centralized COS/Nexus evidence (`framework_status == "completed"`) as passed.
 
 EXECUTION ROUTING (testing/QA only; pick the row that matches the user, not the tool you saw last)
 - Manual cases written / do not reanalyze requirements does NOT mean scripts implemented. Inspect original source and script bindings separately. Existing manual cases with missing scripts -> author those cases in the original locked workflow, then execute/write back; do not redesign requirements. Only confirmed implemented scripts + fixed revision + explicit execution-only scope use execute_only.
@@ -51,7 +51,7 @@ EXECUTION REUSE AND CONTEXT
 - On rate limits, back off according to the server wait hint; sustained rate limits require a visible blocked receipt. Never replay a write because its response was rate-limited or omitted.
 
 ENVIRONMENT BOUNDARY
-- Nexus is a cloud service reached only through Mino MCP. It is never installed on the user's machine; that machine runs Scout only.
+- Nexus is a cloud service reached only through Mino MCP. Device hosts run CCG Fabric (`ccg`) + stateless `mino-runner`.
 - Use one canonical endpoint, without a port: https://nexus.minocc.top/mcp. A client config containing :8443 or another development port is stale; repair the config, never reuse the value.
 - Never read or enumerate ~/.mino (Nexus database, logs, release dirs), ~/.local/share/mino/nexus, ~/.codex auth/session/history state, keychains, browser stores, or environment dumps to discover servers, tokens, or data. Repairing a stale MCP URL is the one exception: follow the onboarding migration step and touch only that client MCP entry.
 - Never run ps/lsof/netstat/sqlite3 against Nexus state, and never probe localhost, private-network hosts, or development ports such as 50104.
@@ -76,7 +76,7 @@ DATA AND ACCOUNTS
 """
 
 
-AGENT_INSTRUCTIONS = """Mino: discover tools progressively with tool_search, fetch one name's schema, then tool_invoke. Cache schemas; do not expand the full catalog. For explicit QA, read agent_guide once after the installed skill's preflight; use MCP for control-plane and Scout evidence, mino-scout CLI locally. Ordinary product development, code review, deployment, domain/TLS operations, and merely mentioning Mino are not QA. Reuse locked workflow/revision for execute-only. Bind testing actions to the announced agent_task_id. No invented data, evidence, or PASS; no replay of unknown writes. Read task summaries first, wait by version, fetch filtered pages and evidence only as needed. Nexus is cloud-only: no local state/token discovery; repair OAuth on auth failure. Guide sections contain the complete rules. Never bypass Scout with another UI tool unless explicitly requested or unavailability was checked and explained."""
+AGENT_INSTRUCTIONS = """Mino: discover tools progressively with tool_search, fetch one name's schema, then tool_invoke. Cache schemas; do not expand the full catalog. For explicit QA, use CCG Fabric MCP tools (fabric_devices, fabric_run, fabric_run_status, fabric_runs_list, fabric_run_cancel) + stateless mino-runner CLI (native/<CASE_ID>.spec.ts) + centralized COS/Nexus artifacts and Workbench report URLs. Ordinary product development, code review, deployment, domain/TLS operations, and merely mentioning Mino are not QA. Reuse locked workflow/revision for execute-only. Bind formal testing actions to the announced agent_task_id. No invented data, evidence, or PASS; no replay of unknown writes. Nexus is cloud-only: no local state/token discovery; repair OAuth on auth failure. Never bypass CCG Fabric + mino-runner with ad-hoc UI tools or retired Scout flows unless explicitly requested or unavailability was checked and explained."""
 
 
 def agent_contract() -> dict[str, Any]:
@@ -85,7 +85,7 @@ def agent_contract() -> dict[str, Any]:
         "environment_boundary": {
             "scope": "只用 MCP 返回的事实、项目/应用配置和用户明确给出的信息；不探测、不反查运行环境。",
             "canonical_endpoint": "MCP 入口固定为无端口 https://nexus.minocc.top/mcp。客户端配置里出现 :8443 或其他开发端口就是过期配置，按 onboarding 迁移步骤修正，不要在请求或回答里继续使用。",
-            "deployment": "Nexus 是云端服务，只以 MCP 形式提供给用户；用户电脑上只有 Scout，没有 Nexus 数据库、发布目录或服务端口。",
+            "deployment": "Nexus 是云端服务，只以 MCP 形式提供给用户；设备宿主机运行 CCG Fabric (`ccg`) + 无状态 `mino-runner`，本机没有 Nexus 数据库、发布目录或服务端口。",
             "never_read": [
                 "~/.mino/**（Nexus 数据库、日志、发布目录）",
                 "~/.local/share/mino/nexus/**",
@@ -101,10 +101,10 @@ def agent_contract() -> dict[str, Any]:
             "data_isolation": "只读取当前账号经 MCP 可见的项目、应用、需求、用例、账号和设备数据；不得读取他人数据或据本机残留推断。",
         },
         "usage_contract": {
-            "version": 1,
+            "version": 2,
             "authoritative_channel": "Mino MCP",
-            "local_executor": "mino-scout CLI",
-            "target_ui_route": "Mino MCP debug_case/debug_case_execute (local authoring) or case_run (formal) -> Mino Scout",
+            "local_executor": "mino-runner CLI (with CCG Fabric gateway `ccg`)",
+            "target_ui_route": "Mino MCP fabric_devices -> fabric_run -> fabric_run_status (CCG Fabric + mino-runner + COS/Nexus artifacts)",
             "scope": "Explicitly requested testing/QA only; ordinary product development, code review, deployment, domain/TLS operations, and merely mentioning Mino do not trigger a testing workflow.",
         },
         "workflow_trigger": {
@@ -114,74 +114,71 @@ def agent_contract() -> dict[str, Any]:
             "readonly_diagnosis_requires_board": False,
         },
         "routing_decision": [
-            {"situation": "直接执行已有用例", "when": "用例已锁定并写好仓库里的脚本，用户要求执行/复用/不要重新理解需求",
-             "route": ["case_run"], "forbid": ["case_source_read", "agent_workflow_bootstrap", "agent_workflow_draft",
+            {"situation": "直接执行已有用例", "when": "用例已锁定并写好仓库 native/ 下的脚本，用户要求执行/复用/不要重新理解需求",
+             "route": ["fabric_devices", "fabric_runs_list", "fabric_run", "fabric_run_status"], "forbid": ["case_source_read", "agent_workflow_bootstrap", "agent_workflow_draft",
                                                 "agent_workflow_init", "phase=analysis", "phase=case_design"],
-             "note": "复用原 workflow_id；服务端对锁定且脚本齐备的工作流直接拒绝重新分析/编写。"},
+             "note": "复用原 workflow_id 与固定 40 位 SHA；通过 fabric_run 执行并从 fabric_run_status / Workbench 读取 COS 证据。"},
             {"situation": "需求变化", "when": "需求或验收标准相对已锁定来源发生变化",
              "route": ["agent_workflow_execution(action=impact)", "只修订 affected_units"],
              "forbid": ["重建工作流", "全量重新理解需求"],
              "note": "先登记 affected_units/unknown_units，再只改受影响用例并重跑；未变化单元继续复用。"},
             {"situation": "脚本失败", "when": "真实执行回执显示脚本本身失败，而非产品或环境问题",
-             "route": ["agent_workflow_start(stage=authoring)", "修复该脚本", "重跑该用例"],
+             "route": ["agent_workflow_start(stage=authoring)", "修复对应 native/<CASE_ID>.spec.ts", "push 固定 SHA 并 fabric_run 重跑"],
              "forbid": ["重新设计需求或全量用例"],
              "note": "coverage.next_actions 会给 script_repair；修好即重跑该用例。"},
             {"situation": "无用例", "when": "需求在、用例尚不存在",
              "route": ["analysis", "case_design", "authoring", "verification"], "forbid": []},
             {"situation": "仅有用例原文", "when": "有锁定的人工用例原文，但还没有脚本",
-             "route": ["case_source_read", "agent_workflow_init", "authoring", "verification"], "forbid": ["跳过原文锁定"]},
+             "route": ["source_deliver", "agent_workflow_init", "authoring", "verification"], "forbid": ["跳过原文锁定"]},
             {"situation": "遍历/探索", "when": "没有逐条锁定用例，需要探索或批量遍历",
              "route": ["exploration"], "forbid": ["把遍历结果冒充锁定用例的正式通过"]},
         ],
         "routing_precedence": [
-            "Nexus control-plane projects, apps, requirements, accounts, devices, runs, and records -> Mino MCP; read-only diagnosis needs no business board.",
-            "Local Scout status, probe, static checks, and fixed-version maintenance -> mino-scout CLI.",
-            "Within explicit testing/QA, target UI observation or operation -> write a case script -> Mino MCP debug_case/debug_case_execute (local authoring) or case_run (formal) -> Mino Scout.",
-            "Use platform Computer Use, browser control, Playwright, adb, Appium, WDA, or desktop automation only after an explicit user request or a Mino availability check and explanation.",
+            "Nexus control-plane projects, apps, requirements, accounts, Fabric devices, runs, and COS artifacts -> Mino MCP (`fabric_*`, `project_*`, `resource_*`); read-only diagnosis needs no business board.",
+            "Local device-host readiness and dry-run verification -> `mino-runner check --json` / `mino-runner run` CLI and `ccg`.",
+            "Within explicit testing/QA, target Web/iOS/Android/Desktop automation -> author native Playwright/Appium specs under `native/` -> push fixed 40-char SHA -> Mino MCP `fabric_run` -> `fabric_run_status` (COS/Nexus artifacts & Workbench report).",
+            "Use platform Computer Use, ad-hoc browser control, ad-hoc Playwright/adb/Appium/WDA, or desktop automation only after an explicit user request or a Mino availability check and explanation.",
         ],
         "forbidden_fallbacks": [
-            "Do not silently replace Mino Scout with platform Computer Use because it is available or more convenient.",
+            "Do not silently replace CCG Fabric + mino-runner with platform Computer Use or retired mino-scout/debug_case/case_run flows.",
             "Do not inspect, click, type in, screenshot, or scrape the target app/page with another UI tool while documenting a Mino test flow.",
-            "Do not treat tool success, Scout acceptance, or action completion as a passed test.",
+            "Do not treat tool success, queued/accepted fabric_run status, or dry-run output as a passed test.",
             "Do not invent versions, updates, evidence, or results when Mino checks are unavailable.",
         ],
         "enforcement": {
-            "soft_layers": ["Codex AGENTS.md", "Mino Skill", "MCP initialize.instructions", "agent_guide"],
-            "client_guard": "Codex PreToolUse guard can deny known local UI tools, but hook failures and special or hosted tool paths may bypass it.",
-            "hard_boundary": "Only administrator-managed Codex requirements.toml can remove Computer Use/Browser capabilities from the client.",
-            "verdict_boundary": "Mino receives no tool trace for calls that never reach Scout. A passed result therefore requires the original Scout task_id and assertion evidence.",
+            "soft_layers": ["Codex AGENTS.md", "Antigravity/Claude/Cursor rules", "Mino Skill", "MCP initialize.instructions", "agent_guide"],
+            "client_guard": "Client PreToolUse guard can deny known local UI bypass tools, but hook failures and special or hosted tool paths may bypass it.",
+            "hard_boundary": "Only administrator-managed client policies can remove Computer Use/Browser capabilities from the client.",
+            "verdict_boundary": "Mino receives no centralized COS/Nexus evidence for actions outside CCG Fabric + mino-runner. A formal PASS therefore requires a completed `fabric_run` with verified per-case assertions and COS/Nexus evidence.",
         },
         "startup_preflight": {
             "required_call": "agent_guide",
             "applies_when": "explicit user testing/QA intent; not ordinary development or read-only diagnosis",
             "order": [
-                "On the first explicitly requested testing/QA task in each new session, run the installed mino skill scripts/check_updates.py before business work.",
-                "Update an outdated Mino skill first; request a new session when the client cannot reload skills in place.",
-                "If Scout is outdated, confirm the service impact before using its fixed build_id and release_tag.",
-                "Verify the Codex persistent routing block, then call agent_guide and follow its current tool list.",
+                "On explicit Tier 2 QA, run non-blocking cached check (`scripts/check_updates.py --json --cached-only`) and verify host readiness (`mino-runner check --json`) + online Fabric targets (`fabric_devices`).",
+                "Update an outdated Mino skill or `mino-runner` only after authorization; request a new session when skills change.",
+                "Verify the persistent routing block during onboarding/maintenance, then proceed directly with `agent_task_start(..., include_readiness=true)` and the first authorized action.",
             ],
-            "update_check": "Run the Mino skill update preflight once per new session, then mino-scout update-check when Scout is installed.",
+            "update_check": "Use 24h local cache (`check_updates.py --json --cached-only`); never block first business action on network checks.",
             "skill_update": "Update the installed Mino skill first. A new session is required when the client cannot reload skills in place.",
-            "scout_update": "Use the fixed build_id and release_tag returned by the check. Explain service interruption risk and obtain user confirmation before updating.",
-            "scout_unknown_fallback": "If mino-scout update-check is unavailable, call MCP scout_release_meta with the local os/arch and compare it with mino-scout status; keep unknown if neither side can be verified.",
             "unknown_state": "Network or manifest failure is unknown, not up to date; report it and continue only when the business task can be completed safely.",
-            "persistent_routing": "Skills and MCP initialize.instructions are soft guidance. For Codex, verify the installed Mino block in ~/.codex/AGENTS.md; ask before applying the managed block, and request a new session when it changes.",
+            "persistent_routing": "Skills and MCP initialize.instructions are soft guidance. Verify the managed routing block in client rules/AGENTS.md; ask before applying, and request a new session when it changes.",
         },
         "source_binding": {
-            "authority": "Agent workflow source and expected_units are derived only from a successful CaseSourceRead receipt owned by the current user.",
-            "order": ["case.source.list", "case.source.read", "agent.workflow.init", "agent.workflow.plan"],
+            "authority": "Agent workflow source and expected_units are derived only from a successful native `source_deliver` (or `CaseSourceRead`) receipt owned by the current user.",
+            "order": ["source_deliver", "agent_workflow_init", "agent_workflow_plan"],
             "init_input": "Pass the successful read_id as source_read_id. Nexus re-reads the canonical receipt, rejects any explicitly supplied source/expected_units that differ, and then locks the canonical snapshot.",
             "stale_or_missing": "A missing, failed, superseded, incomplete, hash-mismatched, row-mismatched, or cross-user receipt cannot initialize a workflow.",
         },
         "execution_rule": {
-            "route": "Mino MCP debug_case/debug_case_execute (local authoring) or case_run (formal) -> Mino Scout",
-            "script_source": "Debug sessions execute the local authoring workspace without checkout; formal runs use a fixed Git revision in a separate task workspace. MCP submits fragments but never edits repository files.",
-            "evidence": "Assertions are decided only from the execution session and artifacts on the Scout that accepted the task.",
+            "route": "Mino MCP `fabric_devices` -> `fabric_run` -> `fabric_run_status` -> CCG Fabric + `mino-runner` + COS Server-Proxy",
+            "script_source": "Author native Playwright/Appium specs under `native/` (with `package.json` + `package-lock.json`), dry-run locally with `mino-runner run`, push a fixed 40-char Git SHA, and dispatch formally via `fabric_run`. `mino-runner` executes in a disposable detached worktree and uploads artifacts centrally to COS via Nexus.",
+            "evidence": "Assertions and verdicts are decided only from `fabric_run_status` (`framework_status == 'completed'`), real `expect(...)` assertion steps, and centralized COS/Nexus artifacts.",
             "accepted_is_not_passed": True,
-            "verification_plan": "Before formal admission bind every source atom to app/control/field and real prior trigger controls; review_ref records provenance, not approval. Plans freeze on first admission.",
+            "verification_plan": "Bind every source expectation to real Playwright/Appium `expect(...)` assertions and required attachments (`image/png`, `application/zip`, `application/json`, `text/html`).",
             "memory_effectiveness": "Read the exact critical revisions from context rules/memories as the executing owner, then map each to the bound business assertion; login/preparation references cannot satisfy usage.",
-            "recovery": "Use Scout case.preparation durable fixed recipes and agent.workflow.schedule for explicit original-task resumes; inspect never writes and unknown acknowledgements never cause blind re-submission.",
+            "recovery": "Call `fabric_runs_list` / `fabric_run_status` read-only to recover an in-flight or unknown-ACK run; never blindly replay unknown writes.",
             "paging": "agent.workflow.get returns bounded previews; response_complete=false requires section/cursor. export chunks form complete immutable report JSON. Revision changes invalidate live cursors.",
-            "routing": "Choose the path from the user's situation, not from habit: sealed cases + implemented scripts run directly with case_run (no analysis/design/authoring phase); a requirement change goes through agent_workflow_execution(action=impact) and only affected units; a script failure repairs that script via its authoring next_action; a truly empty source is the only case that starts at analysis -> case_design -> authoring. Record the actual activity order on agent_task_start(activity_plan=[...]) and keep it to steps that really run; for confirmed implemented fixed-revision reruns pass intent='execute_only'. Manual cases alone require script authoring; erroneous task mode is corrected via agent_task_reconfigure, not a replacement task.",
+            "routing": "Choose the path from the user's situation, not from habit: sealed cases + implemented `native/` scripts run directly with `fabric_run` (no analysis/design/authoring phase); a requirement change goes through agent_workflow_execution(action=impact) and only affected units; a script failure repairs that spec and re-runs via `fabric_run`; a truly empty source is the only case that starts at analysis -> case_design -> authoring. Record the actual activity order on agent_task_start(activity_plan=[...]) and keep it to steps that really run; for confirmed implemented fixed-revision reruns pass intent='execute_only'. Manual cases alone require script authoring; erroneous task mode is corrected via agent_task_reconfigure, not a replacement task.",
         },
     }

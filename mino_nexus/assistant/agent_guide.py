@@ -213,23 +213,23 @@ def _full_guide() -> dict[str, Any]:
 
 BRIEF_HINT = "仅执行已有用例先用 agent_workflow_get(section=execution)；表尾向上传 case_order=source_desc，缺事实用 section=work_package，人工用例完成不等于脚本实现，缺绑定先核查原仓库，缺脚本由Agent实现；错选execute_only用agent_task_reconfigure纠正原任务模式；回写结果未知用原生 skill 只读核对并 source_write_receipt 关联原请求。细节规则用 agent_guide(detail='full') 读取；工具参数看 tools/list 的 inputSchema，不要凭记忆填字段。"
 BRIEF_WORKFLOW_CONTRACT = (
-    "先 source_deliver 或 case_source_list → case_source_read 取得成功 read_id；agent_workflow_init 只传 source_read_id，"
-    "Nexus 按回执锁定 expected_units（必须等于回执全集，不得因 smoke 或 tests/ 现状缩小）。正式 case_run 只要带 script_targets "
-    "就必须同时传 workflow_id。coverage.missing / verification_missing 非空时只能报告 X/Y 和剩余 ID；只有 all_implemented=true "
-    "才是脚本全集写齐，只有 all_verified=true 才是正式全集通过。未完成只能 agent_workflow_report(final=false)，"
-    "testing_closed=true 才允许 final=true 或结束为 completed。结论来自原 Scout task_id 的封存断言，不是工具成功。"
+    "先通过官方原生技能机读需求/用例并 source_deliver 取得成功 read_id；agent_workflow_init 仅传 source_read_id，"
+    "Nexus 按回执锁定 expected_units（必须等于回执全集，不得因 smoke 或仓库现状缩小）。在 native/ 下编写原生 Playwright/Appium 用例"
+    "（<CASE_ID>.spec.ts + package-lock.json），本机 `mino-runner check --json` / `mino-runner run` 验证后推送固定 40 位 SHA，"
+    "正式执行统一走 CCG Fabric MCP：`fabric_devices` → `fabric_run` → `fabric_run_status`（COS 中心化产物 + Workbench 报告链接）。"
+    "coverage.missing / verification_missing 非空时只能报告 X/Y 和剩余 ID；未完成只能 agent_workflow_report(final=false)，"
+    "仅真实断言与已验证 COS/Nexus 证据可判正式 PASS。"
 )
 BRIEF_EXECUTION_CONTRACT = (
-    "单步 debug_case/debug_case_execute（Tier 1）与只读诊断（Tier 0）免建看板直跑；正式多步测试/QA（Tier 2）先调 "
-    "agent_task_start(include_readiness=true) 一次建看板并拿就绪快照，在进度或回复中自然附带 board_url，同轮直接核验工作流绑定并推进已授权下一步（无需额外 startup_delivered 往返）；"
-    "之后正式 Mino 调用带 agent_task_id，并上报 phase/summary/next_action/scope/environment。本地分析、写文件与其他工具 Nexus 看不见，必须显式 event "
-    "加真实心跳；get/list/link/heartbeat 不算推进；首个动作不代表完成，持续按当前范围权威 next_action 推进，收尾或事实非最终检查点才结束。运行中 600 秒、等待工具 90 秒内不判 unknown。"
+    "只读诊断（Tier 0：`fabric_devices`/`fabric_runs_list`/`fabric_run_status`/`project_list`）与单步本机 dry-run（Tier 1：`mino-runner check --json` / `mino-runner run`）免建看板直跑（不得宣称正式 PASS）；"
+    "正式多步测试/QA（Tier 2）先调 agent_task_start(include_readiness=true) 一次建看板并拿就绪快照，在进度或回复中自然附带 board_url，同轮直接核验工作流绑定并推进已授权下一步（无需额外 startup_delivered 往返）；"
+    "正式执行使用 `fabric_run` 派发到 CCG Fabric（Web/iOS/Android/Desktop `local:desktop-1`），通过 `fabric_run_status` 读取逐例断言与 COS 产物链接，并在回复附带 Workbench 报告链接。"
 )
 BRIEF_BOUNDARIES = [
     "读取飞书需求正文或用例表格必须用官方 Lark Agent Skill 机器读取原文，再用 source_deliver 接收完整快照；不得用 Computer Use、浏览器截图或手工抄录代替。读不完整就停下说明缺口，不能猜全集。",
-    "不得用 tests/ 现有文件、case_list 或 script_targets[].case_ids=[] 反推原文全集；full 的 boundaries 有逐条判定规则，涉及收口、差异、缺陷定级时先读它。",
-    "脚本不得硬编码账号、邮箱、手机号或密码；账号只来自 Nexus 号池。缺数据按 资产记忆 → 飞书 CLI → Scout 事实 查证，仍缺就发结构化 help_request。",
-    "目标 Android/iOS/Web/桌面 UI 的观察与操作只能经 Mino MCP debug_case/debug_case_execute（本地编写）或 case_run（正式）；不得用平台 Computer Use、Playwright、adb、Appium 代替。",
+    "不得用本地文件数或 case_ids=[] 反推原文全集；正式编写和执行覆盖必须与锁定 expected_units 对账。",
+    "脚本不得硬编码账号、邮箱、手机号、密码或本机绝对路径；账号与 OTP 策略来自 Nexus 号池（`resource_account_*` / `resource_account_otp`），运行时参数通过 `mino-runner` 环境变量（`BASE_URL`/`APPIUM_SESSION_URL`/`MINO_DEVICE_SN`/`MINO_APP_PATH` 等）注入。",
+    "目标 Web/iOS/Android/Desktop UI 正式执行与取证统一走 CCG Fabric（`fabric_devices` / `fabric_run` / `fabric_run_status`）+ `mino-runner` + COS/Nexus 产物；不得静默回退到平台 Computer Use、零散 Playwright/adb/Appium 或已退役的 Scout（`debug_case`/`case_run`）链路。",
 ]
 
 
@@ -256,8 +256,37 @@ def _readiness_snapshot() -> dict[str, Any]:
     except Exception:
         uid = ""
     scouts: list[dict[str, Any]] = []
+    fabric_enabled = False
+    fabric_devices_out: list[dict[str, Any]] = []
     devices: list[dict[str, Any]] = []
     devices_by_platform: dict[str, int] = {}
+    try:
+        from mino_nexus.resources import ccg_fabric
+
+        if ccg_fabric.is_configured():
+            fabric_enabled = True
+            for dev in ccg_fabric.list_devices():
+                if not isinstance(dev, dict):
+                    continue
+                platform = str(dev.get("platform") or "unknown")
+                online = bool(dev.get("online", True))
+                if online:
+                    devices_by_platform[platform] = devices_by_platform.get(platform, 0) + 1
+                item = {
+                    "device_id": str(dev.get("device_id") or ""),
+                    "sn": str(dev.get("sn") or dev.get("device_id") or ""),
+                    "platform": platform,
+                    "node_id": str(dev.get("node_id") or ""),
+                    "online": online,
+                    "busy": bool(dev.get("busy", False)),
+                    "source": "ccg_fabric",
+                }
+                if len(fabric_devices_out) < 16:
+                    fabric_devices_out.append(item)
+                if online and len(devices) < 12:
+                    devices.append(item)
+    except Exception:
+        pass
     try:
         from mino_nexus.resources.node_registry import get_registry
 
@@ -284,6 +313,7 @@ def _readiness_snapshot() -> dict[str, Any]:
                         "platform": platform,
                         "node_id": str(getattr(node, "node_id", "") or ""),
                         "online": True,
+                        "source": "legacy_scout",
                     })
     except Exception:
         pass
@@ -335,6 +365,9 @@ def _readiness_snapshot() -> dict[str, Any]:
     return {
         "section": "readiness",
         "owner_scoped": bool(uid),
+        "fabric_enabled": fabric_enabled,
+        "fabric_device_count": len(fabric_devices_out),
+        "fabric_devices": fabric_devices_out,
         "online_scout_count": len(scouts),
         "online_scouts": scouts[:10],
         "devices_by_platform": devices_by_platform,
@@ -372,15 +405,16 @@ def _brief(full: dict[str, Any]) -> dict[str, Any]:
     knowledge = full.get("knowledge_capabilities") or {}
     return {
         "native_case_first": NATIVE_CASE_FIRST_POLICY, "detail": "brief", "sections": list(GUIDE_SECTIONS) + ["rules"],
-        "detail_hint": "按section读当前阶段；section=readiness一次查在线节点/设备/未完成任务；tool_search先查名再取schema并缓存schema_hash。",
+        "detail_hint": "按section读当前阶段；section=readiness一次查Fabric设备/未完成任务；tool_search(query='fabric')查Fabric工具并缓存schema_hash。",
         "trigger": full.get("trigger"), "workflow_trigger": full.get("workflow_trigger"),
         "execution_reuse": full.get("execution_reuse"),
-        "context_budget": "每会话一次brief，按需section。task_snapshot→task_wait(version)；无变化不重读日志，不重放写。",
+        "context_budget": "每会话一次brief，按需section。正式执行用 fabric_devices → fabric_run → fabric_run_status；无变化不重读日志，不重放写。",
         "environment_boundary": {
             "canonical_endpoint": "https://nexus.minocc.top/mcp",
-            "scope": "Nexus仅云端；不读本地Nexus、客户端鉴权/历史或浏览器状态，不探私网端口。401走onboarding修OAuth。"},
+            "scope": "Nexus仅云端；设备宿主机运行 CCG Fabric (`ccg`) + `mino-runner`。不读本地Nexus、客户端鉴权/历史或浏览器状态，不探私网端口。401走onboarding修OAuth。"},
         "usage_contract": contract,
-        "startup_preflight": "单步 debug 与只读诊断免建看板；正式多步 QA 调 agent_task_start(include_readiness=true) 一次建看板并取就绪快照（回复附带 board_url，无需二次 startup_delivered 确认），PostToolUse 自动按正式写入口挂守卫；更新检查走 24h 本地缓存不阻塞首步。",
+        "fabric_tools": ["fabric_devices", "fabric_run", "fabric_run_status", "fabric_runs_list", "fabric_run_cancel"],
+        "startup_preflight": "只读诊断（Tier 0）与单步本机 dry-run（Tier 1：`mino-runner check --json` / `mino-runner run`）免建看板；正式多步 QA（Tier 2）调 agent_task_start(include_readiness=true) 并查 fabric_devices，回复附带 board_url / Workbench 报告链接，无需二次 startup_delivered 确认；更新检查走 24h 本地缓存不阻塞首步。",
         "long_task_startup": "上报phase/next_action；get/list/link/心跳不算推进或PASS。持续推进至收尾或非最终检查点；429退避，未知写只读核对不重放。",
         "agent_workflow": {"contract": BRIEF_WORKFLOW_CONTRACT},
         "visible_receipts": {"per_case": "testing_plan逐条证据留Workbench，对话发批次摘要与报告链接；接单/动作/静态检查不是PASS。"},

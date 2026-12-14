@@ -12,6 +12,7 @@ on:
           - scout-recovery
           - free-disk
           - deep-disk
+          - prune-old-images
 
 permissions:
   contents: read
@@ -116,6 +117,45 @@ jobs:
           assert len(quality) == 26 and len(set(quality)) == 26
           print(json.dumps({'build': BUILD, 'schema': version, 'integrity': 'ok', 'quality_tables': counts, 'quality_mcp_tools': quality, 'ownership': ownership}, sort_keys=True))
           PY
+
+      - name: Remove all historical Docker images keeping only active latest images
+        if: inputs.task == 'prune-old-images'
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/maintenance -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "TENCENT_DEPLOY_DIR='$TENCENT_DEPLOY_DIR' bash -s" <<'REMOTE'
+          set -uo pipefail
+          echo '== before df =='
+          df -h /
+          echo '== before docker images =='
+          docker images --format 'table {{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.Size}}\t{{.CreatedAt}}'
+          echo '== active containers =='
+          docker ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}'
+          active_ids=$(docker ps -q | xargs -r docker inspect --format '{{.Image}}' | sort -u)
+          echo '== pruning stopped containers =='
+          docker container prune -f || true
+          echo '== removing non-active Mino / historical images =='
+          docker images --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' | while read -r ref id; do
+            if printf '%s\n' "$active_ids" | grep -Fxq "$id"; then
+              echo "KEEP active: $ref ($id)"
+              continue
+            fi
+            case "$ref" in
+              *mino*|*Mino*|'<none>:<none>')
+                echo "REMOVE historical: $ref ($id)"
+                docker image rm -f "$ref" 2>/dev/null || docker image rm -f "$id" 2>/dev/null || true
+                ;;
+            esac
+          done
+          docker image prune -af || true
+          docker builder prune -af || true
+          echo '== after df =='
+          df -h /
+          echo '== after docker images =='
+          docker images --format 'table {{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.Size}}\t{{.CreatedAt}}'
+          echo '== after docker system df =='
+          docker system df
+          REMOTE
 
       - name: Reclaim unused container images older than two days
         if: inputs.task == 'deep-disk'
