@@ -472,7 +472,10 @@ def normalize_run_payload(payload: dict) -> dict:
             or any(not isinstance(case, str) or not re.fullmatch(CASE_PATTERN, case) for case in cases)):
         raise ValueError("Expected 1 to 64 valid case IDs")
     required = ("client_request_id", "repo_url", "revision", "platform", "device_id")
-    optional = ("app_id", "env_name", "base_url", "bundle_id", "app_path", "desktop_driver", "account_id", "parent_run_id")
+    optional = (
+        "app_id", "env_name", "base_url", "bundle_id", "app_path", "desktop_driver",
+        "account_id", "parent_run_id", "requirement_uid", "stage_tag",
+    )
     normalized = {key: payload[key].strip() for key in required}
     if not all(normalized.values()):
         raise ValueError("Required run fields must be non-empty")
@@ -566,6 +569,7 @@ def build_job_env(base_url: str, run_id: str, token: str, payload: dict) -> dict
         "MINO_UPLOAD_URL": f"{base}{RUN_PATH}/{run_id}/artifacts",
         "MINO_UPLOAD_TOKEN": token,
         "MINO_CALLBACK_URL": f"{base}{RUN_PATH}/{run_id}/callback",
+        "MINO_RUNTIME_URL": f"{base}{RUN_PATH}/{run_id}/runtime",
     }
     if payload.get("account_id"):
         env["MINO_SECRETS_URL"] = f"{base}{RUN_PATH}/{run_id}/secrets"

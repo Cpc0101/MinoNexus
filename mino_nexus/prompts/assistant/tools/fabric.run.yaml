@@ -64,6 +64,19 @@ params_schema:
     account_id:
       type: string
       description: "Optional project pool account ID to lease for this run."
+    requirement_uid:
+      type: string
+      description: "Optional requirement UID to auto-update the 10-stage delivery board on settlement."
+    stage_tag:
+      type: string
+      enum:
+      - testing
+      - retest
+      - pre
+      - prod
+      - release_verify
+      - patrol
+      description: "Optional delivery stage tag (testing, retest, pre, prod, release_verify, patrol)."
     timeout_seconds:
       type: integer
       minimum: 1

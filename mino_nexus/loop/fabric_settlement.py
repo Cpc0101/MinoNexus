@@ -379,6 +379,19 @@ def on_run_settled(run: dict | None, *, release_account: bool) -> None:
             store.record_case_results(project_id, run)
         except Exception:
             logger.warning("Case coverage writeback failed for Fabric run %s", run_id, exc_info=True)
+        try:
+            from mino_nexus.casework import requirement_board
+
+            requirement_board.record_fabric_run_settlement(run)
+        except Exception:
+            logger.warning("Delivery board writeback failed for Fabric run %s", run_id, exc_info=True)
+
+    try:
+        from mino_nexus.loop import patrol_scheduler
+
+        patrol_scheduler.on_patrol_run_settled(run)
+    except Exception:
+        logger.warning("Patrol settlement callback failed for Fabric run %s", run_id, exc_info=True)
 
     if run.get("notify_lark", True):
         try:

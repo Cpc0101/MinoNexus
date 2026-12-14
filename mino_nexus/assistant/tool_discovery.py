@@ -2,8 +2,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 
+GOLDEN_TOOL_ORDER = (
+    'agent_guide',
+    'project_list',
+    'fabric_devices',
+    'fabric_run',
+    'fabric_run_status',
+    'fabric_runs_list',
+    'fabric_run_cancel',
+    'resource_account_list',
+    'resource_account_otp',
+)
+GOLDEN_TOOLS = frozenset(GOLDEN_TOOL_ORDER)
+MCP_TOOL_MODES = frozenset({'golden', 'progressive', 'full'})
 CORE_TOOLS = frozenset({'agent_guide', 'agent_workflow_get', 'fabric_devices', 'fabric_run', 'fabric_run_status', 'fabric_runs_list'})
 SEARCH_BYTES = 32768
 SEARCH_TERMS = {
@@ -21,6 +35,7 @@ SEARCH_TERMS = {
     'agent_workflow_report': 'agent workflow report final delivery summary 工作流 报告 交付',
     'source_deliver': 'source deliver feishu lark meego snapshot 来源 飞书 交付 快照',
     'resource_account_list': 'resource account list pool 账号 号池 列表',
+    'resource_account_otp': 'resource account otp verification code 验证码 邮箱 短信',
     'resource_account_select': 'resource account select choose candidate 选号 账号 筛选',
     'resource_account_create': 'resource account create add pool 补号 新增 账号',
     'project_list': 'project list workspace 项目 列表',
@@ -31,6 +46,12 @@ SEARCH_TERMS = {
     'fabric_runs_list': 'fabric runs list history recent 运行 列表 历史',
     'fabric_run_cancel': 'fabric run cancel stop abort 取消 停止',
 }
+
+
+def resolve_mcp_tool_mode(raw: str | None = None) -> str:
+    value = os.environ.get('MINO_MCP_TOOL_MODE') if raw is None else raw
+    mode = str(value or '').strip().lower()
+    return mode if mode in MCP_TOOL_MODES else 'golden'
 
 
 def _search_text(row):

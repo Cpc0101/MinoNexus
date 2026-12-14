@@ -23,9 +23,11 @@ from mino_nexus.api import (
     rMcp,
     rMe,
     rOAuth,
+    rPatrol,
     rProject,
     rProjectCases,
     rQuality,
+    rRequirementBoard,
     rResourceView,
     rSettings,
     rSys,
@@ -52,11 +54,12 @@ async def lifespan(app: FastAPI):
     from mino_nexus.assistant.agent_tasks import retire_server_calls
     from mino_nexus.assistant.assistant_receipts import retire_server_leases
     SLog.i(TAG, f"启动恢复：中断工具调用 {retire_server_calls()}，请求租约 {retire_server_leases()}")
-    from mino_nexus.loop import fabric_dispatch
+    from mino_nexus.loop import fabric_dispatch, patrol_scheduler
     try:
         recovered = await asyncio.to_thread(fabric_dispatch.recover_in_flight_runs)
         fabric_dispatch.start_reconciler()
-        SLog.i(TAG, f"启动恢复：Fabric 运行 {recovered} 条")
+        patrol_scheduler.start_patrol_scheduler()
+        SLog.i(TAG, f"启动恢复：Fabric 运行 {recovered} 条，7x24 巡检调度器已启动")
     except Exception as exc:
         SLog.w(TAG, f"Fabric recovery failed: {type(exc).__name__}")
     from mino_nexus.core.build_info import initialize_instance_id
@@ -97,6 +100,7 @@ async def lifespan(app: FastAPI):
         await ui_ws.stop()
         delivery_task.cancel()
         await asyncio.gather(delivery_task, return_exceptions=True)
+        await asyncio.to_thread(patrol_scheduler.stop_patrol_scheduler)
         await asyncio.to_thread(fabric_dispatch.stop_reconciler)
         heartbeat_closed = await asyncio.to_thread(close_board_heartbeat)
         await unregister_beacon(handle)
@@ -135,6 +139,8 @@ def create_app() -> FastAPI:
     app.include_router(rAuth.router)
     app.include_router(rMe.router)
     app.include_router(rFabricRuns.router)
+    app.include_router(rRequirementBoard.router)
+    app.include_router(rPatrol.router)
     app.include_router(rSettings.router)
     app.include_router(rProject.router)
     app.include_router(rProjectCases.router)

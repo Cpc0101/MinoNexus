@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 NAV_ENTRY_TABLES = (
     "nav_page_entries",
@@ -42,7 +42,20 @@ QUALITY_TABLES = ('product_features', 'project_requirements', 'requirement_revis
     'quality_context_packs', 'quality_context_reads', 'quality_evaluations', 'workflow_reports', 'workflow_wakes', 'workflow_sheet_writebacks',
     'quality_standards', 'quality_standard_defaults', 'quality_artifacts', 'native_deliveries')
 
-ADDITIVE_TABLES = NAV_ENTRY_TABLES + NAV_CASE_TABLES + CASE_SCRIPT_TABLES + OAUTH_TABLES + ("project_members", "agent_workflows", "agent_tasks", "agent_task_events") + ACCOUNT_DATA_TABLES + WEB_AUTH_TABLES + ASSET_TABLES + QUALITY_TABLES
+DELIVERY_BOARD_TABLES = (
+    'requirement_stage_states',
+    'requirement_delivery_events',
+    'requirement_bugs',
+    'requirement_reports',
+)
+PATROL_TABLES = ('patrol_schedules', 'patrol_execution_logs')
+
+ADDITIVE_TABLES = (
+    NAV_ENTRY_TABLES + NAV_CASE_TABLES + CASE_SCRIPT_TABLES + OAUTH_TABLES
+    + ("project_members", "agent_workflows", "agent_tasks", "agent_task_events")
+    + ACCOUNT_DATA_TABLES + WEB_AUTH_TABLES + ASSET_TABLES + QUALITY_TABLES
+    + DELIVERY_BOARD_TABLES + PATROL_TABLES
+)
 
 RETIRED_TABLES = (
     "m_case_run_trace",
@@ -134,7 +147,7 @@ def apply_additive_migrations(engine: Engine, metadata) -> None:
                 )
             conn.exec_driver_sql(f"PRAGMA user_version = {SCHEMA_VERSION}")
             version = SCHEMA_VERSION
-        for name in ASSET_TABLES + QUALITY_TABLES + ("oauth_refresh_rotations",):
+        for name in ASSET_TABLES + QUALITY_TABLES + DELIVERY_BOARD_TABLES + PATROL_TABLES + ("oauth_refresh_rotations",):
             metadata.tables[name].create(bind=conn, checkfirst=True)
         missing = [name for name in ADDITIVE_TABLES if name not in inspect(conn).get_table_names()]
         if missing:

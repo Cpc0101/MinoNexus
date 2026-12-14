@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from urllib.request import urlopen
 
-from mino_nexus.loop import fabric_lifecycle, fabric_params, fabric_settlement
+from mino_nexus.loop import fabric_lifecycle, fabric_params, fabric_runtime, fabric_settlement
 from mino_nexus.loop.fabric_lifecycle import (
     FabricReconciler,
     cancel_run,
@@ -31,6 +31,14 @@ from mino_nexus.loop.fabric_params import (
     redact_text,
     release_account_lease,
     validate_repo_url,
+)
+from mino_nexus.loop.fabric_runtime import (
+    get_runtime_auth_snapshot,
+    invalidate_runtime_auth_snapshot,
+    lease_runtime_account,
+    release_runtime_account,
+    resolve_runtime_account_otp,
+    save_runtime_auth_snapshot,
 )
 from mino_nexus.loop.fabric_settlement import (
     build_lark_card,
@@ -75,11 +83,15 @@ __all__ = [
     "extract_receipt",
     "fabric_lifecycle",
     "fabric_params",
+    "fabric_runtime",
     "fabric_settlement",
     "fetch_run_secrets",
+    "get_runtime_auth_snapshot",
     "handle_job_callback",
+    "invalidate_runtime_auth_snapshot",
     "is_clean_terminal",
     "is_lark_configured",
+    "lease_runtime_account",
     "normalize_run_payload",
     "normalize_state",
     "on_run_settled",
@@ -89,8 +101,11 @@ __all__ = [
     "recover_in_flight_runs",
     "redact_text",
     "release_account_lease",
+    "release_runtime_account",
     "resolve_lark_webhook_config",
     "resolve_lark_webhook_url",
+    "resolve_runtime_account_otp",
+    "save_runtime_auth_snapshot",
     "send_lark_notification",
     "start_reconciler",
     "start_run",

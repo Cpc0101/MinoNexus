@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from mino_nexus.assistant.agent_contract import agent_contract
+from mino_nexus.assistant.tool_discovery import GOLDEN_TOOL_ORDER, resolve_mcp_tool_mode
 
 
 def _workbench() -> dict[str, str]:
@@ -365,24 +366,63 @@ def agent_guide(detail: str = "brief", section: str = "", topic: str = "") -> di
     return guide if detail == "full" else _brief(guide)
 
 
+GOLDEN_TOOL_PURPOSES: dict[str, str] = {
+    "agent_guide": "Read this golden-path guide (or section='readiness' for live Fabric targets and open state).",
+    "project_list": "List projects, applications, and configured script repository bindings.",
+    "fabric_devices": "List online CCG Fabric targets (Web, iOS, Android, Desktop) and verify Fabric availability.",
+    "fabric_run": "Dispatch native Playwright/Appium specs at a fixed 40-char Git SHA via CCG Fabric + mino-runner.",
+    "fabric_run_status": "Inspect per-case assertions, framework status, COS artifact URLs, and the Workbench report URL.",
+    "fabric_runs_list": "List recent Fabric runs to inspect history or reconcile uncertain dispatches read-only.",
+    "fabric_run_cancel": "Safely cancel an in-flight Fabric run without deleting run records.",
+    "resource_account_list": "Inspect available test accounts in a project pool without exposing credentials.",
+    "resource_account_otp": "Resolve a real OTP for a leased test account (fixed rule, Gmail inbox, or human input).",
+}
+
+
 def _brief(full: dict[str, Any]) -> dict[str, Any]:
-    contract = full.get("usage_contract") or {}
     knowledge = full.get("knowledge_capabilities") or {}
     return {
-        "native_case_first": NATIVE_CASE_FIRST_POLICY, "detail": "brief", "sections": list(GUIDE_SECTIONS) + ["rules"],
-        "detail_hint": "按section读当前阶段；section=readiness一次查Fabric设备/未完成任务；tool_search(query='fabric')查Fabric工具并缓存schema_hash。",
-        "trigger": full.get("trigger"), "workflow_trigger": full.get("workflow_trigger"),
-        "execution_reuse": full.get("execution_reuse"),
-        "context_budget": "每会话一次brief，按需section。正式执行用 fabric_devices → fabric_run → fabric_run_status；无变化不重读日志，不重放写。",
+        "detail": "brief",
+        "mcp_tool_mode": resolve_mcp_tool_mode(),
+        "golden_tools": {name: GOLDEN_TOOL_PURPOSES[name] for name in GOLDEN_TOOL_ORDER},
+        "fabric_tools": ["fabric_devices", "fabric_run", "fabric_run_status", "fabric_runs_list", "fabric_run_cancel"],
+        "quick_start": [
+            {
+                "step": 1,
+                "title": "Check online Fabric devices",
+                "tools": ["fabric_devices", "project_list"],
+                "action": "Call fabric_devices (and project_list if needed) to verify online CCG Fabric targets and bound project/repo defaults.",
+            },
+            {
+                "step": 2,
+                "title": "Write native specs with @mino/test",
+                "tools": ["resource_account_list", "resource_account_otp"],
+                "action": "Author native Playwright/Appium specs under native/<CASE_ID>.spec.ts using the @mino/test runtime SDK for 1-line account, OTP, and auth wiring, then dry-run locally with `mino-runner check --json` / `mino-runner run`.",
+            },
+            {
+                "step": 3,
+                "title": "Push fixed SHA, run on Fabric, and inspect evidence",
+                "tools": ["fabric_run", "fabric_run_status", "fabric_runs_list", "fabric_run_cancel"],
+                "action": "Push a fixed 40-char Git SHA, call fabric_run, and inspect real per-case assertions, COS artifact URLs, and the Workbench report URL via fabric_run_status.",
+            },
+        ],
+        "rules": [
+            "Ordinary development, code review, deployment, ops, or merely mentioning Mino does not trigger a QA workflow.",
+            "Only a completed fabric_run (framework_status == 'completed') with real expect(...) assertions and verified COS/Nexus artifacts proves formal PASS; accepted/queued runs and local dry-runs are not PASS.",
+            "Never hardcode credentials or fabricate accounts/OTPs; use @mino/test runtime SDK and Nexus account pool tools (resource_account_list, resource_account_otp).",
+            "Never replay unknown writes; reconcile in-flight or uncertain dispatches read-only via fabric_runs_list and fabric_run_status.",
+        ],
+        "advanced_mode": (
+            "Default mode exposes the 9 golden primitives directly without task-board or discovery boilerplate. "
+            "Opt-in advanced QA workflow mode is available via MINO_MCP_TOOL_MODE=progressive (or full); "
+            "read agent_guide(detail='full') or agent_guide(section='<name>') when needed."
+        ),
+        "sections": list(GUIDE_SECTIONS) + ["rules"],
+        "detail_hint": "Call agent_guide(section='readiness') for a 1-call snapshot of online Fabric devices and open state, or agent_guide(detail='full') / agent_guide(section='<name>') for advanced workflow rules.",
         "environment_boundary": {
             "canonical_endpoint": "https://nexus.minocc.top/mcp",
-            "scope": "Nexus仅云端；设备宿主机运行 CCG Fabric (`ccg`) + `mino-runner`。不读本地Nexus、客户端鉴权/历史或浏览器状态，不探私网端口。401走onboarding修OAuth。"},
-        "usage_contract": contract,
-        "fabric_tools": ["fabric_devices", "fabric_run", "fabric_run_status", "fabric_runs_list", "fabric_run_cancel"],
-        "startup_preflight": "只读诊断（Tier 0）与单步本机 dry-run（Tier 1：`mino-runner check --json` / `mino-runner run`）免建看板；正式多步 QA（Tier 2）调 agent_task_start(include_readiness=true) 并查 fabric_devices，回复附带 board_url / Workbench 报告链接，无需二次 startup_delivered 确认；更新检查走 24h 本地缓存不阻塞首步。",
-        "long_task_startup": "上报phase/next_action；get/list/link/心跳不算推进或PASS。持续推进至收尾或非最终检查点；429退避，未知写只读核对不重放。",
-        "agent_workflow": {"contract": BRIEF_WORKFLOW_CONTRACT},
-        "visible_receipts": {"per_case": "testing_plan逐条证据留Workbench，对话发批次摘要与报告链接；接单/动作/静态检查不是PASS。"},
+            "scope": "Nexus is cloud-only via MCP; device hosts run CCG Fabric (`ccg`) + stateless `mino-runner`. Never probe local Nexus state, client auth/history, keychains, or private ports; repair OAuth via onboarding on 401.",
+        },
         "knowledge_capabilities": {key: knowledge.get(key) for key in ("available", "missing")},
         "workbench": full.get("workbench"),
     }

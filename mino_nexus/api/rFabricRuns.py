@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
@@ -42,6 +42,8 @@ class FabricRunCreateRequest(BaseModel):
     desktop_driver: str | None = None
     account_id: str | None = None
     parent_run_id: str | None = None
+    requirement_uid: str | None = None
+    stage_tag: str | None = None
     timeout_seconds: int = Field(default=3600, gt=0)
     notify_lark: bool = True
     workflow: FabricWorkflowRef | None = None
@@ -236,6 +238,190 @@ def fetch_run_secrets(run_id: str, response: Response, authorization: str = Head
         raise HTTPException(409, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
+
+
+class RuntimeAccountLeaseRequest(BaseModel):
+    account_id: str | None = None
+    role: str | None = None
+    template_id: str | None = None
+    env: str | None = None
+    app_id: str | None = None
+    facets: dict[str, Any] | None = None
+    lifecycle: str | None = None
+    slot: str = "default"
+    ttl_seconds: int = Field(default=900, ge=60, le=7200)
+
+
+class RuntimeAccountReleaseRequest(BaseModel):
+    account_id: str | None = None
+    slot: str = "default"
+    tainted: bool = False
+    reason: str = ""
+
+
+class RuntimeAccountOtpRequest(BaseModel):
+    account_id: str | None = None
+    slot: str = "default"
+    env_profile: str | None = None
+    env_surface: str = ""
+    since_ts: float | None = None
+    lookback_seconds: int = Field(default=600, ge=10, le=86400)
+    timeout_ms: int = Field(default=15000, ge=1000, le=45000)
+    poll_interval_ms: int = Field(default=2000, ge=500, le=10000)
+    subject_contains: str = ""
+    from_allowlist: list[str] = Field(default_factory=list)
+
+
+class RuntimeAuthGetRequest(BaseModel):
+    account_id: str | None = None
+    slot: str = "default"
+    origin: str
+    surface: str = ""
+
+
+class RuntimeAuthSaveRequest(BaseModel):
+    account_id: str | None = None
+    slot: str = "default"
+    origin: str
+    surface: str = ""
+    ttl_seconds: int = Field(default=3600, ge=60, le=604800)
+    storage_state: dict[str, Any]
+    session_storage: dict[str, dict[str, str]] = Field(default_factory=dict)
+    identity_field: str | None = None
+    identity_value: str | None = None
+
+
+class RuntimeAuthInvalidateRequest(BaseModel):
+    account_id: str | None = None
+    slot: str = "default"
+    origin: str
+    surface: str = ""
+    revision: str
+
+
+def _require_bearer_token(authorization: str) -> str:
+    if not authorization.strip().lower().startswith("bearer "):
+        raise HTTPException(401, detail="Invalid Fabric upload token", headers={"WWW-Authenticate": "Bearer"})
+    token = bearer(authorization)
+    if not token:
+        raise HTTPException(401, detail="Invalid Fabric upload token", headers={"WWW-Authenticate": "Bearer"})
+    return token
+
+
+def _call_runtime(response: Response, fn, *args, **kwargs):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return ok(fn(*args, **kwargs))
+    except PermissionError as exc:
+        raise HTTPException(401, detail=str(exc), headers={"WWW-Authenticate": "Bearer"}) from exc
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except fabric_dispatch.RunConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+
+
+@router.post("/runs/{run_id}/runtime/account/lease")
+def runtime_account_lease(
+    run_id: str,
+    body: RuntimeAccountLeaseRequest,
+    response: Response,
+    authorization: str = Header(default=""),
+):
+    token = _require_bearer_token(authorization)
+    return _call_runtime(
+        response,
+        fabric_dispatch.lease_runtime_account,
+        run_id,
+        token,
+        **body.model_dump(),
+    )
+
+
+@router.post("/runs/{run_id}/runtime/account/release")
+def runtime_account_release(
+    run_id: str,
+    body: RuntimeAccountReleaseRequest,
+    response: Response,
+    authorization: str = Header(default=""),
+):
+    token = _require_bearer_token(authorization)
+    return _call_runtime(
+        response,
+        fabric_dispatch.release_runtime_account,
+        run_id,
+        token,
+        **body.model_dump(),
+    )
+
+
+@router.post("/runs/{run_id}/runtime/account/otp")
+def runtime_account_otp(
+    run_id: str,
+    body: RuntimeAccountOtpRequest,
+    response: Response,
+    authorization: str = Header(default=""),
+):
+    token = _require_bearer_token(authorization)
+    return _call_runtime(
+        response,
+        fabric_dispatch.resolve_runtime_account_otp,
+        run_id,
+        token,
+        **body.model_dump(),
+    )
+
+
+@router.post("/runs/{run_id}/runtime/auth/get")
+def runtime_auth_get(
+    run_id: str,
+    body: RuntimeAuthGetRequest,
+    response: Response,
+    authorization: str = Header(default=""),
+):
+    token = _require_bearer_token(authorization)
+    return _call_runtime(
+        response,
+        fabric_dispatch.get_runtime_auth_snapshot,
+        run_id,
+        token,
+        **body.model_dump(),
+    )
+
+
+@router.post("/runs/{run_id}/runtime/auth/save")
+def runtime_auth_save(
+    run_id: str,
+    body: RuntimeAuthSaveRequest,
+    response: Response,
+    authorization: str = Header(default=""),
+):
+    token = _require_bearer_token(authorization)
+    return _call_runtime(
+        response,
+        fabric_dispatch.save_runtime_auth_snapshot,
+        run_id,
+        token,
+        **body.model_dump(),
+    )
+
+
+@router.post("/runs/{run_id}/runtime/auth/invalidate")
+def runtime_auth_invalidate(
+    run_id: str,
+    body: RuntimeAuthInvalidateRequest,
+    response: Response,
+    authorization: str = Header(default=""),
+):
+    token = _require_bearer_token(authorization)
+    return _call_runtime(
+        response,
+        fabric_dispatch.invalidate_runtime_auth_snapshot,
+        run_id,
+        token,
+        **body.model_dump(),
+    )
 
 
 class FabricArtifactPresignRequest(BaseModel):

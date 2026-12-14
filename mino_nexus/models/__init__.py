@@ -118,4 +118,11 @@ _register_model_loader(_models_ready)
 from mino_nexus.models.quality_standard import QualityStandard
 from mino_nexus.models.quality_standard_default import QualityStandardDefault
 from mino_nexus.models.quality_artifact import QualityArtifact
+from mino_nexus.models.requirement_delivery import (
+    RequirementBug,
+    RequirementDeliveryEvent,
+    RequirementReport,
+    RequirementStageState,
+)
+from mino_nexus.models.patrol_schedule import PatrolExecutionLog, PatrolSchedule
 from mino_nexus.models.native_delivery import NativeDelivery

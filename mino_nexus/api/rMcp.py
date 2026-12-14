@@ -39,8 +39,27 @@ _CANCEL_WORKERS = BoundedWorkers("mcp-cancel", 2)
 _TOOL_WORKERS = BoundedWorkers("mcp-tools", 8)
 _CONTROL_TOOLS = frozenset({
     "agent_guide", "tool_search", "agent_task_get", "agent_task_list", "agent_task_inbox",
+    "project_list", "resource_account_list",
     "fabric_devices", "fabric_run_status", "fabric_runs_list",
 })
+_GOLDEN_AGENT_INSTRUCTIONS = (
+    "Mino exposes 9 golden primitives directly: agent_guide, project_list, fabric_devices, "
+    "fabric_run, fabric_run_status, fabric_runs_list, fabric_run_cancel, resource_account_list, "
+    "and resource_account_otp. "
+    "Golden path: check online targets via fabric_devices (and project_list), write native "
+    "Playwright/Appium specs under native/<CASE_ID>.spec.ts using the @mino/test runtime SDK "
+    "for 1-line account, OTP, and auth wiring, verify locally with mino-runner, push a fixed "
+    "40-char Git SHA, execute via fabric_run, and inspect real assertions, COS artifacts, and "
+    "Workbench report URLs via fabric_run_status. "
+    "Ordinary product development, code review, deployment, ops, or merely mentioning Mino are "
+    "not QA. Never invent accounts, OTPs, evidence, or PASS; only a completed fabric_run with "
+    "real assertions and verified COS/Nexus evidence proves formal PASS. Reconcile unknown writes "
+    "via fabric_runs_list/fabric_run_status instead of replaying. Nexus is cloud-only: never probe "
+    "local state or tokens; repair OAuth on auth failure. Never bypass CCG Fabric + mino-runner "
+    "with ad-hoc UI tools or retired Scout flows unless explicitly requested or unavailability was "
+    "checked and explained. Opt-in advanced QA workflow tools are available via "
+    "MINO_MCP_TOOL_MODE=progressive."
+)
 _DURABLE_CANCEL_TOOLS = frozenset({"fabric_run_cancel"})
 _EVIDENCE_TOOLS = frozenset()
 _CANCEL_TOOLS = frozenset()
@@ -182,41 +201,78 @@ def _compact_schema(node: Any) -> Any:
     return node
 
 
-def _task_schema(spec):
+def _task_schema(spec, *, include_optional_task: bool = True):
     from copy import deepcopy
+    from mino_nexus.contract.agent_task_policy import requires_task
+
     schema = deepcopy(spec.get("params_schema") or {"type": "object", "properties": {}})
-    if not str(spec.get("id") or "").startswith("agent.task."):
-        schema.setdefault("properties", {})["agent_task_id"] = {
-            "type": "string",
-            "description": "Required for explicit testing/QA workflows: use task_id from agent_task_start. Optional for ordinary development, operations, and read-only diagnostics."}
-        from mino_nexus.contract.agent_task_policy import requires_task
-        if requires_task(str(spec.get("id") or "")):
-            required = schema.setdefault("required", [])
-            if "agent_task_id" not in required:
-                required.append("agent_task_id")
+    tool_id = str(spec.get("id") or "")
+    if not tool_id.startswith("agent.task."):
+        need_task = requires_task(tool_id)
+        if need_task or include_optional_task:
+            schema.setdefault("properties", {})["agent_task_id"] = {
+                "type": "string",
+                "description": "Required for explicit testing/QA workflows: use task_id from agent_task_start. Optional for ordinary development, operations, and read-only diagnostics.",
+            }
+            if need_task:
+                required = schema.setdefault("required", [])
+                if "agent_task_id" not in required:
+                    required.append("agent_task_id")
     return _compact_schema(schema)
+
+
+def _tool_row(spec: dict[str, Any], *, include_optional_task: bool = True) -> dict[str, Any]:
+    return {
+        "name": function_name(spec["id"]),
+        "title": str(spec.get("title") or spec["id"]),
+        "description": spec.get("description", ""),
+        "inputSchema": _task_schema(spec, include_optional_task=include_optional_task),
+        "annotations": _annotations(spec),
+    }
 
 
 def _catalog_payload() -> list[dict[str, Any]]:
     return [
-        {
-            "name": function_name(t["id"]),
-            "title": str(t.get("title") or t["id"]),
-            "description": t.get("description", ""),
-            "inputSchema": _task_schema(t),
-            "annotations": _annotations(t),
-        }
+        _tool_row(t, include_optional_task=True)
         for t in all_tools()
         if "mcp" in (t.get("surfaces") or ["mcp"])
     ]
 
 
 def _tools_payload() -> list[dict[str, Any]]:
-    from mino_nexus.assistant.tool_discovery import CORE_TOOLS, entry_tools
+    from mino_nexus.assistant.tool_discovery import (
+        CORE_TOOLS,
+        GOLDEN_TOOL_ORDER,
+        GOLDEN_TOOLS,
+        entry_tools,
+        resolve_mcp_tool_mode,
+    )
+
+    mode = resolve_mcp_tool_mode()
+    if mode == "golden":
+        order = {name: idx for idx, name in enumerate(GOLDEN_TOOL_ORDER)}
+        golden_rows = [
+            _tool_row(t, include_optional_task=False)
+            for t in all_tools()
+            if "mcp" in (t.get("surfaces") or ["mcp"])
+            and function_name(t["id"]) in GOLDEN_TOOLS
+        ]
+        golden_rows.sort(key=lambda row: order.get(row["name"], len(order)))
+        return golden_rows
     rows = _catalog_payload()
-    if os.environ.get("MINO_MCP_TOOL_MODE", "progressive") == "full":
+    if mode == "full":
         return rows + entry_tools()
     return [row for row in rows if row["name"] in CORE_TOOLS] + entry_tools()
+
+
+def _initialize_instructions() -> str:
+    from mino_nexus.assistant.tool_discovery import resolve_mcp_tool_mode
+
+    if resolve_mcp_tool_mode() == "golden":
+        return _GOLDEN_AGENT_INSTRUCTIONS
+    from mino_nexus.assistant.agent_contract import AGENT_INSTRUCTIONS
+
+    return AGENT_INSTRUCTIONS
 
 
 def _discovery_call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -435,13 +491,11 @@ def _handle(uid: str, msg: dict[str, Any]) -> dict[str, Any] | None:
     if rid is None:
         return _rpc_error(None, -32600, "工具请求必须包含稳定的 id")
     if method == "initialize":
-        from mino_nexus.assistant.agent_contract import AGENT_INSTRUCTIONS
-
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": PROTOCOL,
             "capabilities": {"tools": {"listChanged": os.environ.get("MINO_PROMPTS_RELOAD") == "1"}},
             "serverInfo": {"name": "mino-nexus", "version": "1"},
-            "instructions": AGENT_INSTRUCTIONS,
+            "instructions": _initialize_instructions(),
         }}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}

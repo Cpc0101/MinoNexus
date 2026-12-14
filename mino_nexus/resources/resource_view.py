@@ -262,6 +262,7 @@ def account_otp(
     subject_contains: str = "",
 ) -> dict[str, Any] | None:
     from mino_nexus.resources.otp_resolve import gmail_inbox_address, resolve_effective_secrets
+    from mino_nexus.resources.pool_account_store import read_account_credentials
 
     doc = _env_doc(project_id)
     app_id = _require_app_scope(project_id, app_id)
