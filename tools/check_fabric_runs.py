@@ -6,6 +6,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import hashlib
+import hmac
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -74,6 +75,8 @@ class FabricHandler(BaseHTTPRequestHandler):
         if (method, path) == ("POST", "/leases"):
             lease_id = f"lease-{len(server.leases) + 1}"
             server.leases[lease_id] = body
+            if body.get("device_id") == "federated-no-sn":
+                return 201, {"lease_id": lease_id}
             return 201, {"lease_id": lease_id, "sn": "device-123"}
         if (method, path) == ("POST", "/jobs"):
             revision = body["argv"][body["argv"].index("--sha") + 1]
@@ -469,28 +472,35 @@ def check_schema_upgrade(root: Path):
             assert upgraded["app_id"] is None
             assert upgraded["env_name"] is None
             assert upgraded["account_id"] is None
+            assert upgraded["app_path"] is None
+            assert upgraded["desktop_driver"] is None
             assert upgraded["notify_lark"] is True
             with engine.connect() as conn:
                 cols = {row[1] for row in conn.execute(text("PRAGMA table_info(fabric_runs)")).fetchall()}
-            assert {"timeout_seconds", "app_id", "env_name", "account_id", "notify_lark"} <= cols
+            assert {
+                "timeout_seconds", "app_id", "env_name", "account_id", "notify_lark",
+                "app_path", "desktop_driver",
+            } <= cols
     finally:
         engine.dispose()
 
 
-def exercise_p0_linkage_hooks_and_mcp(client, server, owner, outsider, actor, outsider_actor, linked_project_id):
-    """Verify project-defaults, account leasing/isolation, case writeback, Lark card, and 5 MCP tools."""
+def exercise_p0_linkage_hooks_and_mcp(client, server, owner, member, outsider, actor, outsider_actor, linked_project_id):
+    """Verify project-defaults, desktop support, account leasing/isolation, case writeback, signed Lark card, and 5 MCP tools."""
     from sqlalchemy import text
     from mino_nexus.assistant import store as assistant_store
     from mino_nexus.casework import script_workspace
     from mino_nexus.core.database import session_scope
     from mino_nexus.loop import fabric_dispatch
     from mino_nexus.models.case import ProjectCase
-    from mino_nexus.resources import pool_account_store, project_env, project_store
+    from mino_nexus.resources import pool_account_store, project_env, project_members, project_store
+
+    project_members.add_member(linked_project_id, actor, "fabric-member@example.test")
 
     app_row = project_store.create_app(
         linked_project_id,
         name="DemoApp",
-        platforms="android,ios,web",
+        platforms="android,ios,web,mac,win",
         owner=actor,
     )
     app_id = app_row["id"]
@@ -501,6 +511,8 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, outsider, actor, ou
     env_doc["profiles"]["pre"]["web"]["base_url"] = "https://pre.demo.example"
     env_doc["profiles"]["test"]["ios"]["bundle"] = "com.demo.ios"
     env_doc["profiles"]["test"]["android"]["package"] = "com.demo.android"
+    env_doc["profiles"]["test"]["mac"]["bundle"] = "com.demo.desktop"
+    env_doc["profiles"]["test"]["win"]["path"] = "/Applications/DemoDesktop.app"
     project_store.save_project_env(linked_project_id, env_doc)
 
     saved_acc = project_env.save_one_test_account(
@@ -521,20 +533,33 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, outsider, actor, ou
         db.add(ProjectCase(project_id=linked_project_id, case_id="case_one", name="Login flow", platform="web", extra={}))
         db.add(ProjectCase(project_id=linked_project_id, case_id="case_two", name="Checkout flow", platform="web", extra={}))
 
-    # 1. GET /fabric/project-defaults
+    # 1. GET /fabric/project-defaults (owner + read-member access, top-level repo/branch/latest_revision)
     assert client.get("/fabric/project-defaults", params={"project_id": linked_project_id}).status_code == 401
     assert client.get("/fabric/project-defaults", params={"project_id": linked_project_id}, headers=outsider).status_code == 404
+    member_defaults = data(client.get(
+        "/fabric/project-defaults",
+        params={"project_id": linked_project_id, "app_id": app_id},
+        headers=member,
+    ))
+    assert member_defaults["project_id"] == linked_project_id
+    assert member_defaults["repo_url"] == "https://example.test/bound-repo.git"
+    assert member_defaults["default_branch"] == "main"
+    assert member_defaults["latest_revision"] == ""
     defaults = data(client.get(
         "/fabric/project-defaults",
         params={"project_id": linked_project_id, "app_id": app_id},
         headers=owner,
     ))
     assert defaults["project_id"] == linked_project_id
+    assert defaults["repo_url"] == "https://example.test/bound-repo.git"
+    assert defaults["default_branch"] == "main"
+    assert defaults["latest_revision"] == ""
     assert defaults["lark_configured"] is False
     assert len(defaults["apps"]) == 1 and defaults["apps"][0]["id"] == app_id
     assert defaults["apps"][0]["repo_url"] == "https://example.test/bound-repo.git"
     assert defaults["apps"][0]["default_branch"] == "main"
     assert defaults["apps"][0]["bundle_id"] in {"com.demo.ios", "com.demo.android"}
+    assert defaults["apps"][0]["app_path"] == "/Applications/DemoDesktop.app"
     env_by_name = {item["name"]: item for item in defaults["environments"]}
     assert env_by_name["test"]["base_url"] == "https://test.demo.example" and env_by_name["test"]["is_default"] is True
     assert env_by_name["pre"]["base_url"] == "https://pre.demo.example" and env_by_name["pre"]["is_default"] is False
@@ -543,7 +568,89 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, outsider, actor, ou
     assert "SuperSecretPassword!" not in json.dumps(defaults) and "998877" not in json.dumps(defaults)
     assert {c["case_id"] for c in defaults["cases"]} == {"case_one", "case_two"}
 
-    # 2. Defaults auto-resolution + account leasing + case coverage writeback + Lark notification
+    # 1b. Strict platform & desktop_driver validation (HTTP 400)
+    for bad_fields in (
+        {"platform": "symbian"},
+        {"platform": "desktop", "desktop_driver": "bogus-driver"},
+        {"platform": "web", "desktop_driver": "invalid"},
+    ):
+        bad_resp = client.post(RUNS, headers=owner, json={
+            "client_request_id": f"bad-{bad_fields['platform']}-{bad_fields.get('desktop_driver', '')}",
+            "project_id": linked_project_id,
+            "revision": "11111111" * 5,
+            "device_id": "fixture-device",
+            "cases": ["case_one"],
+            **bad_fields,
+        })
+        assert bad_resp.status_code == 400, (bad_fields, bad_resp.status_code, bad_resp.text)
+
+    # 1c. Desktop run with explicit app_path/desktop_driver + federated lease missing `sn` fallback
+    desktop_explicit = data(client.post(RUNS, headers=owner, json={
+        "client_request_id": "desktop-explicit-1",
+        "project_id": linked_project_id,
+        "app_id": app_id,
+        "env_name": "test",
+        "revision": "deadbeef" * 5,
+        "platform": "desktop",
+        "device_id": "federated-no-sn",
+        "cases": ["case_one"],
+        "app_path": "/Applications/CustomElectron.app",
+        "desktop_driver": "electron",
+        "notify_lark": False,
+    }))["run"]
+    assert desktop_explicit["platform"] == "desktop"
+    assert desktop_explicit["app_path"] == "/Applications/CustomElectron.app"
+    assert desktop_explicit["desktop_driver"] == "electron"
+    assert desktop_explicit["bundle_id"] == "com.demo.desktop"
+    with server.lock:
+        desk_argv = server.jobs[desktop_explicit["fabric_job_id"]]["request"]["argv"]
+    assert desk_argv[desk_argv.index("--platform") + 1] == "desktop"
+    assert desk_argv[desk_argv.index("--app-path") + 1] == "/Applications/CustomElectron.app"
+    assert desk_argv[desk_argv.index("--desktop-driver") + 1] == "electron"
+    assert desk_argv[desk_argv.index("--bundle-id") + 1] == "com.demo.desktop"
+    assert desk_argv[desk_argv.index("--device-sn") + 1] == "federated-no-sn"
+    with session_scope() as db:
+        desk_row = dict(db.execute(
+            text("SELECT platform, app_path, desktop_driver, bundle_id FROM fabric_runs WHERE run_id = :id"),
+            {"id": desktop_explicit["run_id"]},
+        ).mappings().one())
+    assert desk_row == {
+        "platform": "desktop",
+        "app_path": "/Applications/CustomElectron.app",
+        "desktop_driver": "electron",
+        "bundle_id": "com.demo.desktop",
+    }
+    with server.lock:
+        server.jobs[desktop_explicit["fabric_job_id"]].update(status="succeeded", stdout_tail=RESULT_LINE)
+    wait_for(lambda: desktop_explicit["fabric_lease_id"] in server.released, "desktop explicit settle")
+
+    # Desktop run auto-resolving app_path and bundle_id from project defaults
+    desktop_auto = data(client.post(RUNS, headers=owner, json={
+        "client_request_id": "desktop-auto-1",
+        "project_id": linked_project_id,
+        "app_id": app_id,
+        "env_name": "test",
+        "revision": "cafebabe" * 5,
+        "platform": "desktop",
+        "device_id": "fixture-device",
+        "cases": ["case_one"],
+        "desktop_driver": "auto",
+        "notify_lark": False,
+    }))["run"]
+    assert desktop_auto["app_path"] == "/Applications/DemoDesktop.app"
+    assert desktop_auto["bundle_id"] == "com.demo.desktop"
+    assert desktop_auto["desktop_driver"] == "auto"
+    with server.lock:
+        server.jobs[desktop_auto["fabric_job_id"]].update(status="succeeded", stdout_tail=RESULT_LINE)
+    wait_for(lambda: desktop_auto["fabric_lease_id"] in server.released, "desktop auto settle")
+
+    # Verify latest_revision now reflects the most recent run's revision
+    after_desktop_defaults = data(client.get(
+        "/fabric/project-defaults", params={"project_id": linked_project_id}, headers=owner,
+    ))
+    assert after_desktop_defaults["latest_revision"] == "cafebabe" * 5
+
+    # 2. Defaults auto-resolution + account leasing + case coverage writeback + signed Lark notification
     lark_requests: list[tuple[str, dict]] = []
 
     class _MockLarkResp:
@@ -559,10 +666,18 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, outsider, actor, ou
         lark_requests.append((req.full_url, json.loads(req.data.decode("utf-8"))))
         return _MockLarkResp()
 
+    lark_secret = "fixture-feishu-hmac-secret"
     with patch.dict(os.environ, {
         "MINO_LARK_WEBHOOK_URL": "https://open.feishu.cn/open-apis/bot/v2/hook/fixture",
+        "MINO_LARK_WEBHOOK_SECRET": lark_secret,
         "MINO_WORKBENCH_PUBLIC_URL": "https://workbench.example.test",
     }), patch.object(fabric_dispatch, "urlopen", side_effect=_fake_urlopen):
+        assert fabric_dispatch.resolve_lark_webhook_config(actor["user_id"]) == (
+            "https://open.feishu.cn/open-apis/bot/v2/hook/fixture", lark_secret,
+        )
+        assert fabric_dispatch.resolve_lark_webhook_url(actor["user_id"]) == (
+            "https://open.feishu.cn/open-apis/bot/v2/hook/fixture"
+        )
         defaults_lark = data(client.get(
             "/fabric/project-defaults", params={"project_id": linked_project_id}, headers=owner,
         ))
@@ -650,11 +765,18 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, outsider, actor, ou
             assert c1.extra["last_fabric_run"]["run_id"] == linked_run["run_id"]
             assert c2.extra["last_fabric_run"]["status"] == "failed"
             assert "assertion mismatch" in c2.extra["last_fabric_run"]["error"]
-        # Verify Lark interactive card payload
+        # Verify Lark interactive card payload + HMAC-SHA256 signature
         hook_url, card_body = lark_requests[0]
         assert hook_url == "https://open.feishu.cn/open-apis/bot/v2/hook/fixture"
         assert card_body["msg_type"] == "interactive"
+        ts = card_body.get("timestamp")
+        assert isinstance(ts, str) and ts.isdigit()
+        expected_sign = base64.b64encode(
+            hmac.new(f"{ts}\n{lark_secret}".encode("utf-8"), digestmod=hashlib.sha256).digest()
+        ).decode("ascii")
+        assert card_body.get("sign") == expected_sign
         card_json = json.dumps(card_body, ensure_ascii=False)
+        assert lark_secret not in card_json
         assert "失败" in card_json and "bound-repo@12345678" in card_json
         assert "通过 1 / 失败 1 / 总计 2" in card_json
         assert f"https://workbench.example.test/testing/fabric/runs/{linked_run['run_id']}" in card_json
@@ -791,6 +913,30 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, outsider, actor, ou
     assert cancel_body["data"]["status"] == "cancelled"
     wait_for(lambda: mcp_run["fabric_lease_id"] in server.released, "mcp cancel lease release")
 
+    # MCP fabric_run supports platform="desktop" with app_path and desktop_driver
+    mcp_desk_res, mcp_desk_body = mcp_call("fabric_run", {
+        "project_id": linked_project_id,
+        "revision": "44556677" * 5,
+        "platform": "desktop",
+        "device_id": "fixture-device",
+        "cases": ["case_one"],
+        "app_path": "/Applications/McpDesktop.app",
+        "desktop_driver": "mac2",
+        "notify_lark": False,
+    })
+    assert not mcp_desk_res["isError"] and mcp_desk_body["ok"] is True, mcp_desk_body
+    mcp_desk_run = mcp_desk_body["data"]
+    assert mcp_desk_run["platform"] == "desktop"
+    assert mcp_desk_run["app_path"] == "/Applications/McpDesktop.app"
+    assert mcp_desk_run["desktop_driver"] == "mac2"
+    with server.lock:
+        mcp_desk_argv = server.jobs[mcp_desk_run["fabric_job_id"]]["request"]["argv"]
+    assert mcp_desk_argv[mcp_desk_argv.index("--app-path") + 1] == "/Applications/McpDesktop.app"
+    assert mcp_desk_argv[mcp_desk_argv.index("--desktop-driver") + 1] == "mac2"
+    with server.lock:
+        server.jobs[mcp_desk_run["fabric_job_id"]].update(status="succeeded", stdout_tail=RESULT_LINE)
+    wait_for(lambda: mcp_desk_run["fabric_lease_id"] in server.released, "mcp desktop run settle")
+
 
 def main():
     with tempfile.TemporaryDirectory(prefix="nexus-fabric-check-") as temp:
@@ -806,7 +952,7 @@ def main():
             if key.startswith(("MINO_S3_", "MINO_ARTIFACT_")) and key != "MINO_ARTIFACT_DIR":
                 os.environ.pop(key)
         for key in ("CCG_FABRIC_URL", "MINO_PUBLIC_URL", "MINO_FABRIC_ALLOWED_REPOS", "MINO_FABRIC_ALLOW_LOCAL_REPOS",
-                    "MINO_LARK_WEBHOOK_URL", "MINO_WORKBENCH_PUBLIC_URL",
+                    "MINO_LARK_WEBHOOK_URL", "MINO_LARK_WEBHOOK_SECRET", "MINO_WORKBENCH_PUBLIC_URL",
                     "MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE", "MINO_NEXUS_CREDENTIAL_KEYS_JSON"):
             os.environ.pop(key, None)
         os.environ.pop("MINO_NEXUS_PUBLIC_URL", None)
@@ -818,15 +964,16 @@ def main():
 
         assert DB_PATH == Path(temp).resolve() / "mino.db"
 
-        def session(username):
+        def session(username, email=""):
             password = "fixture-test-password"
-            create_local_user(username=username, password=password)
+            create_local_user(username=username, password=password, email=email)
             logged_in = login(username=username, password=password)
             return {"Authorization": "Bearer " + logged_in["token"]}, logged_in
 
         from mino_nexus.resources.project_store import create_project
 
         owner, actor = session("fabric-owner")
+        member, _member_actor = session("fabric-member", email="fabric-member@example.test")
         outsider, outsider_actor = session("fabric-outsider")
         project_id = create_project("fixture", owner=actor)["id"]
         linked_project_id = create_project("linked-fixture", owner=actor)["id"]
@@ -838,7 +985,7 @@ def main():
                 with mock_fabric() as server:
                     artifacts, token, run_id = exercise(client, server, owner, outsider, project_id)
                     exercise_p0_linkage_hooks_and_mcp(
-                        client, server, owner, outsider, actor, outsider_actor, linked_project_id,
+                        client, server, owner, member, outsider, actor, outsider_actor, linked_project_id,
                     )
                 # The listener has closed. Retrieval uses only local files and SQLite.
                 for artifact, blob in artifacts:

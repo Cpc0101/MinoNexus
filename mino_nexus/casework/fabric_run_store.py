@@ -12,7 +12,8 @@ from mino_nexus.core.database import ensure_store_schema, session_scope
 
 _REQUEST_FIELDS = (
     "client_request_id", "project_id", "app_id", "env_name", "repo_url", "revision",
-    "platform", "device_id", "base_url", "bundle_id", "account_id", "parent_run_id",
+    "platform", "device_id", "base_url", "bundle_id", "app_path", "desktop_driver",
+    "account_id", "parent_run_id",
 )
 _JSON_COLUMNS = {"cases_json": "cases", "summary_json": "summary", "result_json": "result"}
 _UPDATABLE = frozenset({
@@ -36,6 +37,8 @@ CREATE TABLE IF NOT EXISTS fabric_runs (
     timeout_seconds INTEGER NOT NULL DEFAULT 3600,
     base_url TEXT,
     bundle_id TEXT,
+    app_path TEXT,
+    desktop_driver TEXT,
     account_id TEXT,
     parent_run_id TEXT,
     notify_lark INTEGER NOT NULL DEFAULT 1,
@@ -59,6 +62,8 @@ _MIGRATIONS = (
     ("env_name", "ALTER TABLE fabric_runs ADD COLUMN env_name TEXT"),
     ("account_id", "ALTER TABLE fabric_runs ADD COLUMN account_id TEXT"),
     ("notify_lark", "ALTER TABLE fabric_runs ADD COLUMN notify_lark INTEGER NOT NULL DEFAULT 1"),
+    ("app_path", "ALTER TABLE fabric_runs ADD COLUMN app_path TEXT"),
+    ("desktop_driver", "ALTER TABLE fabric_runs ADD COLUMN desktop_driver TEXT"),
 )
 _INDEX = text("""
 CREATE INDEX IF NOT EXISTS idx_fabric_runs_owner_created ON fabric_runs (owner_user_id, created_at)
@@ -111,13 +116,13 @@ def create_run(run_id: str, owner_user_id: str, request_digest: str,
             INSERT INTO fabric_runs (
                 run_id, owner_user_id, client_request_id, request_digest, upload_token_hash,
                 project_id, app_id, env_name, repo_url, revision, platform, device_id,
-                cases_json, timeout_seconds, base_url, bundle_id, account_id, parent_run_id,
-                notify_lark, status, created_at, updated_at
+                cases_json, timeout_seconds, base_url, bundle_id, app_path, desktop_driver,
+                account_id, parent_run_id, notify_lark, status, created_at, updated_at
             ) VALUES (
                 :run_id, :owner_user_id, :client_request_id, :request_digest, :upload_token_hash,
                 :project_id, :app_id, :env_name, :repo_url, :revision, :platform, :device_id,
-                :cases_json, :timeout_seconds, :base_url, :bundle_id, :account_id, :parent_run_id,
-                :notify_lark, 'starting', :timestamp, :timestamp
+                :cases_json, :timeout_seconds, :base_url, :bundle_id, :app_path, :desktop_driver,
+                :account_id, :parent_run_id, :notify_lark, 'starting', :timestamp, :timestamp
             ) ON CONFLICT (owner_user_id, client_request_id) DO NOTHING
         """), values)
         row = _by_request(db, owner_user_id, payload["client_request_id"])

@@ -1,7 +1,9 @@
 """Delegate runner jobs to Fabric and settle Nexus runs from remote receipts."""
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import logging
 import math
@@ -25,6 +27,10 @@ FABRIC_PREFIX = "/fabric"
 RUN_PATH = f"{FABRIC_PREFIX}/runs"
 REVISION_PATTERN = r"^[0-9a-fA-F]{40}$"
 CASE_PATTERN = r"^[a-zA-Z0-9_.-]{1,128}$"
+ALLOWED_PLATFORMS = frozenset({"web", "ios", "android", "desktop"})
+ALLOWED_DESKTOP_DRIVERS = frozenset({"auto", "cua", "electron", "mac2", "windows", "none"})
+_DESKTOP_PLATFORMS = ("desktop", "mac", "macos", "windows", "win", "linux")
+_DESKTOP_PLATFORM_SET = frozenset(_DESKTOP_PLATFORMS)
 TERMINAL = frozenset({"passed", "failed", "timed_out", "cancelled"})
 _RESULT_MARKER = "MINO_RUNNER_RESULT_JSON:"
 _JOB_STATES = {
@@ -130,6 +136,14 @@ def _resolve_env_base_url(
     return ""
 
 
+def _platform_matches(requested: str, candidate: str) -> bool:
+    req = str(requested or "").strip().lower()
+    cand = str(candidate or "").strip().lower()
+    if not req or not cand or req == cand:
+        return True
+    return req in _DESKTOP_PLATFORM_SET and cand in _DESKTOP_PLATFORM_SET
+
+
 def _resolve_app_bundle_id(
     app: dict,
     env_doc: dict,
@@ -147,13 +161,13 @@ def _resolve_app_bundle_id(
             if not isinstance(entry, dict) or str(entry.get("app_id") or "").strip() != aid:
                 continue
             entry_plat = str(entry.get("platform") or "").strip().lower()
-            if plat and entry_plat and entry_plat != plat:
+            if not _platform_matches(plat, entry_plat):
                 continue
             envs_cfg = entry.get("envs") if isinstance(entry.get("envs"), dict) else {}
             env_block = envs_cfg.get(profile_key) if isinstance(envs_cfg.get(profile_key), dict) else {}
             val = str(
-                env_block.get("bundle_id") or env_block.get("package")
-                or entry.get("bundle_id") or entry.get("package") or ""
+                env_block.get("bundle_id") or env_block.get("bundle") or env_block.get("package")
+                or entry.get("bundle_id") or entry.get("bundle") or entry.get("package") or ""
             ).strip()
             if val:
                 return val
@@ -161,24 +175,43 @@ def _resolve_app_bundle_id(
     profiles = env_doc.get("profiles") if isinstance(env_doc.get("profiles"), dict) else {}
     snap = profiles.get(profile_key) if isinstance(profiles.get(profile_key), dict) else {}
     channels = [c for c in (env_doc.get("channels") or []) if isinstance(c, dict)]
-    wanted_platforms = [plat] if plat else ["ios", "android", "mac"]
+    if plat in _DESKTOP_PLATFORM_SET:
+        wanted_platforms = [plat, *(p for p in _DESKTOP_PLATFORMS if p != plat)]
+    elif plat:
+        wanted_platforms = [plat]
+    else:
+        wanted_platforms = ["ios", "android", *_DESKTOP_PLATFORMS]
 
+    channel_passes = [True, False] if aid else [False]
+    for require_aid in channel_passes:
+        for target_plat in wanted_platforms:
+            for ch in channels:
+                ch_aid = str(ch.get("app_id") or "").strip()
+                if require_aid:
+                    if ch_aid != aid:
+                        continue
+                elif ch_aid:
+                    continue
+                if str(ch.get("platform") or "").strip().lower() != target_plat:
+                    continue
+                field = str(ch.get("field") or "")
+                if field not in {"bundle", "package"}:
+                    continue
+                block = snap.get(str(ch.get("id") or ""))
+                if isinstance(block, dict):
+                    val = str(block.get(field) or "").strip()
+                    if val:
+                        return val
+
+    snap_fallbacks = {
+        "ios": (("ios", "bundle"),),
+        "android": (("android", "package"),),
+        "desktop": (("desktop", "bundle"), ("mac", "bundle"), ("macos", "bundle")),
+        "mac": (("mac", "bundle"), ("macos", "bundle")),
+        "macos": (("macos", "bundle"), ("mac", "bundle")),
+    }
     for target_plat in wanted_platforms:
-        for ch in channels:
-            if aid and str(ch.get("app_id") or "").strip() != aid:
-                continue
-            if str(ch.get("platform") or "").strip().lower() != target_plat:
-                continue
-            field = str(ch.get("field") or "")
-            if field not in {"bundle", "package"}:
-                continue
-            block = snap.get(str(ch.get("id") or ""))
-            if isinstance(block, dict):
-                val = str(block.get(field) or "").strip()
-                if val:
-                    return val
-    if not plat:
-        for cid, field in (("ios", "bundle"), ("android", "package"), ("mac", "bundle")):
+        for cid, field in snap_fallbacks.get(target_plat, ()):
             block = snap.get(cid)
             if isinstance(block, dict):
                 val = str(block.get(field) or "").strip()
@@ -187,10 +220,82 @@ def _resolve_app_bundle_id(
     return ""
 
 
-def resolve_lark_webhook_url(user_id: str = "") -> str:
+def _resolve_app_path(
+    app: dict,
+    env_doc: dict,
+    *,
+    env_name: str = "",
+    platform: str = "",
+    repo_apps_doc: dict | None = None,
+) -> str:
+    plat = str(platform or "").strip().lower()
+    if plat and plat not in _DESKTOP_PLATFORM_SET:
+        return ""
+    aid = str(app.get("id") or "").strip()
+    profile_key = str(env_name or env_doc.get("default_profile") or "test").strip()
+    apps_map = (repo_apps_doc or {}).get("apps") if isinstance(repo_apps_doc, dict) else {}
+    if isinstance(apps_map, dict) and aid:
+        for entry in apps_map.values():
+            if not isinstance(entry, dict) or str(entry.get("app_id") or "").strip() != aid:
+                continue
+            entry_plat = str(entry.get("platform") or "").strip().lower()
+            if entry_plat and entry_plat not in _DESKTOP_PLATFORM_SET:
+                continue
+            envs_cfg = entry.get("envs") if isinstance(entry.get("envs"), dict) else {}
+            env_block = envs_cfg.get(profile_key) if isinstance(envs_cfg.get(profile_key), dict) else {}
+            val = str(
+                env_block.get("app_path") or env_block.get("path")
+                or entry.get("app_path") or entry.get("path") or ""
+            ).strip()
+            if val:
+                return val
+
+    profiles = env_doc.get("profiles") if isinstance(env_doc.get("profiles"), dict) else {}
+    snap = profiles.get(profile_key) if isinstance(profiles.get(profile_key), dict) else {}
+    channels = [c for c in (env_doc.get("channels") or []) if isinstance(c, dict)]
+    wanted_platforms = [plat, *(p for p in _DESKTOP_PLATFORMS if p != plat)] if plat else list(_DESKTOP_PLATFORMS)
+
+    channel_passes = [True, False] if aid else [False]
+    for require_aid in channel_passes:
+        for target_plat in wanted_platforms:
+            for ch in channels:
+                ch_aid = str(ch.get("app_id") or "").strip()
+                if require_aid:
+                    if ch_aid != aid:
+                        continue
+                elif ch_aid:
+                    continue
+                if str(ch.get("platform") or "").strip().lower() != target_plat:
+                    continue
+                field = str(ch.get("field") or "")
+                if field not in {"app_path", "path"}:
+                    continue
+                block = snap.get(str(ch.get("id") or ""))
+                if isinstance(block, dict):
+                    val = str(block.get(field) or "").strip()
+                    if val:
+                        return val
+
+    for cid, field in (
+        ("desktop", "app_path"), ("desktop", "path"),
+        ("win", "path"), ("windows", "path"),
+        ("mac", "app_path"), ("mac", "path"),
+        ("macos", "app_path"), ("macos", "path"),
+        ("linux", "app_path"), ("linux", "path"),
+    ):
+        block = snap.get(cid)
+        if isinstance(block, dict):
+            val = str(block.get(field) or "").strip()
+            if val:
+                return val
+    return ""
+
+
+def resolve_lark_webhook_config(user_id: str = "") -> tuple[str, str]:
     env_url = (os.environ.get("MINO_LARK_WEBHOOK_URL") or "").strip()
+    env_secret = (os.environ.get("MINO_LARK_WEBHOOK_SECRET") or "").strip()
     if env_url:
-        return env_url
+        return env_url, env_secret
     try:
         from mino_nexus.assistant.connectors import plugins_store
 
@@ -199,21 +304,38 @@ def resolve_lark_webhook_url(user_id: str = "") -> str:
             creds = plugins_store.resolve_lark_credentials()
         webhook = str((creds or {}).get("webhook_url") or "").strip()
         if webhook:
-            return webhook
+            secret = str(
+                (creds or {}).get("webhook_secret")
+                or (creds or {}).get("secret")
+                or env_secret
+            ).strip()
+            return webhook, secret
         cfg = plugins_store._merged_plugin_config("feishu", "")
         notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+        notify_secret = str(notify.get("webhook_secret") or notify.get("secret") or "").strip()
         bot_id = str(notify.get("bot_id") or "").strip()
         if bot_id:
             bot_creds = plugins_store.resolve_lark_credentials(bot_id=bot_id)
             webhook = str((bot_creds or {}).get("webhook_url") or "").strip()
             if webhook:
-                return webhook
+                secret = str(
+                    (bot_creds or {}).get("webhook_secret")
+                    or (bot_creds or {}).get("secret")
+                    or notify_secret
+                    or env_secret
+                ).strip()
+                return webhook, secret
         webhook = str(notify.get("webhook_url") or "").strip()
         if webhook:
-            return webhook
+            return webhook, notify_secret or env_secret
     except Exception:
         logger.debug("Could not resolve Feishu webhook config", exc_info=True)
-    return ""
+    return "", ""
+
+
+def resolve_lark_webhook_url(user_id: str = "") -> str:
+    webhook_url, _ = resolve_lark_webhook_config(user_id)
+    return webhook_url
 
 
 def is_lark_configured(user_id: str = "") -> bool:
@@ -259,6 +381,9 @@ def project_defaults(project_id: str, app_id: str = "", user_id: str = "") -> di
         bundle_id = _resolve_app_bundle_id(
             app, env_doc, env_name=default_profile, repo_apps_doc=repo_apps_doc,
         )
+        app_path = _resolve_app_path(
+            app, env_doc, env_name=default_profile, repo_apps_doc=repo_apps_doc,
+        )
         apps_out.append({
             "id": current_id,
             "name": str(app.get("name") or current_id),
@@ -266,6 +391,7 @@ def project_defaults(project_id: str, app_id: str = "", user_id: str = "") -> di
             "repo_url": repo_url,
             "default_branch": default_branch,
             "bundle_id": bundle_id,
+            "app_path": app_path,
         })
 
     envs_out: list[dict] = []
@@ -315,8 +441,20 @@ def project_defaults(project_id: str, app_id: str = "", user_id: str = "") -> di
             "platform": str(case.get("platform") or ""),
         })
 
+    latest_revision = ""
+    uid = str(user_id or "").strip()
+    if uid and pid:
+        recent_runs = store.list_runs(uid, pid, limit=1)
+        if recent_runs:
+            rev = str(recent_runs[0].get("revision") or "").strip()
+            if re.fullmatch(REVISION_PATTERN, rev):
+                latest_revision = rev
+
     return {
         "project_id": pid,
+        "repo_url": repo_url,
+        "default_branch": default_branch,
+        "latest_revision": latest_revision,
         "apps": apps_out,
         "environments": envs_out,
         "accounts": accounts_out,
@@ -332,6 +470,7 @@ def _apply_project_defaults(payload: dict) -> dict:
         return resolved
     aid = str(resolved.get("app_id") or "").strip()
     env_name = str(resolved.get("env_name") or "").strip()
+    plat = str(resolved.get("platform") or "").strip().lower()
 
     if not str(resolved.get("repo_url") or "").strip():
         from mino_nexus.casework import script_workspace
@@ -341,8 +480,9 @@ def _apply_project_defaults(payload: dict) -> dict:
             resolved["repo_url"] = bound_url
 
     need_base = not str(resolved.get("base_url") or "").strip()
-    need_bundle = bool(aid) and not str(resolved.get("bundle_id") or "").strip()
-    if need_base or need_bundle:
+    need_bundle = (bool(aid) or plat == "desktop") and not str(resolved.get("bundle_id") or "").strip()
+    need_app_path = plat == "desktop" and not str(resolved.get("app_path") or "").strip()
+    if need_base or need_bundle or need_app_path:
         from mino_nexus.resources import project_store, repo_apps
 
         try:
@@ -358,18 +498,35 @@ def _apply_project_defaults(payload: dict) -> dict:
                 )
                 if base_url:
                     resolved["base_url"] = base_url
-            if need_bundle:
-                app = project_store.find_app(aid)
-                if app and str(app.get("project_id") or "") == pid:
-                    bundle_id = _resolve_app_bundle_id(
-                        app,
-                        env_doc,
-                        env_name=selected_env,
-                        platform=str(resolved.get("platform") or ""),
-                        repo_apps_doc=repo_apps_doc,
-                    )
-                    if bundle_id:
-                        resolved["bundle_id"] = bundle_id
+            if need_bundle or need_app_path:
+                app: dict | None = None
+                if aid:
+                    found_app = project_store.find_app(aid)
+                    if found_app and str(found_app.get("project_id") or "") == pid:
+                        app = found_app
+                elif plat == "desktop":
+                    app = {}
+                if app is not None:
+                    if need_bundle:
+                        bundle_id = _resolve_app_bundle_id(
+                            app,
+                            env_doc,
+                            env_name=selected_env,
+                            platform=plat,
+                            repo_apps_doc=repo_apps_doc,
+                        )
+                        if bundle_id:
+                            resolved["bundle_id"] = bundle_id
+                    if need_app_path:
+                        app_path = _resolve_app_path(
+                            app,
+                            env_doc,
+                            env_name=selected_env,
+                            platform=plat,
+                            repo_apps_doc=repo_apps_doc,
+                        )
+                        if app_path:
+                            resolved["app_path"] = app_path
     return resolved
 
 
@@ -384,7 +541,7 @@ def _normalize(payload: dict) -> dict:
             or any(not isinstance(case, str) or not re.fullmatch(CASE_PATTERN, case) for case in cases)):
         raise ValueError("Expected 1 to 64 valid case IDs")
     required = ("client_request_id", "repo_url", "revision", "platform", "device_id")
-    optional = ("app_id", "env_name", "base_url", "bundle_id", "account_id", "parent_run_id")
+    optional = ("app_id", "env_name", "base_url", "bundle_id", "app_path", "desktop_driver", "account_id", "parent_run_id")
     normalized = {key: payload[key].strip() for key in required}
     if not all(normalized.values()):
         raise ValueError("Required run fields must be non-empty")
@@ -394,6 +551,17 @@ def _normalize(payload: dict) -> dict:
         raise ValueError("project_id is required when account_id is specified")
     normalized["cases"] = list(cases)
     normalized["platform"] = normalized["platform"].lower()
+    if normalized["platform"] not in ALLOWED_PLATFORMS:
+        raise ValueError(
+            f"Unsupported platform: {normalized['platform']}. Allowed: {', '.join(sorted(ALLOWED_PLATFORMS))}"
+        )
+    if normalized["desktop_driver"] is not None:
+        normalized["desktop_driver"] = normalized["desktop_driver"].lower()
+        if normalized["desktop_driver"] not in ALLOWED_DESKTOP_DRIVERS:
+            raise ValueError(
+                f"Unsupported desktop_driver: {normalized['desktop_driver']}. "
+                f"Allowed: {', '.join(sorted(ALLOWED_DESKTOP_DRIVERS))}"
+            )
     normalized["timeout_seconds"] = payload.get("timeout_seconds", 3600)
     normalized["notify_lark"] = bool(payload.get("notify_lark", True))
     return normalized
@@ -415,9 +583,11 @@ def _runner_argv(run_id: str, payload: dict) -> list[str]:
         "--platform", payload["platform"],
     ])
     argv.extend(["--cases", ",".join(payload["cases"]), "--timeout", str(max(10, payload["timeout_seconds"] - 10))])
-    for option in ("base_url", "bundle_id"):
-        if payload[option]:
+    for option in ("base_url", "bundle_id", "app_path"):
+        if payload.get(option):
             argv.extend(["--" + option.replace("_", "-"), payload[option]])
+    if payload["platform"] == "desktop" and payload.get("desktop_driver"):
+        argv.extend(["--desktop-driver", payload["desktop_driver"]])
     return argv
 
 
@@ -684,13 +854,19 @@ def _build_lark_card(run: dict) -> dict:
     }
 
 
-def _send_lark_notification(run: dict, webhook_url: str) -> None:
+def _send_lark_notification(run: dict, webhook_url: str, secret: str = "") -> None:
     try:
         parsed = urlsplit(webhook_url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             logger.warning("Skipping Lark notification with invalid webhook URL for run %s", run.get("run_id"))
             return
-        body = json.dumps(_build_lark_card(run), ensure_ascii=False).encode("utf-8")
+        payload_doc = _build_lark_card(run)
+        if secret:
+            ts = str(int(time.time()))
+            string_to_sign = f"{ts}\n{secret}".encode("utf-8")
+            sign = base64.b64encode(hmac.new(string_to_sign, digestmod=hashlib.sha256).digest()).decode("ascii")
+            payload_doc = {"timestamp": ts, "sign": sign, **payload_doc}
+        body = json.dumps(payload_doc, ensure_ascii=False).encode("utf-8")
         req = Request(
             webhook_url,
             data=body,
@@ -702,8 +878,9 @@ def _send_lark_notification(run: dict, webhook_url: str) -> None:
             kwargs["context"] = _ssl_context()
         with urlopen(req, **kwargs) as resp:
             resp.read(1024)
-    except Exception:
-        logger.warning("Lark notification failed for Fabric run %s", run.get("run_id"), exc_info=True)
+    except Exception as exc:
+        err = _redact_text(f"{type(exc).__name__}: {exc}", (secret, webhook_url))
+        logger.warning("Lark notification failed for Fabric run %s (%s)", run.get("run_id"), err)
 
 
 def _on_run_settled(run: dict | None, *, release_account: bool) -> None:
@@ -730,11 +907,11 @@ def _on_run_settled(run: dict | None, *, release_account: bool) -> None:
 
     if run.get("notify_lark", True):
         try:
-            webhook_url = resolve_lark_webhook_url(str(run.get("owner_user_id") or ""))
+            webhook_url, webhook_secret = resolve_lark_webhook_config(str(run.get("owner_user_id") or ""))
             if webhook_url:
                 threading.Thread(
                     target=_send_lark_notification,
-                    args=(dict(run), webhook_url),
+                    args=(dict(run), webhook_url, webhook_secret),
                     name=f"fabric-notify-{run_id}",
                     daemon=True,
                 ).start()
@@ -791,8 +968,8 @@ def start_run(owner_user_id: str, payload: dict, public_base_url: str) -> dict:
         lease = fabric.acquire_lease(payload["device_id"], owner_user_id, ttl, run_id)
         lease_id = _remote_id(lease, "lease_id")
         sn = (lease["lease"] if isinstance(lease.get("lease"), dict) else lease).get("sn")
-        if isinstance(sn, str) and sn.strip():
-            argv.extend(["--device-sn", sn.strip()])
+        device_sn = sn.strip() if isinstance(sn, str) and sn.strip() else payload["device_id"]
+        argv.extend(["--device-sn", device_sn])
         lease_acquired = time.monotonic()
         if store.update_run(run_id, expected_status="starting", fabric_lease_id=lease_id) is None:
             return store.get_run(run_id)

@@ -18,7 +18,7 @@ def current_session(authorization: str = Header(default="")) -> dict[str, Any]:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
 
-def require_project_write(project_id: str, sess: dict[str, Any]) -> dict[str, Any]:
+def require_project_read(project_id: str, sess: dict[str, Any]) -> dict[str, Any]:
     from mino_nexus.resources.project_members import require_project_access
     try:
         require_project_access(project_id, sess)
@@ -28,6 +28,10 @@ def require_project_write(project_id: str, sess: dict[str, Any]) -> dict[str, An
         raise HTTPException(status_code=401, detail={"reason_code": "login_required",
                                                      "message": "请先登录"}) from exc
     return sess
+
+
+def require_project_write(project_id: str, sess: dict[str, Any]) -> dict[str, Any]:
+    return require_project_read(project_id, sess)
 
 
 def project_maintainer(project_id: str, sess: dict[str, Any] = Depends(current_session)) -> dict[str, Any]:

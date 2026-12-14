@@ -25,7 +25,12 @@ params_schema:
       description: "40-character hexadecimal Git commit SHA."
     platform:
       type: string
-      description: "Target platform (for example android, ios, web)."
+      enum:
+      - web
+      - ios
+      - android
+      - desktop
+      description: "Target platform (web, ios, android, desktop)."
     device_id:
       type: string
       description: "Target CCG Fabric device ID from fabric_devices."
@@ -43,6 +48,19 @@ params_schema:
     bundle_id:
       type: string
       description: "Optional mobile/desktop bundle ID or package name."
+    app_path:
+      type: string
+      description: "Optional desktop application path (.app, .exe, AUMID, or bundle ID)."
+    desktop_driver:
+      type: string
+      enum:
+      - auto
+      - cua
+      - electron
+      - mac2
+      - windows
+      - none
+      description: "Optional desktop automation driver (auto, cua, electron, mac2, windows, none) when platform is desktop. 'cua' uses cua-driver for native macOS/Windows."
     account_id:
       type: string
       description: "Optional project pool account ID to lease for this run."

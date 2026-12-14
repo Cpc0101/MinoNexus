@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from mino_nexus.api.deps import current_session, require_project_write
+from mino_nexus.api.deps import current_session, require_project_read, require_project_write
 from mino_nexus.casework import fabric_run_store
 from mino_nexus.core.http_util import bearer, ok
 from mino_nexus.core.url_norm import canonical_origin
@@ -31,6 +31,8 @@ class FabricRunCreateRequest(BaseModel):
     cases: list[Annotated[str, Field(pattern=fabric_dispatch.CASE_PATTERN)]] = Field(min_length=1, max_length=64)
     base_url: str | None = None
     bundle_id: str | None = None
+    app_path: str | None = None
+    desktop_driver: str | None = None
     account_id: str | None = None
     parent_run_id: str | None = None
     timeout_seconds: int = Field(default=3600, gt=0)
@@ -78,7 +80,7 @@ def get_project_defaults(
     sess: dict = Depends(current_session),
 ):
     pid = project_id.strip()
-    require_project_write(pid, sess)
+    require_project_read(pid, sess)
     return ok(fabric_dispatch.project_defaults(pid, app_id.strip(), str(sess["user_id"])))
 
 
