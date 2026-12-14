@@ -249,7 +249,7 @@ jobs:
               trap 'rm -rf -- \"\$DOCKER_CONFIG\"' EXIT
               docker login '$TCR_REGISTRY' --username '$TCR_USERNAME' --password-stdin > /dev/null
               echo \"Direct registry pull attempt 1 for $image\"
-              if timeout 2m docker pull --platform linux/amd64 '$image'; then
+              if timeout 5m docker pull --platform linux/amd64 '$image'; then
                 exit 0
               fi
               echo \"Direct registry pull attempt 1 failed\" >&2
@@ -302,7 +302,8 @@ jobs:
           PY
               )
               echo "Uploading immutable archive to Tencent COS (${MINO_S3_BUCKET}/${cos_key}) for fast intranet pull on Tencent CVM..."
-              if curl --fail-with-body --silent --show-error --retry 3 --retry-delay 3 --max-time 300 \
+              if curl --fail-with-body --silent --show-error --retry 1 --retry-delay 3 --max-time 180 \
+                --speed-limit 100000 --speed-time 30 \
                 --upload-file "$local_file" -H 'Content-Type: application/gzip' -K "$put_cfg" > /dev/null; then
                 cos_uploaded=1
                 echo 'Uploaded to COS; downloading archive over Tencent Cloud intranet...'
