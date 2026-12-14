@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Isolated asset-catalog smoke. No object storage, credentials, or business database."""
 import hashlib
 import os
 import sys
@@ -137,13 +136,11 @@ def main():
             assert client.get("/project/PRJ001/assets/preparations").json()["data"]["items"]
             assert client.put("/project/PRJ001/assets/storage", json={**config, "file": "not-accepted"}).status_code == 422
             assert client.put("/project/PRJ001/assets/storage", json={**config, "endpoint": "https://storage.example.com"}).status_code == 422
-        # Generic internal parameters do not become operator questions.
         cli_spec = {"id": "cli.query", "route": "POST /runtime/cli/query", "risk": "read", "surfaces": ["mcp"],
                     "params_schema": {"properties": {"plugin": {}, "command": {}}, "required": ["plugin", "command"]}}
         with execution_user("owner"):
             result = assistant_tools._run_tool_owned(cli_spec, {"command": ["help"]}, user_id="owner", surface="mcp")
             assert not result.ask and result.data["reason_code"] == "agent_tool_arguments_required"
-        # No file content has been written to Nexus's data root.
         assert not list(Path(temporary).rglob("*.blob")) and not list(Path(temporary).rglob("*.png"))
         print("PASS: additive migration, local catalog, quota, immutable versions, holder node, permissions, preparation dedup/budget, typed reference repair")
 

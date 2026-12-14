@@ -1,8 +1,3 @@
-"""执行游标上的纯状态读写：步骤作用域、成功判据、里程碑进度。
-
-只读 `cursor` 的属性，不触网、不读库——`action_space` 归一化方案时需要这些判断，
-所以放在 `runtime`（比 `loop` 低），而不是让它反向 import 循环。
-"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -65,7 +60,6 @@ def active_reauthentication_navigation(cursor: Any) -> bool:
 
 
 def active_evidence_navigation(cursor: Any) -> bool:
-    """Read-only login observation needs the current frame as well as structure."""
     if cursor is None:
         return False
     row = in_progress_milestone(read_state(cursor)) or {}

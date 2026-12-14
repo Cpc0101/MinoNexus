@@ -1,4 +1,3 @@
-"""会话、轨迹、Agent 步骤的只读接口。路径仍挂在 /case-runner 下。"""
 from __future__ import annotations
 
 import asyncio
@@ -40,7 +39,6 @@ class SessionHarvestRequest(BaseModel):
     expect_status: str = ""
     max_steps: int | None = None
     menu_must_include: Optional[List[str]] = None
-
 
 
 @router.get("/agent/runs")
@@ -173,8 +171,6 @@ def _legacy_session_events(session_id, from_seq, limit):
     last_seq = int(events[-1]["seq"]) if events else start
     has_more = bool(total and last_seq < total) or (not total and len(events) >= lim)
     next_from_seq = last_seq + 1 if has_more else None
-    # 终态归因在长会话末尾；首屏事件只取前 N 条时，单独把最后一条 attribution
-    # 带回来，避免时间线/详情为了一个 pill 先读完 100+ 条事件。
     attribution = next((row.get("payload") for row in reversed(events)
                         if str(row.get("type") or "") == "session/attribution"), None)
     if start == 0 and total > len(events):
@@ -228,7 +224,6 @@ def session_audit(session_id: str, _sess: dict = Depends(current_session)):
 
 @router.get("/sessions/{session_id:path}/locator-chain")
 def session_locator_chain(session_id: str, _sess: dict = Depends(current_session)):
-    """Read-only chain hit/miss/ambiguous/skip for Workbench. Does not change execution."""
     from collections import Counter
 
     from mino_nexus.records.eventlog.writer import get_meta, read_events

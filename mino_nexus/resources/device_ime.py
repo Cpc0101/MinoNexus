@@ -1,4 +1,3 @@
-"""经 Scout 切换 Android 默认输入法（Nexus 不直连 adb）。"""
 from __future__ import annotations
 
 import inspect
@@ -29,7 +28,6 @@ async def ensure_adb_keyboard(sn: str) -> dict[str, Any]:
 
 
 async def restore_system_input_method(sn: str) -> dict[str, Any]:
-    """经 Scout 关闭 ADB Keyboard，恢复其它已启用输入法。"""
     return await _dispatch_set_input_method(sn, ime="system")
 
 

@@ -1,4 +1,3 @@
-"""一句话 → assistant-route → 工具 → 卡片。结果先行，追问可续接。"""
 from __future__ import annotations
 
 import json
@@ -165,7 +164,6 @@ def handle_utterance(
     target = named_target(text)
     if target:
         messages.append({"role": "system", "content": json.dumps({"execution_target": target}, ensure_ascii=False)})
-    # 查询轮数不代表任务复杂度；按墙钟预算和相同查询无新结果判断。
     seen: dict[str, str] = {}
     runtime_stop = ""
 
@@ -194,7 +192,6 @@ def handle_utterance(
         if remaining <= 0:
             runtime_stop = "deadline"
             break
-        # 模型单次超时服从剩余预算；禁用调用层的隐藏重试。
         model_meta = {**_meta, "call": {**call_config, "timeout_sec": min(float(call_config.get("timeout_sec", 60)), remaining)}}
         from mino_nexus.assistant.agent_task_runtime import current
         from mino_nexus.assistant import agent_tasks
@@ -284,7 +281,6 @@ def handle_utterance(
                 "ms": outcome.elapsed_ms,
                 "args_brief": json.dumps(args, ensure_ascii=False)[:180],
             })
-            # 先保留真实失败/追问；不得用运行预算覆盖它们。
             if outcome.ask or not outcome.ok:
                 answer = outcome.ask or outcome.summary
                 done = True

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic 116/65 resume regression in disposable SQLite; no live QA resources."""
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
@@ -161,7 +160,7 @@ def main():
         rejects(lambda: admission(budgeted, retest), 'retry_budget_exhausted')
         dependency = deepcopy(state)
         dependency['dependencies'] = [{'unit': ids[0], 'status': 'waiting'}]
-        assert admission(dependency, retest)['incremental_rerun']  # Unselected dependency is not a blanket stop.
+        assert admission(dependency, retest)['incremental_rerun']
         dependency['dependencies'] = [{'unit': ids[51], 'status': 'waiting'}]
         rejects(lambda: admission(dependency, retest), 'part_not_ready')
         from mino_nexus.contract.testing_rerun import validate, current_rows
@@ -179,7 +178,7 @@ def main():
         with session_scope() as db:
             db.add(RunAdmission(id='fixture-admission', owner_user_id='fixture-owner', request_id=recipe['client_request_id'], request_digest='fixture', run_id='retest-65'))
         state = fresh()
-        register_task('fixture-owner', retest)  # Same admitted recipe is idempotent.
+        register_task('fixture-owner', retest)
         after = progress(state)
         assert after['testing_closed'] and after['all_verified'] and after['judged'] == 116, after
         combined = after['parts'][0]['receipts']
@@ -191,7 +190,6 @@ def main():
         assert all(state[k] == value for k, value in lock.items())
         stale_base = make_run('stale-base', [ids[51]], recipe=recipe)
         rejects(lambda: admission(state, stale_base), 'original_run_not_settled')
-        # A new full run supersedes the previous incremental lineage, including its root.
         superseded = deepcopy(state)
         superseded['task_contexts']['new-full'] = {**deepcopy(superseded['task_contexts']['original']), 'sequence': 999}
         superseded['testing_run_receipts']['new-full'] = deepcopy(superseded['testing_run_receipts']['original'])
@@ -200,7 +198,6 @@ def main():
         latest = current_rows(superseded, superseded['testing_plan']['parts'][0])
         assert latest['run_id'] == latest['base_full_run_id'] == 'new-full'
         assert all(r['task_id'] == 'new-full' for r in latest['rows'])
-        # A newer unmarked partial is diagnostic, not an overlay of a formal lineage.
         store(make_run('diagnostic-partial', [ids[-1]], {ids[-1]: 'blocked'}))
         state = fresh()
         assert progress(state)['all_verified'] and business_progress(state)['assertions_judged_cases'] == 116
@@ -215,7 +212,6 @@ def main():
         interrupted['testing_run_receipts']['retest-65'][-1]['record_sealed'] = True
         blocked = formal_writebacks(interrupted, native_source, case_id=ids[-1])
         assert len(blocked) == 1 and blocked[0]['verdict'] == 'blocked'
-        # A missing target/input must not become a complete case writeback.
         interrupted['testing_plan']['parts'].append({**deepcopy(interrupted['testing_plan']['parts'][0]), 'part_id': 'other-target',
                                                     'target': {**target, 'environment': 'prod'}})
         interrupted['testing_plan']['scopes'].append({**deepcopy(interrupted['testing_plan']['scopes'][0]), 'target': {**target, 'environment': 'prod'}})
@@ -238,13 +234,11 @@ def main():
         assert business_progress(state)['source_writeback_verified'] == 1
         state['native_writes']['fixture-write']['receipt_set_hash'] = 'old-receipt-set'
         assert business_progress(state)['source_writeback_verified'] == 0
-        # Legacy source bindings can reuse real admitted recipes, not guessed empty data.
         legacy = deepcopy(state); legacy.pop('testing_plan'); legacy.pop('testing_run_receipts')
         legacy_query = execution(legacy, {'section': 'execution', 'rerun_case_ids': [ids[51]], 'rerun_request_id': 'legacy-one'})
         assert legacy_query['next_action']['run']['script_targets'][0]['case_ids'] == [ids[51]]
         unbound = deepcopy(legacy); unbound['task_contexts'] = {}; unbound['execution_receipts'] = {}
         assert execution(unbound, {'section': 'execution', 'rerun_case_ids': [ids[51]], 'rerun_request_id': 'legacy-gap'})['next_action']['reason_code'] == 'legacy_rerun_requires_original_run_recipe'
-        # Independent payment-free case continues while payment-dependent case waits.
         from mino_nexus.contract.case_first import project as attention
         attentive = attention({'expected_units': ['payment', 'independent'], 'attempts': []}, {'next_actions': [
             {'unit': 'payment', 'action': 'wait_dependency', 'stage': 'preparation'},
@@ -260,7 +254,6 @@ def main():
         absent = _supervision({'status': 'running', 'started_at': started, 'last_tool_activity_at': clock.isoformat(), 'questions': []},
             {'workflows': [{'workflow_id': 'f', 'source_status': 'locked', 'coverage': {'expected': 116, 'implemented': 0, 'formal_verified': 0, 'blocked': 0}}]}, clock)
         assert not absent['verdict_stalled'] and absent['verdict_stagnant_seconds'] is None
-        # REGISTER/HEARTBEAT sanitization must retain the public schema before HTTP/MCP projection.
         from mino_nexus.resources.node_registry import sanitize_plugins
         from mino_nexus.api.rRuntime import _plugin_status_row
         capability = {'id': 'plugin.gmail.fetch_otp', 'input_schema': {'type': 'object', 'additionalProperties': False,

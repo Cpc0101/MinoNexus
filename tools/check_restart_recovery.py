@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise startup recovery via the ASGI lifecycle against a disposable data root."""
 import asyncio
 import json
 import os
@@ -179,8 +178,6 @@ def check(root):
     state = agent_tasks.get(owner, "fixture-board")
     assert agent_tasks.mutate(owner, "fixture-board", "heartbeat", {})["revision"] == state["revision"]
 
-    # Hold the scheduler at its startup boundary to read the committed recovery
-    # state before the first worker pulse; no socket or target is created.
     with patch.object(RunReconciler, "start", lambda self: self), TestClient(app):
         try:
             with file_lock(Path(root) / ".nexus-server.lock", blocking=False):

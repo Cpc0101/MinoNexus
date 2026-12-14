@@ -1,4 +1,3 @@
-"""Local and S3 artifacts with SQLite metadata."""
 from __future__ import annotations
 
 import hashlib
@@ -124,7 +123,6 @@ def _remove_stale_pending(db) -> list[str]:
 
 
 def _delete_stale_objects(stale_keys: list[str]):
-    # Never hold the SQLite writer slot during object storage requests.
     for key in stale_keys:
         with suppress(RuntimeError, OSError, ValueError):
             s3_store.delete_object(key)
@@ -142,7 +140,7 @@ def _prune(db, reserve_bytes: int, stale_keys: list[str]) -> dict:
         nonlocal count, freed
         path = resolve_artifact_path(row)
         path.unlink(missing_ok=True)
-        with suppress(OSError):  # Other artifacts may still occupy the run directory.
+        with suppress(OSError):
             path.parent.rmdir()
         db.execute(text("""
             UPDATE fabric_artifacts SET status='evicted', evicted_at=:now
@@ -220,13 +218,11 @@ def _save_local(artifact, stream):
     with _LOCK:
         if size > _max_bytes():
             raise ValueError("Artifact exceeds local storage quota")
-        # Commit evictions separately so a failed copy cannot resurrect unlinked rows.
         created = False
         try:
             while True:
                 reservation = prune_local_artifacts(reserve_bytes=size)
                 with session_scope(immediate=True) as db:
-                    # Retry if another worker consumed the space between transactions.
                     if _used(db) + size > reservation["max_bytes"]:
                         continue
                     path.parent.mkdir(parents=True, exist_ok=True)

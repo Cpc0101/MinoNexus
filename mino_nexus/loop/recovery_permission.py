@@ -1,4 +1,3 @@
-"""系统权限弹窗：优先点「使用时允许」类；其次点厂商 grant 文案；不点拒绝/不允许。"""
 from __future__ import annotations
 
 import re
@@ -48,7 +47,6 @@ def pick_permission_allow_text(
     hierarchy_nodes: list[dict[str, Any]] | None = None,
     match_reasons: list[str] | None = None,
 ) -> Optional[str]:
-    """从 match reasons / 屏上 OCR / hierarchy 挑最可信的一条 allow 文案。"""
     candidates: list[str] = []
     for r in match_reasons or []:
         text = str(r or "")
@@ -86,7 +84,6 @@ def pick_permission_grant_text(
     hierarchy_nodes: list[dict[str, Any]] | None = None,
     match_reasons: list[str] | None = None,
 ) -> Optional[str]:
-    """Allow 正则未命中时，匹配厂商 grant 类按钮（含「使用应用时」等）。"""
     pool: list[str] = []
     for r in match_reasons or []:
         text = str(r or "")
@@ -130,7 +127,6 @@ def pick_permission_tap_for_grant(
     hierarchy_nodes: list[dict[str, Any]] | None = None,
     match_reasons: list[str] | None = None,
 ) -> tuple[Optional[str], str]:
-    """返回 (tap_text, kind) kind ∈ allow|grant|''。"""
     allow = pick_permission_allow_text(
         screen_texts=screen_texts,
         hierarchy_nodes=hierarchy_nodes,
@@ -151,7 +147,6 @@ def pick_permission_tap_for_grant(
 def permission_choice_dialog_present(
     hierarchy_nodes: list[dict[str, Any]] | None = None,
 ) -> bool:
-    """同时有「使用时允许」和「拒绝」才算系统权限二选一，避免误点页面里的允许。"""
     allow, _kind = pick_permission_tap_for_grant(hierarchy_nodes=hierarchy_nodes)
     if not allow:
         return False
@@ -168,7 +163,6 @@ def pick_permission_dismiss_text(
     *,
     hierarchy_nodes: list[dict[str, Any]] | None = None,
 ) -> Optional[str]:
-    """仅用于非权限挡屏的「取消/关闭」，绝不返回拒绝/不允许。"""
     pool = [n for n in (hierarchy_nodes or []) if isinstance(n, dict)]
     found: list[str] = []
     for node in pool:
@@ -192,13 +186,6 @@ def pick_permission_dismiss_text(
 
 
 def system_dialog_present(hierarchy_nodes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """结构上确认前台是 Android 系统弹窗（权限 / 安装器 / 选择器）。
-
-    与 ``permission_choice_dialog_present`` 的区别：不要求「允许 + 拒绝」同时可见，
-    也不要求有等待回看的业务动作。只要有系统弹窗宿主包名 + 至少一个可点选择，
-    就认定是系统弹窗 —— 这类挡屏应该由 ``fb.global.system_dialog`` 处理，
-    而不是判成「异应用」把截图扣掉（cr-a390541e5dd2 的 214/226/233）。
-    """
     from mino_nexus.navigation.atlas.nav_target_scope import is_system_dialog_pkg
 
     owners = ("com.android.permissioncontroller", "com.google.android.permissioncontroller",
@@ -225,19 +212,12 @@ def system_dialog_present(hierarchy_nodes: list[dict[str, Any]] | None = None) -
 
 
 def system_dialog_block_id(ctx: Any) -> str:
-    """编译期定好的系统弹窗处置块（allow / deny），缺省按允许。"""
     scene = getattr(ctx, "case_scene", None) or {}
     block = str(scene.get("system_dialog_block_id") or "").strip() if isinstance(scene, dict) else ""
     return block or "fb.global.system_dialog"
 
 
 def _dialog_button_bounds(nodes: list[dict[str, Any]]) -> dict[str, Any]:
-    """从系统弹窗结构里挑「允许」类按钮，返回它的 bounds 与文案。
-
-    块里的 ``tap_element`` 走结构锚点（DOM），厂商文案和资源 id 一变就整块失败；
-    而节点本身带 bounds —— 按 bounds 点中心是不需要猜的确定性动作。
-    优先级：允许类文案 > 任意可点且非拒绝文案 > 无。
-    """
     best: tuple[int, dict[str, Any]] = (-1, {})
     for node in nodes:
         if not isinstance(node, dict):
@@ -269,7 +249,6 @@ def _dialog_button_bounds(nodes: list[dict[str, Any]]) -> dict[str, Any]:
 
 def tap_dialog_button(router: Any, ctx: Any, info: dict[str, Any], *, writer: Any = None,
                       shot: Any = None) -> dict[str, Any]:
-    """按 bounds 点系统弹窗里的允许按钮（块的 DOM 锚点失败时的确定性兜底）。"""
     nodes = [n for n in (getattr(ctx, "nav_hierarchy_nodes", None) or [])
              if isinstance(n, dict) and n.get("visible", True) and not n.get("cross_origin")]
     host = str(info.get("package") or "")
@@ -282,8 +261,6 @@ def tap_dialog_button(router: Any, ctx: Any, info: dict[str, Any], *, writer: An
     height = int(getattr(shot, "height", 0) or getattr(ctx, "screen_height", 0) or 0)
     left, top, right, bottom = pick["bounds"]
     if width <= 0 or height <= 0:
-        # 没有真实画面尺寸就不能自己编：按 bounds 反推会把相对坐标算偏
-        # （cr-d1189fc4ddcf 用 1078×2084 当屏宽高，点出来的 y=964 实际落到 2514px）。
         return {"ok": False, "reason": "screen_size_unknown", "bounds": pick["bounds"]}
     x_param = {"x": int(round(((left + right) / 2.0) / width * 1000)),
                "y": int(round(((top + bottom) / 2.0) / height * 1000))}
@@ -295,8 +272,6 @@ def tap_dialog_button(router: Any, ctx: Any, info: dict[str, Any], *, writer: An
         params={**x_param, "point_policy": "coordinate", "package": str(getattr(ctx, "target_package", "") or "")},
         ai_reasoning="系统弹窗按节点 bounds 点允许", label="点系统弹窗允许",
     )
-    # 这一拍必须走坐标：DOM 方案会把 x/y 抹掉并改回 node 锚点，
-    # Scout 于是回「DOM 点击锚点未命中，不用坐标兜底」，坐标就成了死参数。
     prev_scheme = getattr(ctx, "action_scheme", None)
     prev_obs = getattr(ctx, "observation_mode", None)
     try:
@@ -332,12 +307,6 @@ def tap_dialog_button(router: Any, ctx: Any, info: dict[str, Any], *, writer: An
 def try_handle_system_dialog(
     router: Any, ctx: Any, cursor: Any, *, turn_seq: int, writer: Any = None, shot: Any = None,
 ) -> Optional[dict[str, Any]]:
-    """系统弹窗直接走 ``fb.global.system_dialog`` 逻辑块。
-
-    不依赖「业务动作待回看」，也不让模型看着一张被扣掉的截图猜：
-    当前结构能确认是系统弹窗，就派块（点允许/拒绝 → 确认 → 核验），
-    本回合按 defer 结束，下一回合重新观察。
-    """
     from mino_nexus.action_space.scheme import action_scheme
     from mino_nexus.contract.execution.ui import UiChannel, ui_channel_from_ctx
 
@@ -362,8 +331,6 @@ def try_handle_system_dialog(
                     target_package=str(getattr(ctx, "target_package", "") or ""))
     ok = bool(out.get("ok"))
     if not ok:
-        # 块的允许步骤走 DOM 锚点，厂商文案/资源 id 一变就整块失败；
-        # 结构里已经有按钮 bounds，按中心点点一次是确定的，不需要模型或猜测。
         fb = tap_dialog_button(router, ctx, info, writer=writer, shot=shot)
         if fb.get("ok"):
             ok = True
@@ -382,7 +349,6 @@ def try_handle_system_dialog(
 def try_recover_pending_system_permission(
     router: Any, ctx: Any, cursor: Any, *, turn_seq: int, writer: Any = None,
 ) -> Optional[dict[str, Any]]:
-    """业务动作待回看时先处理明确的 Android 系统权限，不裁定原业务动作。"""
     from mino_nexus.action_space.scheme import action_scheme
     from mino_nexus.contract.execution.ui import UiChannel, ui_channel_from_ctx
 
@@ -407,7 +373,6 @@ def try_recover_pending_system_permission(
     evidence = collect_evidence(ctx, router, target_package=str(getattr(ctx, "target_package", "") or ""))
     if evidence.target_alive != "yes" or evidence.foreground_pkg not in owners:
         return None
-    # 同一权限提示仅派发一次；不因状态不明重放点击，也不无限循环处理新权限。
     attempts = getattr(cursor, "system_permission_recovery_attempts", None)
     if not isinstance(attempts, dict):
         attempts = {}

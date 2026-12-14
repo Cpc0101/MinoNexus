@@ -1,7 +1,3 @@
-"""MCP OAuth 2.1：动态客户端、一次性授权码、轮换的访问令牌和刷新令牌。
-
-只存哈希。明文只在签发响应里出现一次。
-"""
 from sqlalchemy import Boolean, Column, Integer, String, Text
 
 from mino_nexus.core.database import Base
@@ -20,7 +16,6 @@ class OauthClient(Base):
 
 
 class OauthRequest(Base):
-    """浏览器同意之前的授权事务。txn 本身是密钥。"""
 
     __tablename__ = "oauth_requests"
 
@@ -74,7 +69,6 @@ class OauthToken(Base):
 
 
 class OauthRefreshRotation(Base):
-    """Temporary hash-only binding of a predecessor to its committed successors."""
 
     __tablename__ = "oauth_refresh_rotations"
 

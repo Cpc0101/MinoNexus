@@ -1,4 +1,3 @@
-"""Account-scoped asynchronous CLI installation, with durable uncertain dispatch."""
 from __future__ import annotations
 
 import asyncio
@@ -172,8 +171,6 @@ async def submit(node_id, user_id, operation_id, tool_id, action):
             raw = await _rpc(live, 'node.tool_task_get', {'task_id': task['task_id']})
             if raw.get('task') is not None:
                 return await asyncio.to_thread(_save, task, raw['task'])
-            # Only an explicit repeat POST, a definite not-found receipt, and the
-            # same authenticated Scout process may dispatch the SAME task again.
             if not generation or generation != live.scout_process_generation:
                 return await asyncio.to_thread(_uncertain, task, '节点进程身份已变化；原安装结果仍需核对')
         current = await asyncio.to_thread(_live, node_id, user_id)
@@ -205,7 +202,6 @@ def note_progress(node_id, user_id, progress):
         progress_tool = progress.get('id') if progress.get('class') == 'tool' else f"{progress.get('class')}.{progress.get('id')}"
         if row.tool_id != progress_tool:
             return
-        # Progress is not an authoritative final receipt, even at 100%.
         row.snapshot = {k: progress[k] for k in ('stage', 'label', 'percent', 'bytes_received', 'bytes_total') if k in progress}
         row.updated_at = time.time()
 

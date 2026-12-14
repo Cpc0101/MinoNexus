@@ -1,8 +1,3 @@
-"""API/助手 token 解析端口。
-
-`platform.session_auth` 需要识别助手 token，但不该 import 助手域。
-助手在 import 时注册解析器；返回 None 表示"不是助手 token"，继续走普通会话。
-"""
 from __future__ import annotations
 
 from typing import Any, Callable

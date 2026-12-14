@@ -1,4 +1,3 @@
-"""整词对照里程碑上的 match / exclude。文案在逻辑块步骤里，不在本文件。"""
 from __future__ import annotations
 
 import re
@@ -64,7 +63,7 @@ def _match_phrases(row: dict[str, Any], nodes: list[dict[str, Any]] | None, fact
         if not text:
             continue
         if cond != "otp_filled" or not otp_ok:
-            continue  # Unknown conditions must not silently become unconditional matches.
+            continue
         if text not in phrases:
             phrases.append(text)
     return phrases
@@ -76,7 +75,6 @@ def classify_label(
     nodes: list[dict[str, Any]] | None = None,
     *, facts: frozenset[str] | set[str] = frozenset(),
 ) -> tuple[str, str]:
-    """返回 (match|exclude|none, 命中的表面形式)。排除优先于可点。"""
     if not str(label or "").strip():
         return "none", ""
     excluded = _listed(label, _phrases(row, "exclude"))
@@ -102,7 +100,6 @@ def classify_node(
     row: dict[str, Any],
     nodes: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str]:
-    """节点上任一字符串命中排除则排除；否则任一命中可点则算可点。"""
     verdict = "none"
     hit = ""
     for label in node_labels(node):

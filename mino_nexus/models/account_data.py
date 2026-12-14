@@ -1,4 +1,3 @@
-"""Lightweight account object memory and requested input descriptions."""
 from sqlalchemy import Column, String, Text, Integer
 from sqlalchemy.types import JSON
 from mino_nexus.core.database import Base

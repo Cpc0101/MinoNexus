@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Bounded renewal and independent board heartbeat with disposable SQLite."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import os
@@ -178,7 +177,7 @@ def check_busy_and_unknown(seed, read):
             legacy_guard()
             deadline = read(request)[2]
             connection.execute("BEGIN IMMEDIATE")
-            time.sleep(.45)  # First scheduled renew and short busy budget have elapsed.
+            time.sleep(.45)
             assert read(request)[2] == deadline and not request["reason"]
             connection.rollback()
             until(lambda: read(request)[2] > deadline)

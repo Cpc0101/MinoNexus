@@ -1,4 +1,3 @@
-"""兼容转发：场景判定已下沉到 resources.session.scene_gate（资源域要用）。"""
 from mino_nexus.resources.session.scene_gate import *  # noqa: F401,F403,E402
 from mino_nexus.resources.session.scene_gate import (  # noqa: F401,E402
     case_scene_reference,

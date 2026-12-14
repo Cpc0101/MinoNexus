@@ -1,4 +1,3 @@
-"""Versioned quality assets shared through project membership."""
 from typing import Any, Annotated, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response

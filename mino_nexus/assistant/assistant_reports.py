@@ -1,4 +1,3 @@
-"""IM 报告链接仅指向 Workbench 的登录保护详情页。"""
 from __future__ import annotations
 
 import os

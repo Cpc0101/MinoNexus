@@ -1,7 +1,3 @@
-"""协议勾选：只认几何/控件结构，不猜 App 文案。
-
-长文案左侧的小可勾选控件 = 同意框。点文案本身通常不会勾上。
-"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -95,7 +91,6 @@ def _control_left_of_label(ctrl: dict[str, Any], label: dict[str, Any]) -> bool:
 def find_consent_control(
     nodes: list[dict[str, Any]], *, require_unique: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """长文案左侧的小方框。已勾选则仍返回该控件（调用方决定是否跳过）。"""
     pool = [n for n in (nodes or []) if isinstance(n, dict)
             and n.get("visible", True) and n.get("enabled", True) and not n.get("cross_origin")]
     if not pool:
@@ -180,7 +175,6 @@ def _hit_node(params: dict[str, Any], nodes: list[dict[str, Any]]) -> Optional[d
                 return None
         else:
             return None
-    # 千分比坐标不在这里换算；仅像素点落在 bounds 内才认。
     if x <= 1000 and y <= 1000:
         return None
     for node in nodes or []:
@@ -196,7 +190,6 @@ def retarget_tap_to_consent_control(
     params: dict[str, Any],
     nodes: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """若点击目标是长文案标签，改落到左侧小勾选框。已有精确小控件则不改。"""
     out = dict(params or {})
     pool = [n for n in (nodes or []) if isinstance(n, dict)]
     if not pool:

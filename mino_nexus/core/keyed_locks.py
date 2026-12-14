@@ -1,4 +1,3 @@
-"""Reuse a lock for a key while any borrower still holds a strong reference."""
 from threading import Lock, RLock
 from weakref import WeakValueDictionary
 

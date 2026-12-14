@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Concurrent auth transactions on disposable SQLite; no server, SMTP, or existing DB."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -33,7 +32,7 @@ def check():
     from mino_nexus.platform import auth_store as auth, settings_store
 
     initialize_current_schema(database.engine, database.Base.metadata)
-    database._ready = True  # The empty, disposable database does not need business bootstrap.
+    database._ready = True
     with (patch.dict(os.environ, {'MINO_BOOTSTRAP_PASSWORD': PASSWORD}), ThreadPoolExecutor(max_workers=5) as pool):
         seeds = [pool.submit(auth.ensure_seed_users) for _ in range(5)]
         for seed in seeds:

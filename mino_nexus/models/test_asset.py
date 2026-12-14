@@ -1,4 +1,3 @@
-"""Immutable logical asset versions; no binary contents or temporary URLs."""
 from sqlalchemy import Column, String, Integer
 from sqlalchemy.types import JSON
 from mino_nexus.core.database import Base

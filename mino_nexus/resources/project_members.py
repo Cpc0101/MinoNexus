@@ -1,4 +1,3 @@
-"""Project membership: shared project data, personal execution nodes."""
 from __future__ import annotations
 import re
 import time
@@ -43,7 +42,6 @@ def visible_project_ids(sess: dict[str, Any]) -> set[str]:
 
 
 def _timestamp_ms(value: Any) -> int:
-    """API 时间戳统一为毫秒；兼容早期以秒存储的项目创建时间。"""
     try:
         timestamp = int(value or 0)
     except (TypeError, ValueError):

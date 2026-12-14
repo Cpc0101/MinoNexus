@@ -21,7 +21,6 @@ services:
       MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE: /run/secrets/credential-master.key
       MINO_S3_ENV_FILE: /run/secrets/cos-artifacts.env
       CCG_FABRIC_ENV_FILE: /run/secrets/ccg-fabric.env
-      # Optional CCG Fabric delegation & S3/COS artifact storage + local quota guards.
       CCG_FABRIC_URL: ${CCG_FABRIC_URL:-}
       CCG_FABRIC_TOKEN: ${CCG_FABRIC_TOKEN:-}
       CCG_FABRIC_E2EE_DEVICE_ID: ${CCG_FABRIC_E2EE_DEVICE_ID:-}
@@ -39,7 +38,6 @@ services:
       MINO_S3_PREFIX: ${MINO_S3_PREFIX:-fabric-artifacts}
       MINO_S3_PATH_STYLE: ${MINO_S3_PATH_STYLE:-}
       MINO_S3_PRESIGN_TTL: ${MINO_S3_PRESIGN_TTL:-600}
-      # Trust forwarded scheme only from explicitly configured reverse-proxy IPs.
       FORWARDED_ALLOW_IPS: ${MINO_PROXY_IPS:-127.0.0.1}
     restart: unless-stopped
     stop_grace_period: 60s

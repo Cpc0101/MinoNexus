@@ -1,8 +1,3 @@
-"""用例执行的定位链：按平台策略解析当前 hierarchy，只接受唯一命中。
-
-模型规划不在这里。0 命中或消歧后仍不唯一，返回 miss/ambiguous，由调用方去兜底。
-miss 不是用例失败。android / web / mac / win 都先走结构链；树空或 0 命中才 miss，由调用方看图兜底。
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -383,7 +378,6 @@ def attach_to_row(
     app_id: str = "",
     ctx: Any = None,
 ) -> dict[str, Any]:
-    """Compile a chain onto a milestone/plan row. Empty chain is left unset."""
     if not isinstance(row, dict):
         return {}
     plat = str(platform or platform_of(ctx, row) or "")
@@ -427,7 +421,6 @@ def stamp_runtime(ctx: Any, writer: Any = None) -> None:
         try:
             ctx.locator_chain = "on" if enabled else "off"
         except AttributeError:
-            # 第三方/测试 stub 可能没有该 slot；开关仍可由 case/meta 读取。
             pass
     if writer is None:
         return

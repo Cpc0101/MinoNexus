@@ -1,4 +1,3 @@
-"""文档库：上传 PDF/Markdown、全文检索。"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -172,7 +171,6 @@ def extract_doc_knowledge(
     project_id: str = "",
     _sess: dict = Depends(current_session),
 ):
-    """DOC_LEARN：从文档分片抽取执行知识条（review_status=pending）。"""
     aid = str(app_id or "").strip()
     if not aid:
         meta = ds.get_source(source_id)

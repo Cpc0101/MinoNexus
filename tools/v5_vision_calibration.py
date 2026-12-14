@@ -1,8 +1,3 @@
-"""Offline legal-image calibration using the existing assert_visual verifier.
-
-No device calls, recovery or fabricated labels. Outputs are evaluation artifacts,
-not a replacement business configuration store.
-"""
 from __future__ import annotations
 
 import argparse
@@ -100,7 +95,6 @@ def main():
                 row['prediction'] = 'insufficient' if result.parse_warnings or result.error_kind else 'pass' if result.passed else 'fail'
                 row['verifier_build'] = 'assert-vision-existing-v1'
                 row['verifier_output'] = {'confidence': result.confidence, 'warnings': result.parse_warnings}
-                # Keep actual model/prompt versions when supplied by the verifier.
                 raw = result.raw_llm or {}
                 row['model_evidence'] = {'meta': raw.get('meta', {}), 'prompt_version': raw.get('prompt_version'), 'prompt_sha': raw.get('prompt_sha')}
     args.output.parent.mkdir(parents=True, exist_ok=True)

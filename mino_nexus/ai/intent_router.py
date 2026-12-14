@@ -1,14 +1,3 @@
-"""类型化意图判断：用仓库现有 LLM/VLM 顶替 Jev / Laya 的 choice / noul / score。
-
-规划原意是接 TypeSafe Jev 或自托管 Laya（``POST /v1/systemone``）。本仓不引入新的
-模型运行时，也不做本地决策模型（AGENTS.md §1），所以这里只保留同一套线协议语义：
-
-- 输入：问题 + ≤20 个候选 + 界面上下文（可选截图）；
-- 输出：``{"choice": 候选 id | "noul", "score": 0..1, "reason": 短句}``；
-- 两级分流：先选域（认证/电商/社交/社区/银行/通用），再选意图。
-
-判断归模型，展开与派发归程序（``loop/event_interpreter.py``）。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -35,7 +24,6 @@ def _parse_choice(payload: dict[str, Any] | None, allowed: set[str]) -> dict[str
         return {"schema": SCHEMA, "choice": "noul", "score": _norm_score(payload.get("score")),
                 "reason": str(payload.get("reason") or "")[:240]}
     if choice not in allowed:
-        # 模型返回了不在候选里的 id：不猜，按 noul 处理并保留原值供排查。
         return {"schema": SCHEMA, "choice": "noul", "score": 0.0,
                 "reason": "invalid_choice:" + choice[:80]}
     return {"schema": SCHEMA, "choice": choice, "score": _norm_score(payload.get("score")),
@@ -101,7 +89,6 @@ def _ask(*, question: str, options: list[dict[str, Any]], context: str = "", dom
 def choose(*, question: str, options: list[dict[str, Any]], context: str = "", domain: str = "",
            image_base64: str = "", image_mime: str = "image/jpeg",
            provider: dict[str, Any] | None = None) -> dict[str, Any]:
-    """单层选择：候选 ≤20。没有 provider 时返回结构化失败，不伪造答案。"""
     choice, meta = _ask(question=question, options=options, context=context, domain=domain,
                         image_base64=image_base64, image_mime=image_mime, provider=provider)
     if choice is None:
@@ -123,7 +110,6 @@ def choose_domain(*, question: str, context: str = "", provider: dict[str, Any] 
 def choose_intent(*, question: str, context: str = "", app_id: str = "", domain: str = "",
                   image_base64: str = "", image_mime: str = "image/jpeg",
                   provider: dict[str, Any] | None = None) -> dict[str, Any]:
-    """两级分流：先域再意图；调用方已指定 domain 时只做第二级。"""
     from mino_nexus.knowledge.intent_graph import intent_options
 
     dom = str(domain or "").strip()
@@ -146,7 +132,6 @@ def choose_intent(*, question: str, context: str = "", app_id: str = "", domain:
 def score_screen(*, question: str, context: str = "", app_id: str = "", domain: str = "",
                  image_base64: str = "", image_mime: str = "image/jpeg",
                  provider: dict[str, Any] | None = None) -> dict[str, Any]:
-    """VLM 版：带截图做同一套类型化选择；没有图时退化为文本选择。"""
     return choose_intent(question=question, context=context, app_id=app_id, domain=domain,
                          image_base64=image_base64, image_mime=image_mime, provider=provider)
 

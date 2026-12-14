@@ -1,4 +1,3 @@
-"""tap_element 参数补全：底栏槽位 / 双锚点 / 步骤引号文案（无文案控件也能落到 x/y）。"""
 from __future__ import annotations
 
 import re
@@ -153,7 +152,6 @@ def enrich_tap_params(
     hint: str = "",
     extra_nodes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """发 EXECUTE 前补 selector / target / x,y。已有坐标不覆盖。"""
     out = dict(params or {})
     pool: list[dict[str, Any]] = [n for n in (nodes or []) if isinstance(n, dict)]
     for node in extra_nodes or []:

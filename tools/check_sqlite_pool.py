@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable SQLite pool, nested business operations and shutdown checks."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -43,7 +42,6 @@ def check_pool():
             trace.append(statements)
             self.set_trace_callback(statements.append)
 
-    # A new independent database starts in the default rollback journal mode.
     with tempfile.TemporaryDirectory(prefix='nexus-pool-pragmas-') as folder:
         with (patch.object(database, 'data_dir', return_value=Path(folder)),
               patch.object(sqlite_writer_observation, 'configured_factory', return_value=TracedConnection)):
@@ -73,7 +71,7 @@ def check_pool():
                     assert 0.18 <= workers.submit(exhaust).result(3) < 2.0
                     assert engine.pool.checkedout() == 3 and len(trace) == 3
                     held[0].exec_driver_sql('INSERT INTO fixture VALUES (1)')
-                    held[0].close()  # Reset on return rolls back its abandoned transaction.
+                    held[0].close()
 
                     def reuse():
                         with engine.begin() as db:
@@ -137,7 +135,6 @@ def check_nested_paths():
                 assert task['app_name'] == 'pool fixture' and f'/projects/{project}/apps/{app}/tasks/run' in task['report_url']
             CHECKS.append('requirement_materialization_and_task_readback_reuse_session')
 
-            # ID collision checks also see the uncommitted case inserted earlier in this import.
             candidates = iter(('reserved-id', 'source-a', 'source-a', 'source-b'))
             real_prefixed = ids.prefixed
 
@@ -154,7 +151,6 @@ def check_nested_paths():
                 assert case_store.get_case(project, 'source-a')['expected_raw'] == 'Shown'
             CHECKS.append('source_import_reuses_transaction_and_sees_uncommitted_case_ids')
 
-            # More incoming workers than connections; each business operation needs only one lease.
             pending = threading.Barrier(6)
 
             def update(number):

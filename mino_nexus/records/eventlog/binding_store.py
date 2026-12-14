@@ -1,4 +1,3 @@
-"""V5 binding persistence rules over the existing atomic session transaction."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -23,7 +22,6 @@ def _merge(old, patch):
 
 
 def merge_context(current, patch):
-    """Deep merge shared context, preserving the immutable attempt binding."""
     from mino_nexus.contract.binding import validate_binding
     if current is None:
         current = {}
@@ -45,7 +43,6 @@ def merge_context(current, patch):
 
 
 def binding_batch(current, patch, records):
-    """Called under BEGIN IMMEDIATE; event + binding commit or roll back together."""
     context_patch = patch.get("runtime_context")
     if context_patch is None and "runtime_context" not in patch:
         return patch, records, None

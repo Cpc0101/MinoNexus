@@ -1,4 +1,3 @@
-"""用例运行库。任务中心与 GET /case-runner/run 共用，落 app_regression_runs。"""
 from __future__ import annotations
 
 import copy
@@ -57,8 +56,6 @@ def wait_resource_change_since(epoch: int, timeout: float) -> None:
 
 @contextmanager
 def locked():
-    # Every callback acquires its authenticated node fence before the run lock;
-    # session_scope may re-enter the same fence inside the critical section.
     with callback_boundary(), _LOCK:
         yield
 
@@ -76,7 +73,6 @@ _TRIM_SWEEP_LOCK = threading.Lock()
 
 
 def trim_history() -> None:
-    """Advisory bounded cleanup, invoked by the existing policy worker, never put."""
     global _TRIM_NEXT_AT
     if not _TRIM_SWEEP_LOCK.acquire(blocking=False):
         return
@@ -114,15 +110,12 @@ def _retention_refs(conn, ids):
 
 
 def _retention_unresolved(raw, json_kind):
-    # Missing legacy metadata and explicit non-objects are not deletion evidence.
     if json_kind != 'object':
         return True
     try:
         value = json.loads(raw) if isinstance(raw, str) else raw
         if not isinstance(value, dict):
             return True
-        # run_write_safety.merge defines the ledger states; only these terminal
-        # states settle entries. Empty objects contain no recorded write intent.
         return any(not isinstance(entry, dict)
                    or entry.get('state') not in {'settled', 'recovered'}
                    for entry in value.values())
@@ -152,14 +145,12 @@ def _trim_runs(keep: int = _KEEP_RUNS) -> None:
         ids = [str(row[0]) for row in rows if str(row[0]) not in refs and not _retention_unresolved(row[1], row[2])]
         if not ids:
             return
-        # End the read snapshot before taking an independent immediate transaction.
         conn.rollback()
         override_sqlite_busy_timeout(conn, 0)
         conn.commit()
         if not _LOCK.acquire(blocking=False):
             return
         try:
-            # Maintenance must not wait for a writer while holding the run lock.
             conn.execute(text('BEGIN IMMEDIATE'))
             current_extra = int(conn.execute(text('SELECT COUNT(*) FROM app_regression_runs')).scalar() or 0) - int(keep)
             if current_extra <= 0:
@@ -202,7 +193,6 @@ def new_run_id() -> str:
 
 
 def report_run_id(run_id: str, case_id: str, *, sn: str = "", coverage: str = "once") -> str:
-    """Session / stream 主键：有机型绑定时带 sn，避免多机并行写同一条 log。"""
     rid = str(run_id or "").strip()
     cid = str(case_id or "").strip()
     device = str(sn or "").strip()
@@ -213,11 +203,7 @@ def report_run_id(run_id: str, case_id: str, *, sn: str = "", coverage: str = "o
     return f"{rid}::{cid}"
 
 
-
-
-
 def _run_case_meta(raw: dict[str, Any]) -> dict[str, Any]:
-    """任务快照只带跑起来要读的编译结果。操作阶段不再现场编译。"""
     meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
     kept: dict[str, Any] = {}
     plans = meta.get("step_program_keys")
@@ -313,7 +299,6 @@ def put(doc: dict[str, Any], *, cancel_attempts: bool = False) -> dict[str, Any]
 
 
 def _cache_committed_locked(run_id: str, doc: dict) -> None:
-    # Terminal receipts and verdicts remain in SQLite; only active documents need an overlay.
     if task_is_live(doc):
         _LIVE[run_id] = doc
     else:
@@ -321,7 +306,6 @@ def _cache_committed_locked(run_id: str, doc: dict) -> None:
 
 
 def wait_for_resource_group(run_id: str, group: str, *, wait=True) -> dict[str, Any] | None:
-    """Claim a queued group without changing its task or execution unit identity."""
     from mino_nexus.resources.run_budget import remaining
     from mino_nexus.resources.queue_deadline import expired, wait_seconds
 
@@ -381,7 +365,6 @@ def release_finished_resource_group(run_id: str, group: str) -> None:
 
 
 def invalidate_cached_run(run_id: str) -> None:
-    """Discard a live overlay after direct DB commits or a new reconciliation claim."""
     with locked():
         _LIVE.pop(run_id, None)
 
@@ -401,7 +384,6 @@ def get(run_id: str) -> Optional[dict[str, Any]]:
 
 
 def get_persisted(db, run_id: str, *, owner_user_id: str) -> Optional[dict[str, Any]]:
-    """Read a committed task within the caller's DB snapshot, without a cache lock."""
     from mino_nexus.models.run import AppRegressionRun
 
     row = db.get(AppRegressionRun, str(run_id or "").strip())
@@ -447,9 +429,6 @@ def list_runs(
 
 
 def _task_summaries(app_id: str, status: str, limit: int, offset: int) -> list[dict[str, Any]]:
-    # Select one owned page before loading payloads. Use the same projection as
-    # task detail so cancellation, requested scope and late record availability
-    # cannot disappear from summary=true; this does not read any Scout evidence.
     rows = _fetch_payloads(limit=limit, offset=offset, app_id=app_id, status=status)
     return [to_task_json(row, include_cases=False) for row in rows]
 
@@ -503,7 +482,6 @@ def _run_matches_sn(row: dict[str, Any], sn: str) -> bool:
 
 
 def running_index() -> dict[str, list[str]]:
-    """Read all running reservations, including cold rows absent from the live overlay."""
     from sqlalchemy import select
 
     from mino_nexus.core.database import ensure_db, session_scope
@@ -527,7 +505,6 @@ def running_index() -> dict[str, list[str]]:
 
 
 def running_run_ids_for_sn(sn: str, *, limit: int = 400) -> list[str]:
-    """Nexus 侧在途任务（不依赖 Scout active_runs 上报）。"""
     want = str(sn or "").strip()
     if not want:
         return []
@@ -565,7 +542,6 @@ def cancel_requested(run_id: str) -> bool:
 
 
 def task_cancelled(run_id: str) -> bool:
-    """用户取消或任务已非 running：agent / RouterProxy / DisplayGuard 应立刻停调度。"""
     rid = str(run_id or "").strip()
     if not rid:
         return False
@@ -583,7 +559,6 @@ def clear_cancel(run_id: str) -> None:
 
 
 def cancel_run(run_id: str, *, reason: str = "已取消", release: bool = True) -> dict[str, Any]:
-    """Persist cancel intent or close a run with no admitted Scout attempts."""
 
     with locked():
         return _cancel_run_locked(run_id, reason=reason, release=release)
@@ -633,7 +608,6 @@ def _cancel_run_locked(run_id: str, *, reason: str, release: bool) -> dict[str, 
 
 
 def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断", run_id: str = "") -> list[str]:
-    """Keep completed units; recover only units that never started."""
     done: list[str] = []
     seen: set[str] = set()
     from mino_nexus.platform.identity import execution_user
@@ -655,7 +629,6 @@ def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断",
                 rid = str(row["run_id"])
                 from mino_nexus.casework.worker_checkpoint import current
                 if current(row):
-                    # New coordinators recover inside the owned_job gate, not here.
                     done.append(rid)
                     continue
                 if rid in seen:
@@ -667,7 +640,6 @@ def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断",
                 from mino_nexus.resources.scout_record_store import for_task
                 records = {record["session_id"] for record in for_task(rid)}
                 if records and "resource_queue" not in row:
-                    # The independent Scout worker and its receipt survive this server restart.
                     continue
                 resumable = False
                 for case in row.get("cases") or []:
@@ -680,19 +652,16 @@ def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断",
                     if (prior == "pending" and row.get("owner_user_id") and case.get("dynamic_account_retry")
                             and any(entry.get("mode") == "bundle" and entry.get("state") in {"waiting", "expired"}
                                     and case.get("sn") in entry.get("sns", []) for entry in entries)):
-                        # The queue worker owns both admission deadlines, including time spent offline.
                         resumable = True
                         continue
                     if prior == "pending" and case.get("dynamic_account_retry") and any(
                             entry.get("state") == "reserved" and (entry.get("bundle_claim") or {}).get("execution_unit_id")
                             == case.get("execution_unit_id") for entry in entries):
-                        # A claim that failed the atomic no-dispatch check is not an unstarted queue entry.
                         prior = "running"
                     from mino_nexus.resources.queue_deadline import expired
                     if prior == "pending" and row.get("owner_user_id") and isinstance(queue, dict) and any(
                             case.get("sn") in entry["sns"] and (entry["state"] == "expired"
                                 or (entry["state"] == "waiting" and expired(row, entry))) for entry in queue.values()):
-                        # Resume the queue worker to project the persisted admission timeout, never replay.
                         resumable = True
                         continue
                     waiting = isinstance(queue, dict) and any(
@@ -704,8 +673,6 @@ def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断",
                         resumable = True
                         continue
                     if prior == "pending" and case.get("script_path"):
-                        # Pending status/budget without a queue or original
-                        # admission checkpoint is not a durable no-send proof.
                         prior = "running"
                     if prior in {"pending", "queued", "running"}:
                         case.update(status="blocked", reason_code="nexus_restarted",
@@ -729,7 +696,6 @@ def reconcile_stale_running_runs(*, reason: str = "Nexus 重启，任务中断",
 
 def patch_case(run_id: str, case_id: str, *, target_sn: str | None = None,
                execution_unit_id: str = "", **fields: Any) -> dict[str, Any]:
-    """Select the exact execution unit; never update the first duplicate case."""
     with locked():
         rows = _fetch_payloads(limit=1, run_id=run_id)
         doc = copy.deepcopy(rows[0]) if rows else None
@@ -745,7 +711,7 @@ def patch_case(run_id: str, case_id: str, *, target_sn: str | None = None,
             raise ValueError("execution_unit_ambiguous" if matches else "execution_unit_not_found")
         if (fields.get("record_source") == "scout" and matches[0].get("session_id") == fields.get("session_id")
                 and int(matches[0].get("summary_version") or 0) > int(fields.get("summary_version") or 0)):
-            return doc  # A delayed projection cannot regress a newer durable summary.
+            return doc
         changes = {k: v for k, v in fields.items() if v is not None or k in {"command", "active_command"}}
         if all(k in matches[0] and matches[0][k] == v for k, v in changes.items()):
             _cache_committed_locked(run_id, copy.deepcopy(doc))
@@ -755,7 +721,6 @@ def patch_case(run_id: str, case_id: str, *, target_sn: str | None = None,
 
 
 def refresh_scout_case(record: dict[str, Any], **fields: Any) -> dict[str, Any]:
-    """Refresh a closed task's exact terminal attempt without reopening its verdict."""
     from sqlalchemy import text
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.run import AppRegressionRun
@@ -815,7 +780,6 @@ def refresh_scout_case(record: dict[str, Any], **fields: Any) -> dict[str, Any]:
                     "execution_unit_id": str(case.get("execution_unit_id") or ""),
                     "reason_code": "write_outcome_unknown", "stop_confirmed": False,
                 })
-            # No admission, resource release, status recomputation, or finish timestamp change.
             run.payload = copy.deepcopy(doc)
         _cache_committed_locked(record["task_id"], doc)
         from mino_nexus.core.wait_signals import signals
@@ -862,7 +826,6 @@ def _close_open_sessions(doc: dict[str, Any], *, summary: str = "") -> None:
         )
 
 
-
 def finish(run_id: str, *, status: str = "done", error: str = "", reason_code: str = "",
            retired_workers: list[dict[str, Any]] | None = None, release: bool = True,
            terminal_records_confirmed: bool = False) -> dict[str, Any]:
@@ -887,8 +850,6 @@ def _finish_locked(run_id, status, error, reason_code, retired_workers, terminal
         return doc, False
     from mino_nexus.resources.scout_record_store import for_task, release_evidence_confirmed, TERMINAL
     records = for_task(run_id)
-    # A retired worker generation can never report again; its attempt row is
-    # already marked terminal with sealed=false, so it no longer blocks the run.
     retired_ids = {str(item.get("session_id") or "") for item in (retired_workers or [])}
     pending_records = [row for row in records
                        if row["status"] not in TERMINAL and row["session_id"] not in retired_ids]
@@ -896,9 +857,6 @@ def _finish_locked(run_id, status, error, reason_code, retired_workers, terminal
         return _cancel_run_locked(run_id, reason=error or "等待 Scout 确认停止", release=False)["doc"], False
     if retired_workers:
         doc["retired_workers"] = [dict(item) for item in retired_workers]
-    # `terminal_records_confirmed` means every attempt row already carries a sealed
-    # terminal summary: the worker has reported and cannot still be running, so a
-    # missing Web lane receipt only keeps isolation, not the run itself, open.
     if (doc.get("execution_kind") == "debug" and doc.get("cancel_requested")
             and not retired_ids and not terminal_records_confirmed):
         if not records or any(not release_evidence_confirmed(row) for row in records):
@@ -914,7 +872,6 @@ def _finish_locked(run_id, status, error, reason_code, retired_workers, terminal
                 if reason_code:
                     case["reason_code"] = reason_code
     elif status == "failed":
-        # 单条失败不应把队列里未跑条目标成 cancelled；仅收口异常退出时仍挂起的行。
         for case in doc.get("cases") or []:
             if str(case.get("status") or "") in ("pending", "running"):
                 case["status"] = "blocked" if case.get("started_at") else "skipped"
@@ -941,7 +898,6 @@ register_runs(get=get, task_is_live=task_is_live, running_run_ids_for_sn=running
 
 
 def begin_report_generation(run_id: str) -> int:
-    """Reserve a monotonically increasing report publication generation."""
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.core.database import session_scope
     from sqlalchemy import text
@@ -960,7 +916,6 @@ def begin_report_generation(run_id: str) -> int:
 
 
 def patch_report_index(run_id: str, index: dict[str, Any], *, generation: int | None = None, work=None) -> dict[str, Any]:
-    """Only bounded report references may change after a task's verdict is sealed."""
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.core.database import session_scope
     allowed = {"status", "reason_code", "location", "report_id", "task_id", "kind", "allure_version", "sealed",

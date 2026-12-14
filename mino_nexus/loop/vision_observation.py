@@ -1,4 +1,3 @@
-"""按当前 in_progress 里程碑裁剪 hierarchy（P2），减轻显著性偏置。"""
 from __future__ import annotations
 
 import os
@@ -13,7 +12,6 @@ _DEFAULT_MAX_CHARS = 8000
 _DEFAULT_MAX_LINES = 90
 _HEAD_LINES = 12
 
-# catalog key_ref → 裁剪时额外保留的屏上关键词（无图像算法）
 _KEY_REF_HINTS: dict[str, tuple[str, ...]] = {
     "operation.dismiss_overlay": (
         "关闭",

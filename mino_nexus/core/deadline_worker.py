@@ -1,4 +1,3 @@
-"""A bounded, single-worker timer with no pending executor queue."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -63,7 +62,6 @@ class DeadlineWorker:
         self.detach(entry)
 
     def detach(self, entry):
-        """Remove timer admission; an already running callback may finish its fenced closeout."""
         with self._condition:
             self._entries.discard(entry)
             self._condition.notify()

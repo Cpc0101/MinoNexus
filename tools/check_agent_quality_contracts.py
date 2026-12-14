@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline quality-contract smoke; no device, server, model, or business database."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -74,7 +73,6 @@ def frozen_task(task_id='task-fixture', *, sn='offline-phone', status='pass', ca
 
 
 def receipt_state(state, outcomes):
-    """Synthetic admissions reduced through the production context/evidence checker."""
     from mino_nexus.contract.workflow_receipts import reduce_receipts
     state = deepcopy(state)
     state.setdefault('project_id', 'fixture-project')
@@ -124,7 +122,7 @@ def check_workflow():
     assert same == state
     _, help_doc = transition(state, "get", "quality", {}, at(1000))
     assert help_doc["help_requests"][0]["question"] == request["question"]
-    assert help_doc["time_budget"]["used_sec"] == 11  # between-attempt user wait is excluded
+    assert help_doc["time_budget"]["used_sec"] == 11
     _, rejected = transition(state, "start", "quality", {**start, "attempt_id": "a2"}, at(1001))
     assert rejected["reason"] == "repeated_blocker_without_evidence"
     assert not help_doc["coverage"]["all_verified"]
@@ -185,7 +183,7 @@ def check_workflow():
     fresh, _ = transition(fresh, "finish", "quality", finish, at(1))
     fresh, _ = transition(fresh, "start", "quality", {**start, "attempt_id": "a2", "evidence": ["new fixture endpoint"]}, at(2))
     _, current = transition(fresh, "get", "quality", {}, at(2))
-    assert not current["help_requests"]  # old question is not reported as a new active request
+    assert not current["help_requests"]
     observed = receipt_state(workflow(), {"B":"pass"})
     observed["observed_dispositions"]["A"] = "script_repair"
     view = coverage(observed)

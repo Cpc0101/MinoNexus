@@ -1,4 +1,3 @@
-"""唯一模型 SDK 边界。密钥由执行账号显式传入，不使用环境或全局 Key。"""
 from __future__ import annotations
 
 import hashlib
@@ -10,7 +9,6 @@ from functools import lru_cache
 from importlib.metadata import version
 from typing import Any
 
-# 使用所固定 SDK 自带的注册表，禁止启动时联网覆盖价格/能力数据。
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 os.environ["LITELLM_TELEMETRY"] = "False"
 
@@ -143,7 +141,6 @@ def error_meta(exc: Exception, provider: dict) -> dict:
     if isinstance(exc, ValueError) or type(exc).__name__ == "UnsupportedParamsError":
         kind = "configuration"
     transient = status in (408, 409, 425, 429, 500, 502, 503, 504) or (not status and type(exc).__name__ in ("Timeout", "APIConnectionError", "ConnectTimeout", "ReadTimeout"))
-    # SDK 异常字符串常包含原始请求/响应；只持久化稳定错误码、参数和请求 ID。
     detail = f"模型调用失败：{type(exc).__name__}" + (f"（HTTP {status}）" if status else "")
     if code:
         detail += f"；服务商代码 {code}"
@@ -157,8 +154,6 @@ def error_meta(exc: Exception, provider: dict) -> dict:
 def cost_meta(response: dict | None, provider: dict, *, model: str, kind: str) -> dict:
     usage = response.get("usage") if isinstance(response, dict) else None
     usage = usage if isinstance(usage, dict) and usage else None
-    # SDK 为缺失 usage 的响应补全全零对象。非空模型请求没有可证明的零 token，
-    # 保守记为未知，避免把 SDK 默认值冒充服务商实际返回。
     if usage and not any(usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens")):
         usage = None
     result = {"usage": usage, "usage_status": "reported" if usage else "unknown",
@@ -174,7 +169,6 @@ def cost_meta(response: dict | None, provider: dict, *, model: str, kind: str) -
     if price.get("input_per_million_usd") is not None and (kind == "embedding" or price.get("output_per_million_usd") is not None):
         custom = {"input_cost_per_token": float(price["input_per_million_usd"]) / 1e6,
                   "output_cost_per_token": float(price.get("output_per_million_usd") or 0) / 1e6}
-    # 自定义代理地址不保证与官方同价，只有显式单价才能估价。
     known_price = info.get("input_cost_per_token") is not None and (kind == "embedding" or info.get("output_cost_per_token") is not None)
     if not custom and (not known_price or provider.get("custom_pricing_required")):
         return result
@@ -192,7 +186,6 @@ def cost_meta(response: dict | None, provider: dict, *, model: str, kind: str) -
 
 
 def chat_response_structure(value: Any, *, offered_names: set[str]) -> dict:
-    """只取响应形状，不保存正文、参数值、任意字段名或未声明的工具名。"""
     if not isinstance(value, dict):
         return {"available": False}
     choices = value.get("choices")
@@ -230,11 +223,6 @@ def chat_response_structure(value: Any, *, offered_names: set[str]) -> dict:
 
 
 class ChatResponseTrace:
-    """每个请求独立观察 SDK 边界；回调不保留包含 Key/正文的完整 details。
-
-    当前 OpenAI 兼容路径的 post_call 在 provider SDK 解析后触发，不是 HTTP
-    原始响应。流式路径可能只给包装器，因此明确标注不可观察，不推测上游。
-    """
     def __init__(self, tools: Any):
         self.offered_names = {str(t["function"]["name"]) for t in (tools or [])
                               if isinstance(t, dict) and isinstance(t.get("function"), dict) and isinstance(t["function"].get("name"), str)}
@@ -280,7 +268,6 @@ class ChatResponseTrace:
                     if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", request_id):
                         self.data["provider_request_id"] = request_id
         except Exception:
-            # 诊断不能中断执行，也不把可能含敏感信息的异常文本写入日志。
             self.data["capture_error"] = True
 
     def observe_stream_chunk(self, chunk: dict) -> None:
@@ -294,7 +281,6 @@ class ChatResponseTrace:
 
     def finish(self, response: dict | None, meta: dict, *, stream: bool) -> None:
         if stream:
-            # response 是 Nexus 拼接后的消息；SDK 层事实来自 observe_stream_chunk。
             self.data["sdk"] = {"available": False, "source": "sdk_stream"}
             self.data["sdk_stream"] = {"chunks": self.stream_chunks, "tool_chunks": self.stream_tool_chunks,
                                        "named_tool_chunks": self.stream_named_chunks, "finish_reason": self.stream_finish}
@@ -329,7 +315,6 @@ def record_decoded_response_trace(meta: dict, parse_meta: dict) -> None:
 
 
 class ChatStream:
-    """把 SDK 标准 chunk 接入现有流式取消/工具拼接逻辑。"""
     def __init__(self, stream, trace: ChatResponseTrace | None = None):
         self.stream = stream
         self.trace = trace

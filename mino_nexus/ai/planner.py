@@ -1,15 +1,3 @@
-"""AI-led 回归 Plan / Replan 的高层入口。
-
-负责：
-  1. 把 RunContext → run_brief（注入 prompt）
-  2. 把 capability_menu → 精简版（注入 prompt）
-  3. 调 llm_client.call_chat_text 跑 chat completion
-  4. 解析 LLM JSON → Pydantic 模型（PlanResult / ReplanResult）
-  5. 做语义校验：capability_id 必须在菜单里；expected_executor 必须在该 cap 的 implementations 里；
-     不合规直接降级为 decline，并把 parse_warnings 记下来
-
-这是 Step 3 的 PUBLIC 入口；上层 orchestrator（Step 4+ 才实现）来调它。
-"""
 from __future__ import annotations
 import json
 import re
@@ -53,7 +41,6 @@ TAG = "RegressionPlanner"
 
 
 def _llm_image(image_base64: str, image_mime: str = "image/png") -> tuple[str, str]:
-    """喂给视觉 job 的图：长边 JPEG。失败则原样回落。"""
     raw = str(image_base64 or "").strip()
     if not raw:
         return "", str(image_mime or "image/png")
@@ -96,7 +83,6 @@ def _chat(*, job: str, provider, messages, job_meta: dict | None = None, **kwarg
     finally:
         dispatch.reset(tok)
 def _build_menu_index(menu: list[dict[str, Any]]) -> dict[str, set[str]]:
-    """{capability_id: {executor_ids ...}}，用于事件级校验。"""
     idx: dict[str, set[str]] = {}
     for cap in menu:
         cap_id = str(cap.get("id") or "")
@@ -113,7 +99,6 @@ def _validate_events(
     events: list[PlanEvent],
     menu_index: dict[str, set[str]],
 ) -> tuple[list[PlanEvent], list[str]]:
-    """逐条事件校验 capability_id + expected_executor。返回 (合法事件, warnings)。"""
     out: list[PlanEvent] = []
     warnings: list[str] = []
     for ev in events:
@@ -137,7 +122,6 @@ def _validate_events(
         out.append(ev)
     return out, warnings
 def _parse_plan_result(raw: dict[str, Any], case_id: str, menu_index: dict[str, set[str]]) -> PlanResult:
-    """LLM raw JSON → PlanResult；遇到 schema 错降级为 decline。"""
     warnings: list[str] = []
     mode = (raw.get("mode") or "plan").strip().lower()
     if mode not in {"plan", "decline"}:
@@ -275,7 +259,6 @@ def assert_visual(
     provider_id: Optional[str] = None,
     timeout_sec: int = 60,
 ) -> AssertResult:
-    """ASSERT_VISION：判断当前截图是否满足预期。"""
     provider, gate = resolve_regression_provider(provider_id)
     if provider is None:
         return AssertResult(
@@ -335,7 +318,6 @@ def verify_step_expected(
     timeout_sec: int = 60,
     context_block: str = "",
 ) -> AssertResult:
-    """系统校验当前步骤预期。agent 菜单没有这条能力；signal_done 之后由循环调用。"""
     extra = (
         "只根据当前截图判定。图上有的东西就是有；禁止假设会被关掉或点掉。"
         "不要因为「可以关掉所以算不出现」而判通过。"
@@ -362,7 +344,6 @@ def _parse_persona_sub_events(
     raw_events: list[Any],
     menu_index: dict[str, set[str]],
 ) -> tuple[list[PlanEvent], list[str]]:
-    """对 sub_events 做与 PlanResult 相同的硬校验：capability_id ∈ menu，executor ∈ impls。"""
     out: list[PlanEvent] = []
     warnings: list[str] = []
     if not isinstance(raw_events, list):
@@ -422,7 +403,6 @@ def _checkpoint_kind(raw_kind: str, description: str) -> str:
 def _split_process_from_success(
     success: str, cps: list[CaseCheckpoint],
 ) -> tuple[list[CaseCheckpoint], str]:
-    """终态标准里若混入过程态句子，挪到 process 检查点，并给终态补一句。"""
     text = (success or "").strip()
     if not text:
         return cps, text
@@ -447,7 +427,6 @@ def _split_process_from_success(
         success_out = success_out.rstrip("。") + "。终态只判定完成后的稳定界面，不要把加载/占位/生成中/切换中当作最终失败理由。"
     return extra, success_out
 def _checkpoints_from_expected(case_spec: CaseSpec) -> list[CaseCheckpoint]:
-    """检查点 = 有编号的预期原文；缺号步骤不生成检查点。"""
     from mino_nexus.ai.case_text import parse_numbered_items_rules
 
     rows: list[tuple[int, str]] = []
@@ -494,7 +473,6 @@ def _parse_agent_decision(raw: dict[str, Any], width: int, height: int) -> Agent
         params = raw_action.get("params") if isinstance(raw_action.get("params"), dict) else {}
         prepare_xy_params_for_execute(params, width, height)
         if str(raw_action.get("capability_id")) == "input_text":
-            # 输入值（包括租号凭证）不得被当作 DOM 定位文本。
             selector_params = {k: v for k, v in params.items() if k != "text"}
             lift_selector_target(selector_params)
             if selector_params.get("target"):
@@ -655,7 +633,6 @@ def vision_plan_turn(
     review_program_fail: str = "",
     **_: Any,
 ) -> VisionPlanDecision:
-    """看图规划单回合。P6-P0：与 agent-decide 并行，不改变执行路径。"""
     provider, gate = resolve_regression_provider(provider_id)
     if provider is None:
         return VisionPlanDecision(
@@ -705,7 +682,6 @@ def vision_plan_turn(
 
 
 def _strip_exec_planning_fields(decision: AgentDecision) -> AgentDecision:
-    """执行 Job 不把里程碑写进 decision 字段；signal_* 仍保留 action 供循环 FSM 处理。"""
     was_done = str(decision.status or "") == "done"
     decision.milestones = []
     decision.step_outcome = ""
@@ -721,7 +697,6 @@ _VISION_EXEC_TOOL_DENY = frozenset({"install_apk", "get_app_version", "get_foreg
 
 
 def _clamp_to_case_deadline(run_context: Any, timeout_sec: int) -> float:
-    """整个调用及其重试共享剩余预算，不能以超时下限重新延长用例。"""
     try:
         deadline = float(getattr(run_context, "case_deadline_ts", 0) or 0)
     except (TypeError, ValueError):
@@ -762,7 +737,6 @@ def vision_exec_turn(
     phase: str = "do",
     tool_kinds: Optional[list[str]] = None,
 ) -> AgentDecision:
-    """看图执行单步：只出 capability，规划由 agent-vision-plan 负责。"""
     from mino_nexus.action_space.scheme import execution_scheme
     from mino_nexus.catalog.tool_schema import CONFIRM_ACTION_RESULT, REPORT_SCREEN_OBSTACLE, tools_chat_payload, tools_for_menu
 
@@ -784,7 +758,6 @@ def vision_exec_turn(
             thought="capability_menu 为空（连通性丢失）",
             parse_warnings=["empty menu"],
         )
-    # 看图执行不需要的只读/运维能力不进 tools：少一份 schema，模型更快、也更少选错。
     menu = [c for c in menu if str(c.get("id") or "") not in _VISION_EXEC_TOOL_DENY]
     if menu_ids is not None:
         allow = {str(x) for x in menu_ids}
@@ -918,7 +891,6 @@ def decide_next_action(
     phase: str = "do",
     tool_kinds: Optional[list[str]] = None,
 ) -> AgentDecision:
-    """看图决定下一步一个动作。永远返回 AgentDecision。"""
     menu = available_menu_brief(
         run_context,
         kind="agent",
@@ -985,7 +957,6 @@ def decide_next_action(
         )
     call = job_meta.get("call") or {}
 
-    # 给前端展示：我们喂给模型的“文本块/上下文”（不直接回传超大 image_base64）。
     llm_input_debug = {
         "goal": goal,
         "checkpoints_block": checkpoints_block,
@@ -1034,7 +1005,6 @@ def decide_next_action(
         cid = decision.action.capability_id
         decision.parse_warnings.append(f"capability_id={cid!r} 不在菜单，已丢弃")
         decision.action = None
-    # 覆盖 raw_llm：既保留输出，也带上“喂给模型的输入”用于 UI 可视化溯源。
     decision.raw_llm = {"llm_input": llm_input_debug, "llm_output": raw, "meta": meta}
     return decision
 def _parse_inspect_session_raw(
@@ -1101,7 +1071,6 @@ def inspect_session(
     timeout_sec: int = 60,
     run_context: Any = None,
 ) -> dict[str, Any]:
-    """观察当前屏登录态。空输出/解析失败重试；耗尽后 ok=False，不当成功。"""
     from mino_nexus.navigation.login.evidence import normalize_observation, observation_ref
     observed_at = time.monotonic()
     evidence_ref = observation_ref(image_base64)
@@ -1202,17 +1171,6 @@ def judge_widget_state(
     provider_id: Optional[str] = None,
     timeout_sec: int = 30,
 ) -> dict[str, Any]:
-    """VLM 兜底：hierarchy 判不出这个控件是什么态时，看图判一下（设计稿 §2.2）。
-
-    刻意做成**轻量单控件**判定，不是整屏分类。调用方必须自己控制预算 —— 这里不做缓存，
-    也不做重试：判不出来就判不出来，主链有规则信号顶着。
-
-    返回 `{state, confidence, reason, ok}`；`ok=False` 表示这轮没有可用结论
-    （没配 job / 没启用 provider / 模型没给出候选态之一）。
-
-    **结论永远不得用来 block**（§8.2：guard 违反只认 hierarchy + 规则）—— 由 `nav_runtime`
-    把 VLM 判出的态标成不可 block 的强度。
-    """
     from mino_nexus.ai.job_slots import assemble_widget_state_slots
 
     empty = {"state": "", "confidence": 0.0, "reason": "", "ok": False}
@@ -1235,7 +1193,6 @@ def judge_widget_state(
     try:
         messages, job_meta = render("nav-widget-state", slots)
     except JobRenderError as e:
-        # 没配这个 job 是**正常状态**：VLM 兜底默认不开，Console 里也不一定建了它
         empty["reason"] = str(e)
         return empty
     call = job_meta.get("call") or {}

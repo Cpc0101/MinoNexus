@@ -1,4 +1,3 @@
-"""只读逻辑块目录：解析目录行和默认键，不读取导航草稿或派发步骤。"""
 from __future__ import annotations
 
 import re
@@ -40,7 +39,6 @@ def _unpack_block_description(desc: str) -> tuple[str, list[str]]:
     return str(doc.get("text") or ""), [str(x) for x in (doc.get("case_ids") or []) if str(x).strip()]
 
 
-# 文档 / catalog 示例里的短 id → 库内 block_id
 BLOCK_ID_ALIASES: dict[str, str] = {
     "login_email": "fb.global.login",
     "email_web_login": "fb.global.login",

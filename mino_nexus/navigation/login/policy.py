@@ -1,12 +1,3 @@
-"""登录成功口径（纯策略）：只读 `ctx` / 普通 dict，不写库、不发事件、不碰设备。
-
-归属：登录是**页面事实**，所以策略归 `navigation/`。原先它躺在 `services/`，与
-`login_evidence`（证据落库）互相 import 形成环；拆开后本模块只依赖标准库。
-
-不在这里的：`confirm_account_fill` / `note_submit_result` / `submission_current` 等
-需要读账号凭据、写 session 事件的函数，留在 `services/login_evidence_policy.py`，
-待 `records/eventlog` 落地后迁到 `records/evidence/`。
-"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -19,7 +10,6 @@ MODES = frozenset({"ui_identity", "submitted_account"})
 
 
 def normalize_policy(value: Any) -> dict:
-    """校验并归一；字段集合封闭，未知字段直接拒绝，避免拼写错误被静默忽略。"""
     if value is None:
         return deepcopy(DEFAULT_POLICY)
     if not isinstance(value, dict) or set(value) - set(DEFAULT_POLICY):
@@ -65,7 +55,6 @@ def clear_submission(ctx: Any) -> None:
 
 
 def configured_session_knowledge(ctx: Any) -> str:
-    """App facts belong to the scoped persisted configuration, never source code."""
     import json
 
     policy = policy_for_context(ctx)

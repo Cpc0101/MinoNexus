@@ -1,17 +1,3 @@
-"""失败归因 A/B/C：平台缺口 / 程序缺口 / 守卫误拦。
-
-规划口径（docs/架构/V8/覆盖度与架构优化-20261024.md）：
-
-| 类 | 含义 | 典型 reason_code |
-|---|---|---|
-| A | 平台缺口：平台本来就没有实现 | platform_unsupported / channel_absent |
-| B | 程序缺口：目录缺、绑定未提交、块空、依赖未满足 | unavailable_cap / block_empty / missing_ref |
-| C | 守卫误拦：手能点、程序也有，策略挡了合法路径 | skip_repeat / fuse_false / stage_menu_empty |
-
-这里只做纯映射，不存状态、不读库、不碰设备。事件、预检、编译产物统一调用
-``enrich`` / ``blocker`` 打上 ``attribution_class`` / ``reason_code`` / ``layer``，
-Workbench 只展示，不再自己猜。
-"""
 from __future__ import annotations
 
 from typing import Any, Iterable
@@ -28,7 +14,6 @@ CLASS_LABELS: dict[str, str] = {
     CLASS_C: "守卫误拦",
 }
 
-# 处置建议：A 补执行器 / 标覆盖缺口，不算程序回归；B 修 Nexus/目录/绑定；C 改意图边或柔化守卫。
 CLASS_ACTIONS: dict[str, str] = {
     CLASS_A: "补平台执行器或标注覆盖缺口，不计入程序回归",
     CLASS_B: "修 Nexus / 能力目录 / 绑定",
@@ -60,9 +45,7 @@ _LAYER_ALIASES: dict[str, str] = {
     "check": "evidence",
 }
 
-# 显式 reason_code → 类。顺序无关；最长/精确优先。
 _REASON_CLASS: dict[str, str] = {
-    # A 平台缺口
     "platform_unsupported": CLASS_A,
     "channel_absent": CLASS_A,
     "event_platform_unsupported": CLASS_A,
@@ -74,7 +57,6 @@ _REASON_CLASS: dict[str, str] = {
     "target_channel_unknown": CLASS_A,
     "target_channels_unknown": CLASS_A,
     "platform_missing": CLASS_A,
-    # B 程序缺口
     "unavailable_cap": CLASS_B,
     "capability_disabled": CLASS_B,
     "event_disabled": CLASS_B,
@@ -108,7 +90,6 @@ _REASON_CLASS: dict[str, str] = {
     "write_safety_isolated": CLASS_B,
     "requirement_blocked": CLASS_B,
     "write_outcome_unknown": CLASS_B,
-    # C 守卫误拦 / 旧权限墙
     "action_fuse": CLASS_C,
     "fuse_false": CLASS_C,
     "same_target_repeat": CLASS_C,
@@ -163,7 +144,6 @@ def canonical_layer(layer: str) -> str:
 
 
 def classify_reason(reason_code: str, *, layer: str = "", responsibility: str = "") -> dict[str, Any]:
-    """把任意 reason_code 归到 A/B/C，并带上层。未知原因按 B（先当作程序缺口）。"""
     code = str(reason_code or "").strip()
     klass = _REASON_CLASS.get(code, "")
     if not klass:
@@ -196,7 +176,6 @@ def enrich(
     responsibility: str = "",
     klass: str = "",
 ) -> dict[str, Any]:
-    """复制并补齐归因字段；已有字段不被空值覆盖。"""
     out = dict(payload or {})
     code = str(reason_code or out.get("reason_code") or out.get("code")
                or out.get("dispatch_gate_code") or out.get("error") or "").strip()
@@ -224,7 +203,6 @@ def blocker(
     klass: str = "",
     **extra: Any,
 ) -> dict[str, Any]:
-    """结构化阻塞项：预检 / 编译 / 覆盖统计共用同一种形状。"""
     row = {
         "reason_code": str(reason_code or "unclassified"),
         "layer": canonical_layer(layer),
@@ -236,7 +214,6 @@ def blocker(
 
 
 def merge_classes(items: Iterable[dict[str, Any]]) -> list[str]:
-    """聚合一组阻塞项的 A/B/C 类，按 A→B→C 排序去重。"""
     seen: set[str] = set()
     for item in items or []:
         if not isinstance(item, dict):
@@ -248,7 +225,6 @@ def merge_classes(items: Iterable[dict[str, Any]]) -> list[str]:
 
 
 def describe() -> dict[str, Any]:
-    """给 Workbench / API 的字典：类含义、处置、已知 reason_code 归属。"""
     return {
         "schema": "mino.failure_attribution.v1",
         "classes": [

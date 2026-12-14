@@ -1,4 +1,3 @@
-"""登录提交后的页面切换确认：DOM 优先，DOM 不可用时用视觉断言。"""
 from __future__ import annotations
 
 import hashlib
@@ -16,7 +15,6 @@ from mino_nexus.navigation.login.transition import (
 
 
 def confirm_submission_transition(proxy, ctx, cursor, *, shot=None, writer=None):
-    """DOM first, screenshot fallback. Each submitted attempt is compared once."""
     ref = getattr(cursor, 'login_submit_reference', None) or {}
     fail = {'ok': False, 'status': 'unverified', 'error_kind': 'login_transition_observation_error'}
     if (ref.get('context_id') != id(ctx) or ref.get('scope') != scope(ctx)
@@ -32,7 +30,6 @@ def confirm_submission_transition(proxy, ctx, cursor, *, shot=None, writer=None)
              and current.get('turn', 0) > ref.get('turn', 0))
     nodes = current.get('nodes', []) if fresh else []
     contract = current.get('contract', {}) if fresh else {}
-    # DOM is read only once if this turn has no usable hierarchy already.
     if not _dom_available(nodes, contract):
         from mino_nexus.navigation.geometry.hierarchy_slots import capture
         snap = capture(proxy, turn_id=int(getattr(writer, 'turn', 0) or 0))
@@ -70,8 +67,6 @@ def confirm_submission_transition(proxy, ctx, cursor, *, shot=None, writer=None)
         result = {'ok': bool(comparison.passed)}
         method, before_hash, after_hash = 'screenshot', _hash(ref['image_base64']), _hash(image)
     if result['ok']:
-        # A page transition completes the submission observation only.
-        # Authentication and identity must come from a separate current observation.
         result.update(status='completed', error_kind='',
                       summary='登录提交后页面已切换；账号身份及业务预期尚未核验')
     else:

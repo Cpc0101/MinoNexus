@@ -1,4 +1,3 @@
-"""跑批 Preflight：Claim 对照登记簿与 RunContext，prep 收工硬门槛。"""
 from __future__ import annotations
 
 import re
@@ -59,7 +58,6 @@ def effective_device_session(
         return normalize_device_session(fs)
     from mino_nexus.contract.execution.device import is_web_slot
     if is_web_slot(sn, str(getattr(ctx, "platform", "") or "")):
-        # 浏览器记录只供展示；本次 context 未观察时不能继承上次任务。
         return "unknown"
     from mino_nexus.resources.device_app_session_store import get_session
 
@@ -83,7 +81,6 @@ def run_start_resource_blockers(
     sn: str,
     package_id: str,
 ) -> list[str]:
-    """开跑前不可由 prep 自动修复的缺口 → 直接拒跑。"""
     blockers: list[str] = []
     if not str(sn or "").strip():
         blockers.append("未指定设备 sn，无法核对机态")
@@ -108,7 +105,6 @@ def _pre_avatar_setup_lane(precondition: str) -> bool:
 
 
 def prep_avatar_setup_gate_issues(ctx: Any, precondition: str) -> list[str]:
-    """前置「未配置形象」核对明确的形象字段；缓存不是业务复位证据。"""
     pre = str(precondition or "").strip()
     if not _pre_avatar_setup_lane(pre):
         return []
@@ -136,7 +132,6 @@ def prep_resource_gate_issues(
     *,
     history_lines: list[str] | None = None,
 ) -> list[str]:
-    """prep 阶段 signal_done 前必须为空。"""
     if not isinstance(case, dict):
         return []
     sn = str(getattr(ctx, "sn", "") or "").strip()
@@ -201,7 +196,6 @@ def preflight_device_app_gap(
     package_id: str,
     ctx: Any | None = None,
 ) -> list[str]:
-    """批跑启动时软检查；ctx 有 prep_clear_done 时收紧 clear_cache 判定。"""
     from mino_nexus.resources.case_resource_claim import preflight_device_app_gap as _base_gap
 
     gaps = list(_base_gap(claim, sn=sn, package_id=package_id))

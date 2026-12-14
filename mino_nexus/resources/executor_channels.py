@@ -1,8 +1,3 @@
-"""这台设备此刻能走哪些 channel。
-
-从 `loop/router_proxy.py` 下沉：绑定校验需要它，但不能为了一个映射 import Scout 网关。
-依赖只有 `runtime.run_context.is_web_slot` 与节点快照。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -33,7 +28,6 @@ def channel_state(raw: Any) -> str:
 
 
 def executors_for_device(sn: str, node) -> list[str]:
-    """这台 sn 此刻能走的 executor。"""
     plat = device_platform(sn, node)
     family = list(executors_for_platform(plat))
     avail = set(node.available_executors())

@@ -1,7 +1,3 @@
-"""Authenticated adapters for the pure binding resolver and existing session store.
-
-This module does not operate devices, obtain leases, or decide action ordering.
-"""
 from copy import deepcopy
 from mino_nexus.contract.errors import BindingAdmissionError  # noqa: F401
 import hashlib
@@ -18,7 +14,6 @@ _STRICT_EVENTS = {*_FRAMEWORK_PHASES, 'tap_target', 'input_target', 'read_web_ta
 _EPOCHS = ('node_connection_generation', 'scout_process_generation', 'capability_revision')
 
 
-
 def _unavailable(status, reason, responsibility):
     return BindingResolution(status, diagnostics=[{'reason_code': reason,
         'responsibility': responsibility, 'missing_fields': [],
@@ -31,7 +26,6 @@ def _digest(value):
 
 
 def strict_requirements(case, app_id):
-    """Project immutable reviewed semantics; no target lookup or binding resolution."""
     frozen = case.get('v5_publication') or {}
     revision = frozen.get('frozen_revision')
     if type(revision) is not int or revision < 1:
@@ -81,7 +75,6 @@ def strict_requirements(case, app_id):
 
 def _implementation(value, strict):
     result = deepcopy(value)
-    # Versioned bridge for the already implemented strict primitive contract only.
     if strict and result.get('id') == 'web.strict.v1' and result.get('executor') == 'playwright':
         for key, default in {'runs_on': 'scout', 'params_contract': {'version': 1},
                              'result_contract': {'version': 1},
@@ -91,7 +84,6 @@ def _implementation(value, strict):
 
 
 def control_probe_requirements(project_id, control):
-    """A configuration probe has its own project-scoped session, never a case verdict."""
     identity = f"{project_id}:control:{control['control_id']}:revision:{control['revision']}"
     operations = [{'operation_ref': ref, 'event_id': cid, 'phase': phase,
                    'applicable': True, 'dependencies': []} for ref, cid, phase in (
@@ -175,7 +167,6 @@ def _events(requirements, device=None):
 
 
 def resolve_live(requirements, target_context):
-    """Preflight and attempt use the same fresh authenticated snapshots."""
     from mino_nexus.resources.access_scope import require_owned_device
     from mino_nexus.contract.execution.device import is_physical_platform
     from mino_nexus.resources.device_targets import target_channel
@@ -206,7 +197,6 @@ def resolve_live(requirements, target_context):
         raise BindingAdmissionError('binding_project_mismatch')
     snapshot = get_registry().execution_snapshot(sn)
     physical = bool(snapshot) and is_physical_platform(snapshot['device'].get('platform'), snapshot['device'].get('device_kind'))
-    # 实体手机跟随当前接入节点，不比较节点认证账号；虚拟槽仍按账号隔离。
     if not snapshot or (not physical and snapshot.get('owner_user_id') != uid):
         return _unavailable('blocked', 'binding_target_unavailable', 'runtime')
     device = snapshot['device']
@@ -236,8 +226,6 @@ def resolve_live(requirements, target_context):
         'online': bool(snapshot['online'] and node is not None),
         'connected_executors': executors_for_device(sn, view),
         **{key: snapshot[key] for key in _EPOCHS}}
-    # Host plugins are explicit same-node channels, independent of the device UI
-    # family. A manifest and configuration dependency are both still required.
     if any(row.get('event_id') == 'plugin.gmail.fetch_otp' for row in requirements['operations']):
         target['connected_executors'] += [row['id'] for row in snapshot['executors']
             if row['id'] == 'host_plugin' and row.get('available') is True]
@@ -245,7 +233,6 @@ def resolve_live(requirements, target_context):
     facts, resource_state = _dependency_facts(requirements, target_context, target, identifier, env_doc,
                                              node=node, events=events, executors=snapshot['executors'])
     target['resource_state'] = resource_state
-    # A selected dynamic source requires its child, not merely an optional route.
     if facts.get('resource:otp_source', {}).get('reason_code') == 'plugin_configured':
         requirements = deepcopy(requirements)
         parents = {row['phase']: row for row in requirements['operations'] if row['event_id'] == 'get_otp'}
@@ -254,8 +241,6 @@ def resolve_live(requirements, target_context):
                 row['optional'] = parents[row['phase']].get('optional', False)
     capabilities = {**snapshot, 'events': events, 'dependency_facts': facts}
     if requirements.get('execution_mode') == 'v5' and device.get('platform') == 'web':
-        # The v1 strict runtime advertises its fixed primitives through its versioned
-        # adapter; the epoch remains the hash of the unmodified registered manifest.
         for row in capabilities['executors']:
             if row['id'] == 'playwright':
                 row['provides'] = sorted(set(row.get('provides') or []) | _STRICT_EVENTS)
@@ -336,11 +321,8 @@ def committed_projection(session_id, binding_id, requirements, target_context, *
     operations = [row for row in scoped
                   if input_combination is None or row.get('input_combination') == input_combination]
     if not operations:
-        # 同一事件绑定了，但没有这条输入组合：不是阶段问题，别报成阶段失败。
         raise BindingAdmissionError('input_combination_unsupported')
     if len(operations) > 1:
-        # 同一事件在多个阶段各绑一份（screenshot 有 4 份）时，优先当前阶段，
-        # 否则按阶段顺序取第一条：语义等价，不再误报 binding_operation_ambiguous。
         order = {'prep': 0, 'do': 1, 'check': 2, 'cleanup': 3}
         operations.sort(key=lambda row: (0 if str(row.get('phase') or '') == str(phase or '') else 1,
                                          order.get(str(row.get('phase') or ''), 9),
@@ -351,7 +333,6 @@ def committed_projection(session_id, binding_id, requirements, target_context, *
 
 
 def menu_projection(binding, phase):
-    """绑定过的事件在任意阶段都能进菜单。phase 只说明用例里它写在哪一列。"""
     del phase
     from mino_nexus.contract.binding import validate_binding
     value = validate_binding(binding)
@@ -359,13 +340,6 @@ def menu_projection(binding, phase):
 
 
 def _web_lane_isolated(run_id, doc, *, sn, attempt_id):
-    """Whether this exact Web lane is fenced by an unsettled write.
-
-    A Web slot is a pool of independent browser units. Ledger entries and
-    ``ExecutionResource`` rows are keyed per case/unit, so one lane's unknown
-    write must never fence another lane of the same run or another run.
-    Unattributable legacy entries stay conservative.
-    """
     from mino_nexus.records.write_state import blocking_actions, case_attempt_scopes
     from mino_nexus.resources.resource_claim_tx import execution_resource_key
     import time
@@ -380,7 +354,6 @@ def _web_lane_isolated(run_id, doc, *, sn, attempt_id):
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.execution_resource import ExecutionResource
     with session_scope() as db:
-        # Materialize inside the session: ORM attributes expire on exit.
         rows = [(row.resource_key, row.execution_unit_id, row.attempt_id,
                  row.state, row.expires_at)
                 for row in db.query(ExecutionResource).filter_by(run_id=run_id, sn=sn).all()]
@@ -393,15 +366,12 @@ def _web_lane_isolated(run_id, doc, *, sn, attempt_id):
         if own_key and key == own_key:
             return True
         if not row_unit and key == legacy_key:
-            # A run-wide row predates per-lane keys. It is this lane's only when
-            # the attempt is unknown or the row names the same attempt.
             if scope is None or (attempt_id and row_attempt == attempt_id):
                 return True
     return False
 
 
 def _web_lane_run(doc_run_id, attempt_id):
-    """Resolve the run that owns an attempt so lane fencing can use its ledger."""
     if doc_run_id:
         return doc_run_id
     if not attempt_id:
@@ -420,7 +390,6 @@ def _web_lane_run(doc_run_id, attempt_id):
 
 
 def _web_lane_state(*, sn, target_context, doc_run_id, attempt_id, busy):
-    """Admission state for one Web lane: isolated, contended or ready."""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.run import AppRegressionRun
     run_id = _web_lane_run(doc_run_id, attempt_id)
@@ -433,7 +402,6 @@ def _web_lane_state(*, sn, target_context, doc_run_id, attempt_id, busy):
     if _web_lane_isolated(run_id, doc, sn=sn, attempt_id=attempt_id):
         return 'isolated'
     if target_context.get('_attempt_admitted'):
-        # This attempt already holds its own lane; a full pool is not contention.
         return 'ready'
     if busy and busy != run_id:
         return 'contended'
@@ -441,7 +409,6 @@ def _web_lane_state(*, sn, target_context, doc_run_id, attempt_id, busy):
 
 
 def _dependency_facts(requirements, target_context, target, identifier, env_doc, *, node=None, events=None, executors=()):
-    """Read-only facts. No account import, lease acquisition or provider secrets in output."""
     from mino_nexus.resources.device_resource_lease import get_active_lease
     from mino_nexus.resources.device_admission import busy_for
     from mino_nexus.casework.run_write_safety import protected
@@ -494,14 +461,13 @@ def _dependency_facts(requirements, target_context, target, identifier, env_doc,
         actual = hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
         facts['block:' + block_id] = {'status': 'ready' if actual == expected else 'blocked'}
     if requirements.get('lease_requirements') and target_context.get('_attempt_admitted'):
-        facts['resource:account'] = {'status': 'ready'}  # Already admitted; own lease state is checked above.
+        facts['resource:account'] = {'status': 'ready'}
     elif requirements.get('lease_requirements'):
         from mino_nexus.resources.pool_account_store import list_accounts
         from mino_nexus.resources.resource_pool import match_requirements, lease_blocks_other_holder, account_facet_values_for_match
         from mino_nexus.resources.accounts.env_scope import account_matches_env
         account = (requirements.get('resource_claim') or {}).get('account') or {}
         req = account.get('requirements') or {}
-        # env_doc=None is intentional: preview never imports accounts into SQLite.
         rows = list_accounts(requirements['project_id'])
         matched = [row for row in rows if not row.get('locked')
                    and account_matches_env(row, target['env_profile'])
@@ -513,7 +479,6 @@ def _dependency_facts(requirements, target_context, target, identifier, env_doc,
 
 
 def binding_target_config(project_id, app_id=''):
-    """Authenticated, strictly read-only view; no legacy lazy ownership/pool migration."""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.project import Project, App
     from mino_nexus.resources.project_env import env_from_project_row
@@ -522,8 +487,6 @@ def binding_target_config(project_id, app_id=''):
     uid = require_user_id()
     with session_scope() as db:
         project = db.get(Project, project_id)
-        # Project reads are shared for authenticated users, as in project/case APIs.
-        # Device, model configuration and the resulting binding remain user scoped.
         if project is None:
             raise BindingAdmissionError('binding_project_scope_denied')
         app = db.get(App, app_id) if app_id else None

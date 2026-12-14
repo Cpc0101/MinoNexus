@@ -1,4 +1,3 @@
-"""IM 入站：去重、绑定、群聊 @、限流，然后交给助手。"""
 from __future__ import annotations
 
 import time
@@ -22,7 +21,6 @@ _hit_lock = threading.Lock()
 
 
 def _failure_diagnostic(exc: Exception, stage: str) -> dict[str, Any]:
-    """只记录固定原因码和代码位置，不记录异常正文、聊天或凭据。"""
     reasons = {
         "缺少执行账号，已拒绝执行": "execution_user_missing",
         "执行账号不匹配": "execution_user_mismatch",
@@ -67,7 +65,6 @@ def validated_source(inbound: dict[str, Any]) -> str:
 
 from mino_nexus.resources.node_source import source_validation as _source_validation  # noqa: E402
 def _bind_authorized_owner(inbound: dict[str, Any], owner: str) -> str:
-    """Only the verified channel login user inherits the authenticated node owner."""
     channel = inbound.get("channel")
     identity_fields = {
         "feishu_cli": ("cli", "feishu", "authorized_sender_id"),
@@ -96,8 +93,6 @@ def _bind_authorized_owner(inbound: dict[str, Any], owner: str) -> str:
 
 
 def send_to_chat(*, channel: str, node_id: str, chat_id: str, sender_id: str, reply_ctx: dict[str, Any], text: str, delivery_id: str = "", card: dict | None = None) -> dict:
-    """按渠道把一段文字发回会话。微信走 iLink 插件，飞书 / 企微 / 钉钉经 LangBot。
-    reply_ctx 原样带回：Scout 靠它知道往哪发（微信的 context_token、LangBot 的 bot_uuid / target）。"""
     if not text:
         return
     from mino_nexus.resources.node_plugin_call import call_plugin
@@ -175,7 +170,6 @@ def _ack(inbound: dict[str, Any]) -> bool:
                         "channel": channel, "chat_id": inbound.get("chat_id"), "sender_id": inbound.get("sender_id"),
                         "reply_ctx": inbound.get("reply_ctx") or {}, "delivery_key": inbound["delivery_key"]}, timeout=10)
     except Exception as exc:
-        # ACK 失败不代表消息业务处理失败。保留 done/uncertain，重投只重试 ACK。
         reason = str(exc) if str(exc) in {"request_key_conflict", "request_inflight"} else type(exc).__name__
         SLog.w(TAG, f"入站确认失败，等待渠道重投后重试 ACK：{reason}")
         return False
@@ -208,13 +202,11 @@ def _shortcut(inbound: dict[str, Any], user_id: str, text: str) -> str:
 
 
 def handle_inbound(inbound: dict[str, Any]) -> None:
-    """对话入站已移除；旧 Scout 事件在 node_registry 忽略，不再进入助手。"""
     del inbound
 
 
 def confirmed_history(inbound: dict[str, Any], binding: dict[str, Any], *,
                       limit: int = 8, text_limit: int = 500) -> list[dict[str, Any]]:
-    """仅接受当前绑定之后、同实例/租户/实际发送者的本地上下文。"""
     out = []
     rows = inbound.get("recent_turns")
     for row in rows[-max(1, min(limit, 100)):] if isinstance(rows, list) else []:

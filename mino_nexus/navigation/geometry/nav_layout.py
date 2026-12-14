@@ -1,4 +1,3 @@
-"""NavFSM 屏面结构识别：布局框架 + 控件槽位，不把流式商品文案写进 identify。"""
 from __future__ import annotations
 
 import re
@@ -46,7 +45,6 @@ def _chrome_vertical_px(
     *,
     y_tab_max: int,
 ) -> tuple[int, int]:
-    """App 顶栏 chrome 纵坐标带：排除状态栏（content_top 以上）。"""
     from mino_nexus.navigation.geometry.nav_screen_layout import infer_content_bands
 
     nodes = sample.get("nodes") or []
@@ -81,7 +79,6 @@ def stable_chrome_texts(
     exclude: set[str],
     limit: int = 4,
 ) -> list[str]:
-    """Tab 内子页可用的稳定 chrome 文案：App 顶栏短文本，不含状态栏/通知/feed 流式内容。"""
     out: list[str] = []
     from mino_nexus.navigation.geometry.hierarchy_slots import is_system_ui_noise
 
@@ -147,7 +144,6 @@ def _profile_stat_hits(
     y_tab_max: int,
     exclude: set[str],
 ) -> int:
-    """个人页顶栏常见多组「数字 + 短标签」结构，不依赖 App 文案。"""
     from mino_nexus.navigation.geometry.hierarchy_slots import is_system_ui_noise
 
     hits = 0
@@ -256,7 +252,6 @@ def detect_layout_framework(
     exclude: set[str] | None = None,
     content_top_px: int | None = None,
 ) -> dict[str, Any]:
-    """从 hierarchy 推断布局框架 + 控件槽位（不依赖具体商品文案）。"""
     exclude = exclude or set()
     nodes = sample.get("nodes") or []
     if not nodes:
@@ -313,7 +308,6 @@ _KIND_PRIORITY = ("feed_grid", "feed_list", "content_page", "chrome_page", "tab_
 
 
 def _nodes_are_web_dom(nodes: list[dict[str, Any]]) -> bool:
-    """HTML/role 节点不走安卓底栏布局。"""
     android = 0
     web = 0
     for node in nodes[:40]:
@@ -331,7 +325,6 @@ def _nodes_are_web_dom(nodes: list[dict[str, Any]]) -> bool:
 
 
 def semantic_page_role(fw: dict[str, Any] | None) -> str:
-    """业务子页角色：feed / profile / detail / main / web。控件组合不单独成页。"""
     data = fw if isinstance(fw, dict) else {}
     kind = str(data.get("kind") or "")
     if kind == "web_document":
@@ -346,7 +339,6 @@ def semantic_page_role(fw: dict[str, Any] | None) -> str:
 
 
 def merge_frameworks(frameworks: list[dict[str, Any]]) -> dict[str, Any]:
-    """合并同一业务页内多次采集见到的控件槽位（并集），不因滚动少识别一个轮播就多建一页。"""
     rows = [dict(fw) for fw in frameworks if isinstance(fw, dict)]
     if not rows:
         return {"kind": "tab_shell", "columns": 0, "widgets": []}
@@ -370,7 +362,6 @@ def merge_frameworks(frameworks: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def layout_fp_from_match(match: dict[str, Any] | None) -> str:
-    """与 `framework_fingerprint` 第一分量一致，用于跨发布对齐子页面。"""
     fw = match if isinstance(match, dict) else {}
     kind = str(fw.get("kind") or "unknown")
     widgets = fw.get("widgets") or []
@@ -391,7 +382,6 @@ def chrome_key_from_state_blocks(blocks: list[dict[str, Any]]) -> tuple[str, ...
 
 
 def sub_page_identity_from_state(st: dict[str, Any]) -> tuple[str, str, tuple[str, ...]]:
-    """子页面稳定键：(tab, 业务角色, chrome_key)。feed 不按控件组合拆页。"""
     identify = st.get("identify") or {}
     required = identify.get("required")
     blocks = required if isinstance(required, list) else ([required] if required else [])
@@ -419,7 +409,6 @@ def framework_fingerprint(fw: dict[str, Any], chrome: list[str]) -> tuple[str, t
 
 
 def match_layout_framework(nodes: list[dict[str, Any]], spec: dict[str, Any], *, y_tab_max: int = 99999) -> float:
-    """localize 用：当前屏是否匹配配置的 layout_framework。"""
     match = spec.get("match") if isinstance(spec.get("match"), dict) else {}
     want_kind = str(match.get("kind") or "").strip()
     if not want_kind:

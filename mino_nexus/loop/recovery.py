@@ -1,4 +1,3 @@
-"""恢复规则：Agent 调用 recover_<id> 时按 actions 执行。规则不会自己跑。"""
 from __future__ import annotations
 
 import re
@@ -17,7 +16,6 @@ _FOREGROUND_RE = re.compile(r"(?:topResumedActivity|mResumedActivity)=\S+\s+\S+\
 
 
 def _trace_recovery(ctx: Any, event_type: str, payload: dict[str, Any]) -> None:
-    """只落匹配事实/动作结果，不写 params、设备凭证或原始 dumpsys。"""
     from mino_nexus.records.eventlog.writer import active_writer
 
     writer = active_writer()
@@ -142,7 +140,6 @@ def _looks_like_android_pkg(name: str) -> bool:
 
 
 def _payload_dict(result: Any) -> dict[str, Any]:
-    """Scout RESULT：raw_response / extra / data 里都可能带着 low_level。"""
     raw = dict(getattr(result, "raw_response", None) or {})
     extra = raw.get("extra")
     if isinstance(extra, dict):
@@ -162,9 +159,7 @@ def _enrich_evidence_from_run_context(
     *,
     target_package: str = "",
 ) -> None:
-    """probe_device_state 在部分机型上 dumpsys/grep 为空时，用 hierarchy / 本 turn 前台结论补全。"""
     pkg = str(target_package or getattr(ctx, "target_package", "") or "").strip()
-    # 当前取证优先；上回合 ctx/hierarchy 仅补未知，不能覆盖刚读到的前台。
     if ev.app_foreground in ("yes", "no"):
         return
     nodes = getattr(ctx, "nav_hierarchy_nodes", None)
@@ -184,7 +179,6 @@ def _enrich_evidence_from_run_context(
     if fpkg and not _looks_like_android_pkg(fpkg) and not _looks_like_url(fpkg):
         fpkg = ""
     if kind == "system_dialog":
-        # 系统弹窗挡屏：既不是「异应用」（不该判死/触发拉起），也不能算「应用在前台」。
         if fpkg:
             ev.foreground_pkg = fpkg
             ev.top_window_pkg = fpkg
@@ -219,15 +213,9 @@ def _fill_foreground_from_get_app(
     if ev.foreground_pkg and ev.app_foreground in ("yes", "no"):
         return
     pkg = str(target_package or "").strip()
-    # 同一拍内的前台结论复用：guard / 取证 / 启动核验会在一回合里各问一次，
-    # 每次都是一个 Scout 往返（cr-a390541e5dd2 平均每条 20.7 次，占总设备动作 68%）。
-    # 任何界面写入动作都会在 RouterProxy.dispatch 里清掉这份缓存。
     cache = getattr(ctx, "_fg_probe_cache", None)
     if isinstance(cache, dict) and (not pkg or not cache.get("pkg")
                                     or str(cache.get("pkg")) == pkg):
-        # 取证、guard、启动核验在一回合里会对同一个事实各问一次（实测 4 次/回合）。
-        # 失效靠 RouterProxy.dispatch：任何界面写入动作都会把这份缓存清掉，
-        # 所以窗口用到 20 秒也不会拿旧结论顶替刚点过的界面。
         fresh = (_t.time() - float(cache.get("stamp") or 0)) <= 20.0
         if fresh:
             ev.app_foreground = str(cache.get("app_fg") or "unknown")
@@ -273,8 +261,6 @@ def _fill_foreground_from_get_app(
     from mino_nexus.navigation.atlas.nav_target_scope import is_system_dialog_pkg
 
     if is_system_dialog_pkg(fg_pkg):
-        # 系统弹窗在前台时 app_foreground 只能是 unknown：算 no 会触发
-        # bring_target_app_foreground 去反复重启应用（cr-9f7f478af02c 的 214 连拉两次）。
         ev.app_foreground = "unknown"
         try:
             ctx._fg_probe_cache = {"pkg": pkg, "stamp": _t.time(), "app_fg": "unknown",
@@ -297,7 +283,6 @@ _EVIDENCE_TTL_SEC = 1.5
 
 
 def invalidate_evidence_cache(ctx) -> None:
-    """设备状态可能被动作改变：丢弃本 run 缓存的取证。"""
     try:
         ctx._evidence_cache = None
     except Exception:  # noqa: BLE001
@@ -305,10 +290,6 @@ def invalidate_evidence_cache(ctx) -> None:
 
 
 def collect_evidence(ctx, router, *, target_package: str = "") -> Evidence:
-    """短 TTL 去重：同一回合内多处（显示守卫/恢复/中断检测）重复取证只打一次设备。
-
-    动作执行后由调用方调 invalidate_evidence_cache；取证失败的结果不缓存。
-    """
     import copy
     import time as _t
 
@@ -430,7 +411,6 @@ def resolve_app_foreground_guard(
     nodes: list[Any] | None,
     target_package: str = "",
 ) -> dict[str, Any]:
-    """hierarchy / DOM guard + 原生前台查询，减少 app_foreground=unknown。"""
     pkg = str(target_package or getattr(ctx, "target_package", "") or "").strip()
     plat = str(getattr(ctx, "platform", "") or "")
     from mino_nexus.runtime.run_context import is_web_slot
@@ -550,16 +530,12 @@ def _dispatch(
     scout_run_id = str(getattr(ctx, "scout_run_id", "") or getattr(ctx, "run_id", "") or "")
     step_idx = recovery_operation_step_idx()
     res = router.dispatch(event, run_id=scout_run_id, step_idx=step_idx, ctx=ctx, diagnostic_purpose=diagnostic_purpose)
-    # 恢复动作里也会有 launch_app（例如 clear 后回桌面）。成功即算「应用已启动」，
-    # 否则紧接着模型自己再派一次 launch_app 时，skip_repeat_launch_app 看不到事实，
-    # 会把同一个动作做两遍（cr-7cdcfaa93757 seq74 + seq77）。
     try:
         cap = str(getattr(event, "capability_id", "") or "")
         st = str(getattr(getattr(res, "status", None), "value", getattr(res, "status", "")) or "")
         if cap in ("launch_app", "open_app", "open_url") and st == "pass":
             ctx.app_launch_confirmed = True
         elif cap in ("close_app", "kill_app", "clear_app_cache") and st == "pass":
-            # 重启块 = close_app + launch_app；关了之后必须允许再启动。
             ctx.app_launch_confirmed = False
     except Exception:  # noqa: BLE001
         pass
@@ -567,12 +543,6 @@ def _dispatch(
 
 
 def _rule_actions(rule, ctx) -> list[Any]:
-    """恢复规则的动作步骤来自逻辑块（nav_flow_block_catalog）。
-
-    L0 规则只保留「什么时候触发」和「怎么验证」；「具体做什么」统一由逻辑块声明，
-    避免规则里再写一份动作、和块里的步骤各说各话。块缺失时退回规则自带动作并留警告，
-    不让调度因为少一条块而彻底走不通。
-    """
     from mino_nexus.catalog.flow_block_seed import RECOVERY_RULE_BLOCKS
 
     block_id = RECOVERY_RULE_BLOCKS.get(str(getattr(rule, "id", "") or ""))
@@ -691,9 +661,6 @@ def apply_rule(
                 params.setdefault("y", int(action.fallback_xy[1]))
             if action.capability in ("launch_app", "close_app") and target_package:
                 params.setdefault("package", target_package)
-            # 恢复块里的 launch_app 也要去重：同一 prep 里 bring_target_app_foreground
-            # 会连续触发多次，每条都重发一次启动，屏幕被反复拉回首屏/首启弹窗
-            # （cr-a390541e5dd2 的 api-1-211 一次 prep 起了 3 次）。
             if action.capability in ("launch_app", "open_app") and bool(getattr(ctx, "app_launch_confirmed", False)):
                 out.actions.append({"capability": action.capability, "skipped": "app_already_launched"})
                 continue
@@ -776,7 +743,6 @@ def recover_if_needed(
     execute_only: bool = False,
     exclude_rule_ids: frozenset[str] | None = None,
 ) -> Optional[RecoveryOutcome]:
-    """取证 → 可选合并截图信号 → 匹配 → 执行第一条命中规则。"""
     stopped = _write_stop(ctx)
     if stopped is not None:
         return stopped
@@ -822,7 +788,6 @@ def ensure_target_app_foreground(
     target_package: str = "",
     shot: Any = None,
 ) -> Optional[RecoveryOutcome]:
-    """Case 开环：前台不是被测 App 时 launch 目标包/网址（不处理锁屏/黑屏 advise）。"""
     stopped = _write_stop(ctx)
     if stopped is not None:
         return stopped

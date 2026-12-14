@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Authenticated HTTP/SQL source-context smoke with an isolated provider, not business QA."""
 from copy import deepcopy
 import json
 import os

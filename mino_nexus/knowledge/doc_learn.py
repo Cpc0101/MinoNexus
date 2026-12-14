@@ -1,4 +1,3 @@
-"""DOC_LEARN：从文档分片抽取可验证口径 → knowledge_entries（待审）。"""
 from __future__ import annotations
 
 import json
@@ -94,7 +93,6 @@ def extract_from_source(
     chunk_batch: int = 3,
     max_batches: int = 8,
 ) -> dict[str, Any]:
-    """从已入库文档抽取知识条，写入 knowledge_entries（pending）。"""
     sid = str(source_id or "").strip()
     aid = str(app_id or "").strip()
     if not sid or not aid:

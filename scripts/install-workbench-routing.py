@@ -1,5 +1,3 @@
-"""Migrate the two active TLS vhosts from release templates, then verify the switch."""
-
 import os
 from pathlib import Path
 import re
@@ -10,7 +8,6 @@ import tempfile
 import time
 
 HOSTS = ("workbench.minocc.top", "nexus.minocc.top")
-# Delimiters in strings, escaped tokens and variable expansions are not block boundaries.
 TOKEN = re.compile(r"""\s+|\#[^\n]*|(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\$\{[^}]*\}|[^\s#;{}"'\\])+|[;{}]""")
 PORT443 = re.compile(r"(?:(?:\*|[0-9.]+|\[[0-9a-fA-F:]+\]):)?443")
 
@@ -93,7 +90,6 @@ def render(active, templates):
                 if not http2 and "http2" not in args:
                     block = block[:b-1] + " http2" + block[b-1:]
             if host == HOSTS[1]:
-                # This is the public edge. Do not forward a client-supplied XFF chain.
                 expected = "proxy_set_header X-Forwarded-For $remote_addr;"
                 if expected not in template:
                     raise ValueError("Nexus template lacks edge client address normalization")
@@ -104,7 +100,6 @@ def render(active, templates):
                 headers = directives(body, "proxy_set_header")
                 xff = [(i, j) for i, j, args in headers if args and args[0].strip("\"'").lower() == "x-forwarded-for"]
                 if directives(body, "include") or len(xff) > 1 or not headers:
-                    # Adding the first local proxy_set_header drops all inherited headers.
                     raise ValueError(f"Cannot safely normalize inherited/included Nexus proxy headers in {path}")
                 if xff:
                     i, j = xff[0]
@@ -123,7 +118,6 @@ def render(active, templates):
                     if not old:
                         block = block[:-1] + "\n" + target[2] + "\n}"
                     elif name == "/assets/":
-                        # Preserve extra security headers or access rules in the existing location.
                         a, b, body = old[0]
                         handlers = directives(body, "try_files")
                         if len(handlers) != 1 or handlers[0][2] not in (["$uri", "=404"], ["$uri", "@workbench_previous_asset"]):
@@ -187,8 +181,6 @@ def reload():
     if not before:
         raise RuntimeError("Could not identify serving nginx workers")
     subprocess.run(["systemctl", "reload", "nginx"], check=True)
-    # systemctl reload sends HUP asynchronously. Probing before old workers stop
-    # accepting new connections can incorrectly certify a broken candidate.
     for _ in range(200):
         now = serving_workers(master)
         if now and not before.intersection(now):

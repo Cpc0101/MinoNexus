@@ -1,4 +1,3 @@
-"""MCP OAuth 2.1。发现文档和令牌端点给客户端；同意由已登录的 Workbench 用户完成。"""
 from __future__ import annotations
 
 import asyncio

@@ -1,4 +1,3 @@
-"""Real HTTP/SQL smoke in a temporary database; no product writes or target execution."""
 from copy import deepcopy
 import json
 import os
@@ -44,7 +43,6 @@ def main():
             with execution_user(kwargs.pop('_owner', 'owner')):
                 return _detail(*args, **kwargs)
         ensure_db();assert DB_PATH.parent.resolve()==Path(tmp).resolve()
-        # Same-generation additive upgrade really re-creates the new tables.
         with engine.begin() as conn:
             for name in ('quality_context_reads','workflow_reports','workflow_wakes'):Base.metadata.tables[name].drop(conn)
         apply_additive_migrations(engine,Base.metadata)
@@ -102,7 +100,6 @@ def main():
             app.dependency_overrides[current_session]=lambda:{'user_id':'other'}
             assert client.get(base,params={'report_id':report_id,'section':'export'}).status_code==404
             app.dependency_overrides[current_session]=lambda:{'user_id':'owner'}
-            # Context transport may return fewer rows; receipts and next_offset cover only delivered items.
             large_items=[{**{'revision_id':f'large{i}','content_hash':'f'*64,'kind':'correction','status':'approved'},'content':'x'*120000} for i in range(3)]
             with session_scope() as db:
                 db.add(QualityContext(id='ctx-large',project_id='p',requirement_uid='',request_id='large',request_hash='large',content_hash='a'*64,
@@ -112,7 +109,6 @@ def main():
             with session_scope() as db:assert db.query(QualityContextRead).filter_by(owner_user_id='owner',context_id='ctx-large').count()==1
             second=detail('p','ctx-large',section='memories',offset=first['next_offset'])
             assert second['items'][0]['revision_id']=='large1'
-            # Freeze real contracts and memory packs; merely building/viewing metadata is insufficient.
             case={'case_id':'C0','sn':'phone','platform':'android','script_path':'tests/REQ/C0.py','inputs':{}}
             doc={'owner_user_id':'owner','project_id':'p','app_id':'app','env_profile':'test','device_targets':{'phone':{'target_package':'pkg','target_surface':''}},
                  'cases':[case],'revision':'a'*40,'environment_baseline_digest':'d'*64,'workflow_binding':binding}
@@ -135,7 +131,6 @@ def main():
             for item in plan['items']:item['knowledge_refs']=['kr']
             binding['verification_plans']['C0']=plan
             freeze_contracts(doc,case_sources=sources)
-            # Direct legacy admission cannot synthesize missing matrix or plan.
             with session_scope() as db:
                 flow=db.get(AgentWorkflow,('owner','w'));state=deepcopy(flow.state);state['verification_plans']['C0']=plan;flow.state=state
             doc.update(run_id='original',task_id='original',started_at=now(),revision='a'*40)
@@ -168,7 +163,6 @@ def main():
             tick(dispatch=dispatch);tick(dispatch=dispatch)
             assert len(calls)==1 and calls[0]['derived_from']=='original'
             with session_scope() as db:assert db.get(WorkflowWake,('owner','w','wake1')).task_id=='resumed'
-            # Unknown dispatch with no admission is never blindly retried.
             wake['wake_id']='wake2';assert client.post(base+'/schedule',json={'wake':wake}).status_code==200
             tick(dispatch=lambda app,**args:calls.append(args));tick(dispatch=lambda app,**args:calls.append(args))
             assert len(calls)==2

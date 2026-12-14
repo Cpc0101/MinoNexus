@@ -1,8 +1,3 @@
-"""页面入口档案 API。
-
-按产品要求：**没有审核、发布、导入导出**。抽取完直接 active；这里只提供读取、
-抽取和指纹试算。不改 `nav_fsm*` 的发布合同。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -127,7 +122,6 @@ def extract_entries(
 
 @router.post("/{app_id}/entries/fingerprint", dependencies=[Depends(app_maintainer)])
 def compute_fingerprint(app_id: str, body: FingerprintBody, _sess: dict = Depends(current_session)):
-    """只做 DOM 结构指纹试算，不落库；用于入口详情/排查。"""
     del app_id
     fp = page_fingerprint(list(body.nodes or []), platform=str(body.platform or ""))
     return ok(fp)

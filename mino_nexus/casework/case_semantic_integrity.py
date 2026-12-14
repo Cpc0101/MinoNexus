@@ -1,13 +1,3 @@
-"""Source coverage and executable actions, without changing historical records.
-
-Preconditions are split into two different questions:
-
-* Can the UI plan (operations + checks) be compiled and executed?
-* Can the starting data / device / account state be prepared?
-
-An un-prepared business fixture is not a UI capability gap.  It must be surfaced
-as ``needs_setup`` so the UI steps stay executable once the fixture is ready.
-"""
 import re
 
 SETUP_REFERENCES = frozenset(
@@ -82,12 +72,6 @@ def _classification(status, klass, severity, reason, detail, setup=None):
 
 
 def classify_precondition_line(text, failure=""):
-    """Deterministic fallback when the LLM cannot map a precondition line.
-
-    The result never claims the line is ready.  It only decides whether the line
-    is a source problem (an action written in the wrong column, which must be
-    edited) or a setup problem (data/device state, which can be prepared).
-    """
     raw = str(text or "").strip()
     detail = str(failure or "").strip()
     if _ACTION_RE.search(raw):
@@ -292,7 +276,6 @@ def validate_precondition_hits(hits, claim, fields):
 
             facet, value = rules.get('facet'), rules.get('value')
             op = str(rules.get('op') or 'eq').strip().lower()
-            # 「注册≤30天」只能落在 registered_days，不能复用注册流程阶段。
             age_clause = (registration_age_clauses(str(hit.get('clause') or ''))
                           or registration_age_clauses(str(hit.get('quote') or '')))
             if age_clause:

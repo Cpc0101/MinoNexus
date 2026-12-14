@@ -1,4 +1,3 @@
-"""登录参考图：不可变的导航目标，不是当前证据。"""
 from __future__ import annotations
 
 from typing import Any
@@ -8,11 +7,7 @@ def _evidence_scope(ctx):
     return scope(ctx)
 
 
-
-
-
 def restore_execution_reference(cursor, ctx):
-    """Reference image is an immutable navigation target, never current evidence."""
     from mino_nexus.runtime.cursor_state import in_progress_milestone
     from mino_nexus.runtime.cursor_state import read_state
     from mino_nexus.navigation.login.evidence import can_commit

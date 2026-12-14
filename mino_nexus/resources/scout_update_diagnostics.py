@@ -1,4 +1,3 @@
-"""Owner-scoped observations only; never run maintenance lifecycle or dispatch."""
 from __future__ import annotations
 
 import time
@@ -183,5 +182,4 @@ def diagnose(node_id, sess, opid=""):
     except HTTPException:
         raise
     except Exception:
-        # Failure to load authorization/operation cannot expose partial records.
         raise HTTPException(503, {"reason_code": "diagnostic_unavailable"}) from None

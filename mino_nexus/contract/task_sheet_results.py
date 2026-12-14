@@ -1,4 +1,3 @@
-"""Task-column display records; debug observations are never formal verdicts."""
 import re
 
 from mino_nexus.contract.execution_report import result

@@ -1,4 +1,3 @@
-"""只读截图核对显式目标是否为真实复选框及其状态；不从缺失推断不适用。"""
 from __future__ import annotations
 
 import hashlib

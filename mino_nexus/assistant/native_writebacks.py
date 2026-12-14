@@ -1,4 +1,3 @@
-"""Bind native reports to all required formal targets, without provider IO."""
 from mino_nexus.casework import native_deliveries, case_sources
 from mino_nexus.contract.ownership import current_user_id
 from mino_nexus.core.database import session_scope
@@ -15,13 +14,9 @@ def receive(project_id, args):
     if replay is not None:
         return replay
     if args.get('reconciles_request_id'):
-        # The immutable original, not a later source/run, identifies a readback.
-        # Its owned identity is rechecked inside the write transaction.
         return native_deliveries.write_receipt(project_id, args)
     if workflow_id:
         owner = current_user_id()
-        # Refresh only original receipts. Execution navigation intentionally
-        # needs one target, whereas writeback aggregates all required targets.
         operate(owner, workflow_id, 'get', {})
         with session_scope() as db:
             project_actor(db, project_id)

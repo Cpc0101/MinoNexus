@@ -1,4 +1,3 @@
-"""Durable fixed-manifest scheduling, without model or device decisions."""
 from copy import deepcopy
 from mino_nexus.contract.quality import digest
 from mino_nexus.contract.testing_plan import progress, part_for, text

@@ -1,8 +1,3 @@
-"""页面入口档案的持久化与排序。
-
-没有审核/发布状态机：抽取出来的入口直接 `active`。失败会降置信度、连续失败
-标 `stale`，只是在排序里往后放，不会把运行时卡在“等审批”。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -194,7 +189,6 @@ def _target_score(target: str, row: NavPageEntry) -> float:
 
 
 def upsert_entry(doc: dict[str, Any], *, actor: str = "") -> dict[str, Any]:
-    """插入或合并一条入口。`doc` 的字段与模型同名，缺省安全。"""
     raise ValueError("logic_write_stopped")
     app_id = str(doc.get("app_id") or "")
     if not app_id:
@@ -352,7 +346,6 @@ def record_gap(
     detail: str = "",
     sample_ref: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """记录“知道目标但不知道怎么去”的缺口。重复出现只累加次数。"""
     raw = "|".join([
         norm_key(kind),
         norm_key(target_label),
@@ -388,7 +381,6 @@ def record_gap(
         else:
             row.occurrence_count = int(row.occurrence_count or 0) + 1
             row.last_seen_at = now
-            # 同一个缺口再次出现说明旧结论已失效，重新打开，不能因为曾 resolved 就隐藏。
             row.status = "open"
             if detail:
                 row.detail = str(detail)[:2000]
@@ -491,7 +483,6 @@ def candidates(
     platform: str = "",
     fingerprint: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """按目标名/当前页/指纹给入口打分。只返回 active；stale 仅作最后兜底。"""
     rows = list_entries(app_id, target=target, platform=platform, limit=_MAX_LIST)
     current_fp = _as_dict(fingerprint)
     out: list[dict[str, Any]] = []

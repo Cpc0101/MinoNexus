@@ -1,4 +1,3 @@
-"""Scout 执行脚本时，账号、步骤、失败和证据回调本仓。验证码和模型在 Scout 本机完成。"""
 from __future__ import annotations
 
 import threading
@@ -10,8 +9,6 @@ from mino_nexus.core import protocol as P
 from mino_nexus.core.log import SLog
 
 TAG = "ScriptCallback"
-# 脚本回调不再是一张固定白名单：认不认识由 `_call()` 的分支决定，
-# 不认识的 op 直接回 FAIL 并带上名字，不再静默吞掉。
 STEP_CAP = "script.step"
 SESSION_CAP = "script.session"
 LEASE_CAP = "script.lease"
@@ -88,7 +85,6 @@ def handle(node_id: str, req: P.Execute) -> P.Result:
                             summary="slot state accepted", executor_used="nexus", data=data)
         if cap == "defect.coordinate":
             from mino_nexus.resources.defect_creation import coordinate
-            # Coordination survives the business admission being retired at task end.
             params.pop('run_id', None)
             data = coordinate(node_id, params)
             return P.Result(run_id=req.run_id, step_idx=req.step_idx, status=P.EventStatus.PASS,
@@ -193,7 +189,6 @@ def _require(node_id: str, params: dict[str, Any]) -> ScriptAdmission:
             raise PermissionError("这次运行已经结束")
     reg = get_registry()
     node, reason = getattr(reg, "resolve_inflight", reg.resolve)(admission.sn)
-    # 实体手机跟随当前接入节点，不比较节点认证账号；虚拟槽位仍按节点归属校验。
     from mino_nexus.contract.execution.device import is_physical_platform
     from mino_nexus.resources.access_scope import is_physical_device
 
@@ -415,7 +410,6 @@ def _account_impl(admission: ScriptAdmission, params: dict[str, Any]) -> dict[st
                    case_id=admission.case_id, data_need=data_need)
     otp = str(row.get("otp") or row.get("sms_code") or "").strip()
     if not otp:
-        # 账号行没有码时，按该 slot 的 app/env/surface 策略给固定码。
         otp = str(resolve_otp(scoped_ctx, row)[0] or "").strip()
     policy = account_login_policy(scoped_ctx)
     return {
@@ -439,7 +433,6 @@ def _account_impl(admission: ScriptAdmission, params: dict[str, Any]) -> dict[st
 
 
 def _login_policy(admission: ScriptAdmission, ctx: Any | None = None) -> dict[str, Any]:
-    """把该 slot 的 app/env/surface 生效登录策略交给脚本。"""
     from mino_nexus.resources.accounts.lease import account_login_policy
 
     return account_login_policy(ctx if ctx is not None else getattr(admission, "ctx", None))
@@ -466,7 +459,6 @@ def _step(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
     titled = params.get("number") is None and isinstance(title, str) and bool(title.strip())
     extra: dict[str, Any] = {}
     if titled:
-        # 按标题写的步骤没有用例原文可对：n 是本次运行里 enter 的先后序号，enter/leave 配对。
         text = title.strip()[:300]
         extra["title"] = text
         if action == "enter":
@@ -511,7 +503,6 @@ def _fail(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
 def _note(admission: ScriptAdmission, params: dict[str, Any]) -> dict[str, Any]:
     from mino_nexus.core.note_payload import note_payload
 
-    # Scout sends fields in an envelope; older direct case.note calls are flat.
     fields = params.get("fields") if "fields" in params else {
         key: value for key, value in params.items() if key not in {"run_id", "session_id", "text", "op"}}
     note = note_payload(params.get("text", ""), fields)

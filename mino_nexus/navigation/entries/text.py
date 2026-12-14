@@ -1,10 +1,3 @@
-"""入口文本归一化：只做确定性的清洗，不调用模型。
-
-用例原文里的写法差异很大：全角/半角标点、中英文引号、`1.` 编号、
-尾部括注、`点一下/轻触/点击`、`进入/跳转/打开`。这里把它们收成同一种
-形状，并把“依据哪条规则抽出来的”一起返回，后续存储和排查都能看到
-`rule_id`，而不是只看到一条孤零零的入口。
-"""
 from __future__ import annotations
 
 import re
@@ -55,7 +48,6 @@ def strip_quotes(value: Any) -> str:
 
 
 def _verb_split(text: str, verbs: tuple[str, ...]) -> tuple[str, str] | None:
-    """取句子里最早出现的动词；同位置取更长词，避免“打开”压过“点击”。"""
     best: tuple[int, int, str] | None = None
     for verb in verbs:
         idx = text.find(verb)
@@ -72,7 +64,6 @@ def _verb_split(text: str, verbs: tuple[str, ...]) -> tuple[str, str] | None:
 
 def _clean_target(value: str) -> str:
     target = strip_quotes(value)
-    # 用例里的目标页常带括号说明或“即可/并打开…”后缀；页名只取前半段。
     target = re.split(r"[（(]", target, maxsplit=1)[0]
     target = re.split(r"(?:并|后|然后|即可|，|,|。|\.|；|;|：|:|！|!|？|\?)", target, maxsplit=1)[0]
     target = re.sub(r"^(?:到|至|了|该|这个|那个|对应的)", "", target).strip()
@@ -83,7 +74,6 @@ def _clean_target(value: str) -> str:
 
 
 def _clean_trigger(value: str) -> str:
-    # 入口文案是控件原文，不能按页名规则去掉尾字。“做成真的”不能变成“做成真”。
     text = strip_quotes(value)
     text = re.split(r"[（(]", text, maxsplit=1)[0]
     text = re.split(r"(?:按钮|选项|入口|链接|图标|标签页?|tab|Tab|TAB)", text, maxsplit=1)[0].strip()
@@ -93,7 +83,6 @@ def _clean_trigger(value: str) -> str:
 
 
 def _take_object(value: str) -> str:
-    """取动词后的对象：优先取成对引号里的原文，否则取到动作/标点为止。"""
     text = str(value or "").lstrip()
     if text.startswith('"'):
         end = text.find('"', 1)
@@ -124,15 +113,6 @@ def _looks_like_page(value: str) -> bool:
 
 
 def parse_step(raw: Any) -> dict[str, Any]:
-    """把一条用例步骤拆成动作/对象/目标页，并返回规则来源。
-
-    返回字段：
-    - `text`：归一化后的整句；
-    - `trigger`：可点击的入口文案（没有就是空串）；
-    - `target`：要进入的页面名（没有就是空串）；
-    - `action`：tap/enter/tap_enter/other；
-    - `rule_id` / `confidence` / `warnings` / `source_quote`。
-    """
     source = str(raw or "").strip()
     text = strip_trailing_paren(strip_leading_number(source))
     warnings: list[str] = []
@@ -142,7 +122,6 @@ def parse_step(raw: Any) -> dict[str, Any]:
     rule_id = "case.step.none.v1"
     confidence = 0.0
 
-    # 去掉“在 X 页”这种前置定位，保留 from_hint，避免把“在首页”当成目标。
     from_hint = ""
     m_from = re.match(
         r"^(?:在|从)\s*([^,，]{1,24}?(?:页面|页|界面))(?:\s*(?:上|里|中))?\s*(?=点击|轻触|点一下|点按|单击|输入|等待|$)",
@@ -153,7 +132,6 @@ def parse_step(raw: Any) -> dict[str, Any]:
         if candidate and not re.search(r"(?:点击|轻触|点一下|输入|等待)", candidate):
             from_hint = candidate
 
-    # “点击 X 进入 Y” / “点击 X，跳转到 Y”
     tap = _verb_split(text, _TAP_VERBS)
     enter = _verb_split(text, _ENTER_VERBS)
     if tap:
@@ -162,7 +140,6 @@ def parse_step(raw: Any) -> dict[str, Any]:
         trigger = _take_object(after_tap)
         trigger = _clean_trigger(trigger)
         if enter and (enter[0] in ("进入", "跳转", "打开", "前往", "切换到", "切到", "去到")):
-            # 有“点击 X 进入 Y”时，目标取 enter 之后的部分。
             target = _clean_target(enter[1])
             if target:
                 action = "tap_enter"
@@ -172,7 +149,6 @@ def parse_step(raw: Any) -> dict[str, Any]:
             rule_id = "case.step.tap_only.v1"
             confidence = 0.46
         if trigger and re.search(r"(?:进入|跳转|打开|前往)[^,。;]{0,12}(?:页|页面|界面)", text):
-            # “点击 X 进入商品详情页”：enter 动词被拆在点击对象里时也能取到目标。
             m_page = re.search(r"(?:进入|跳转到?|打开|前往)\s*([^,。;]{1,24}?(?:页|页面|界面))", text)
             if m_page:
                 target = _clean_target(m_page.group(1))
@@ -186,7 +162,6 @@ def parse_step(raw: Any) -> dict[str, Any]:
             rule_id = "case.step.enter_target.v1"
             confidence = 0.62
 
-    # 目标页后缀清理：“进入商品详情页”保留“商品详情页”，后续解析时再去后缀。
     target = _clean_target(target)
     if target and not _looks_like_page(target):
         warnings.append("target_too_generic")
@@ -212,7 +187,6 @@ def parse_step(raw: Any) -> dict[str, Any]:
 
 
 def labels_for_page(value: Any) -> list[str]:
-    """页面名的常见别名：去掉“页面/页/界面”后缀，保留原词。"""
     text = strip_quotes(strip_trailing_paren(value))
     text = re.sub(r"^(?:进入|跳转到?|打开|前往|切换到?|去往?)", "", text).strip()
     out: list[str] = []
@@ -223,7 +197,6 @@ def labels_for_page(value: Any) -> list[str]:
 
 
 def parse_numbered_items(values: Any) -> list[tuple[int, str]]:
-    """把 `["1. ...", "2. ..."]` 或带编号的整段文本拆成 (序号, 正文)。"""
     items: list[tuple[int, str]] = []
     if isinstance(values, str):
         values = [values]

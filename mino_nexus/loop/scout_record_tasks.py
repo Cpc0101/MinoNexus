@@ -1,4 +1,3 @@
-"""Durable Scout admissions. Transport acknowledgement never means test success."""
 from __future__ import annotations
 
 import time
@@ -15,7 +14,6 @@ from mino_nexus.resources.scout_transport_owner import (
 
 
 def _owner_or_physical(node: Any, row: dict[str, Any]) -> bool:
-    """实体手机跟随接入节点；Web/桌面仍要求节点认证账号一致。"""
     if str(getattr(node, "owner_user_id", "") or "") == str(row.get("owner_user_id") or ""):
         return True
     return is_physical_record(row, node)
@@ -48,7 +46,6 @@ def native_blocker(node, platform, sn, revision, lock):
 
 
 def project(row: dict[str, Any]) -> bool:
-    """Project only the last durable summary; evidence remains on the original node."""
     from mino_nexus.casework import run_store
     with execution_user(row["owner_user_id"]), run_store.locked():
         latest = records.get(row["session_id"])
@@ -58,7 +55,7 @@ def project(row: dict[str, Any]) -> bool:
 def _project(row: dict[str, Any]) -> bool:
     from mino_nexus.casework import run_store
     if records.manually_closed(row):
-        return False  # The exact case was already projected in the review transaction.
+        return False
     summary = row.get("summary") or {}
     with execution_user(row["owner_user_id"]):
         doc = run_store.get(row["task_id"])
@@ -67,7 +64,7 @@ def _project(row: dict[str, Any]) -> bool:
         from mino_nexus.casework.dynamic_account_requeue import settle
         decision = settle(row)
         if decision == "requeued":
-            return True  # The old session remains readable but cannot project onto its successor.
+            return True
         doc = run_store.get(row["task_id"]) or doc
         closed = not run_store.task_is_live(doc)
         if closed and (not doc.get("finished_at") or row["status"] not in records.TERMINAL):
@@ -106,10 +103,6 @@ def _project(row: dict[str, Any]) -> bool:
             settle_terminal_task(row["task_id"], row["owner_user_id"])
             return True
         if fields.get("resource_isolated") and decision != "isolated":
-            # Isolation flags a possibly-committed business write. Once Scout's sealed
-            # stop proof lands, the worker is gone and only the business baseline stays
-            # pending; keeping the ledger "isolated" would strand device and account
-            # leases on a task no recovery path can ever settle.
             stopped = bool(summary.get("sealed")) and records.stop_evidence_confirmed(row)
             entry = {
                 "state": "settled" if stopped else "isolated", "sn": row["sn"],
@@ -165,11 +158,10 @@ def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) ->
     if row is not None:
         from mino_nexus.resources.access_scope import node_owner_id
 
-        # Scout 记录绑定的是节点认证账号；实体手机的本地记录仍属于使用者。
         incoming = normalize_incoming(row, incoming, node_owner_id(node_id))
     row = records.receive(node_id, incoming, verified_lookup=verified_lookup)
     if records.manually_closed(row) or incoming["summary_version"] < row["summary_version"]:
-        return row  # A stale outbox item must not clear a newer rollback diagnosis.
+        return row
     try:
         from mino_nexus.assistant.task_sheet_results import capture_debug
         capture_debug(row["owner_user_id"], row["task_id"], row.get("summary") or {})
@@ -180,7 +172,6 @@ def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) ->
     except Exception as exc:
         from mino_nexus.loop.scout_resource_resolution import request_projection_repair
         request_projection_repair()
-        # The index is committed; its ACK is independent of retryable projection.
         SLog.e("ScoutRecords", f"projection pending node={node_id} session={row['session_id']} "
                f"attempt={row['attempt_id']} version={row['summary_version']}: {type(exc).__name__}")
     return row
@@ -200,7 +191,6 @@ def restore_admission(node_id: str, session_id: str):
         ctx.project_id, ctx.env_profile = data.get("project_id", ""), data.get("env_profile", "test")
         ctx.env_surface = str(data.get("env_surface") or "")
         if "env_surface" not in data:
-            # Older admissions can recover the selected channel from their owner's task.
             from mino_nexus.casework import run_store
             doc = run_store.get(row["task_id"]) or {}
             target = (doc.get("device_targets") or {}).get(row["sn"]) or {}
@@ -317,7 +307,6 @@ def _request(row, node, cap, params):
     payload = row["payload"]
     owner = wire_owner(row, node)
     if owner != str(params.get("owner_user_id") or ""):
-        # 不改本地记录和不可变载荷，只在这次线路请求上换 owner。
         params = {**params, "owner_user_id": owner}
     hint = dict(row["context"].get("device_hint") or {})
     store_id = row["context"].get(P.SCRIPT_STORE_KEY)
@@ -370,7 +359,6 @@ def _attempt_result(row):
 
 
 def wait_attempt(row: dict[str, Any]) -> dict[str, Any]:
-    """One reconciliation pulse; a pending receipt retains ownership, not a thread."""
     row = records.get(row["session_id"]) or row
     if row["status"] not in records.TERMINAL and not records.manually_closed(row):
         _reconcile_once(row)
@@ -557,7 +545,7 @@ def _project_capacity_wait(row, reason):
         wait = _receipt_wait(current)
         if wait is None and (current["context"].get("receipt_verification") or {}).get("state") == "confirmed":
             if unknown and reason != "scout_store_contract_unavailable":
-                return  # A concurrently restored receipt won over an earlier absence.
+                return
         wait = wait or {"reason_code": reason, "execution_started": "unknown" if unknown else "no"}
         doc = run_store.get(row["task_id"]) or {}
         unit = str(row["payload"].get("execution_unit_id") or "")
@@ -569,7 +557,6 @@ def _project_capacity_wait(row, reason):
 
 
 def refresh_resources(row: dict[str, Any]) -> bool:
-    """Resume only the original durable resource epoch; never reacquire another one."""
     request = row["context"].get("resource_request") or {}
     if not request or row["status"] in records.TERMINAL:
         return True

@@ -1,4 +1,3 @@
-"""合并 Scout 心跳 device_workload 与 Nexus run_store 的在途 run。"""
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -13,13 +12,11 @@ from mino_nexus.contract.runs import get, running_run_ids_for_sn
 
 
 def scout_workload_busy(workload: P.DeviceWorkload | None) -> bool:
-    """Whether a non-Web workload row represents an executing step."""
     if workload is None:
         return False
     if workload.run_id or workload.capability_id or workload.step_idx >= 0:
         return True
     total, free, quarantined = workload.lanes_total, workload.lanes_free, workload.lanes_quarantined
-    # Missing or invalid capacity must not release an uncertain non-Web device.
     if (type(total) is not int or type(free) is not int or type(quarantined) is not int
             or total <= 0 or not 0 <= free <= total or not 0 <= quarantined <= total - free):
         return True

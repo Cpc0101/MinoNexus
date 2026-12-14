@@ -1,4 +1,3 @@
-"""Validate complete static release contents against its immutable source identity."""
 import hashlib
 import json
 from pathlib import Path, PurePosixPath

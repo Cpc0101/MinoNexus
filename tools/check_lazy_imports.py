@@ -1,19 +1,3 @@
-"""函数内 import 的解析检查（只读）。
-
-`compileall` / `create_app()` / `arch_report` 都看不见**函数体内的 import**：
-模块能编译、能导入，直到某条接口第一次走到那行才炸。2026-10-22 的
-`GET /project/{id}/collab/workspaces/{id}` 500 就是这么来的 ——
-`case_store._public` 里 `from ... import stored_preview_lines`，那个名字
-已经被搬到 `contract/case_preview.py` 了。
-
-本工具把每个 `mino_nexus/**/*.py` 里出现在函数体内的 import 逐个解析，
-名字不存在就报错。用法：
-
-    python3 tools/check_lazy_imports.py          # 打印问题，exit 1
-    python3 tools/check_lazy_imports.py -v       # 同时打印检查了多少条
-
-只读：不写文件、不连数据库、不发网络请求。
-"""
 from __future__ import annotations
 
 import ast
@@ -28,7 +12,6 @@ PKG = ROOT / "mino_nexus"
 
 
 def _prepare_env() -> tempfile.TemporaryDirectory:
-    """导入期 `core/paths.py` 会建目录；给它一个临时根，别碰真实数据。"""
     tmp = tempfile.TemporaryDirectory(prefix="mino-lazy-import-")
     os.environ["MINO_NEXUS_DATA_DIR"] = tmp.name
     os.environ["MINO_NEXUS_DEV_DATA_DIR"] = tmp.name
@@ -72,12 +55,11 @@ def scan() -> list[tuple[str, int, str]]:
                     checked += 1
                     try:
                         mod = importlib.import_module(module)
-                    except Exception as exc:  # 模块本身都进不去
+                    except Exception as exc:
                         problems.append((rel, node.lineno, f"import {module}: {exc!r}"))
                         continue
                     if name is None or name == "*" or hasattr(mod, name):
                         continue
-                    # `from pkg import 子模块` 是合法的：属性在首次访问时才绑定。
                     if _is_submodule(module, name):
                         continue
                     problems.append((rel, node.lineno, f"from {module} import {name}: 名字不存在"))

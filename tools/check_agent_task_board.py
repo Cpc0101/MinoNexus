@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable task-board admission and read-model integration smoke."""
 import json
 import os
 import sys
@@ -41,11 +40,9 @@ def main():
             assert len(calls) == previous, 'admission must precede side effects'
 
         with patch('mino_nexus.assistant.assistant_reports.configuration', return_value={'effective_url': 'https://fixture.invalid', 'source': 'fixture'}):
-            # Tier 1: unattached debug_case_execute runs directly without creating a task board.
             tier1 = execute('fixture-owner', 'debug_case_execute', {})
             assert not tier1.get('isError') and len(calls) == 1
             assert tasks.listing('fixture-owner', view_kind='all')['total'] == 0
-            # Tier 2: formal case_run without agent_task_id is still rejected.
             rejected({}, 'agent_task_binding_required', tool_name='case_run')
             task = tasks.create('fixture-owner', 'business', 'Fixture scope', scope='Requirement A', environment='pre', include_readiness=True)
             assert task['requires_visible_startup'] is False
@@ -201,7 +198,6 @@ def main():
                 raise AssertionError('Dependent activity started early')
             stage('preparation', 'completed')
             assert stage('verification', 'running')['presentation']['activities'][-1]['status'] == 'running'
-            # No longer blocked by agent_task_startup_required; bound debug still enforces locked workflow.
             rejected({'agent_task_id': 'business'}, 'case_source_not_locked')
             rejected({'agent_task_id': 'other-owner-task'}, 'agent_task_binding_invalid')
             try:
@@ -330,7 +326,6 @@ def main():
             sequential = tasks.mutate('plan-owner', 'run-only', 'event',
                                       {'event_id': 'verify-start', 'summary': 'Verify', 'phase': 'verification', 'activity_status': 'running'})
             assert [a['status'] for a in sequential['presentation']['activities']] == ['completed', 'running', 'pending']
-            # Phase-only clients report a start, not completed prerequisites.
             phases = ['analysis', 'case_design', 'report']
             fresh = tasks.create('state-owner', 'phase-only', 'Phase only', activity_plan=phases)
             assert fresh['lifecycle_status'] == 'running' and fresh['runtime_status'] == 'running'
@@ -359,7 +354,6 @@ def main():
             eligible = tasks.mutate('state-owner', 'phase-only', 'event', {
                 'event_id': 'eligible', 'summary': 'Draft cases', 'phase': 'case_design'})
             assert eligible['activity_progress'] == {'analysis': 'completed', 'case_design': 'running'}
-            # Legacy observations remain read-only and never manufacture a ledger.
             with session_scope() as db:
                 row = db.get(AgentTask, ('state-owner', 'phase-only'))
                 row.state = {**row.state, 'activity_progress': {}}
@@ -396,7 +390,6 @@ def main():
                 'activity_status': 'completed', 'status': 'completed'})
             assert finished['activity_progress'] == {'preparation': 'completed'}
             assert finished['lifecycle_status'] == 'ended' and finished['task_outcome'] == 'completed'
-            # Runtime waits, questions and tool callbacks cannot pause or end a task.
             tasks.create('state-owner', 'legacy-receipt', 'Legacy receipt', activity_plan=['preparation', 'verification'])
             legacy_args = {'event_id': 'started', 'summary': 'Prepare', 'phase': 'preparation', 'activity_status': 'running'}
             original = tasks.mutate('state-owner', 'legacy-receipt', 'event', legacy_args)
@@ -437,7 +430,6 @@ def main():
             assert resumed['status'] == resumed['lifecycle_status'] == 'running'
             repeated = tasks.mutate('state-owner', 'states', 'resume', {**resume, 'expected_revision': late['revision']})
             assert repeated['revision'] == resumed['revision']
-            # Full admission of normal calls still leaves two slots for a linked original stop.
             from mino_nexus.models.scout_record import ScoutRecord
             with session_scope() as db:
                 db.add(ScoutRecord(session_id="debug-seat", attempt_id="attempt-seat", task_id="run-seat",
@@ -497,8 +489,6 @@ def main():
             assert stale['reported_status'] == 'waiting_tool' and stale['heartbeat_state'] == 'stale'
             tool_running = rebase(60, 'waiting_tool')
             assert tool_running['liveness'] == 'active' and tool_running['status'] == 'waiting_tool', tool_running
-            # A live Nexus call keeps pulsing independently of the external client.
-            # A retained start receipt alone must not suppress stale detection.
             tasks.tool_begin('routing-owner', 'liveness', 'long-call', 'debug.case.execute', 'Long device call')
             long_call = rebase(1800, 'waiting_tool')
             assert long_call['liveness'] == 'stale' and long_call['status'] == 'unknown', long_call
@@ -516,8 +506,6 @@ def main():
             tasks.tool_end('routing-owner', 'liveness', 'long-call', 'debug.case.execute', True, 1800000)
             after_call = rebase(1800, 'waiting_tool')
             assert after_call['liveness'] == 'stale' and after_call['in_flight_tools'] == [], after_call
-            # A crashed client can leave an open call behind; the ceiling must end
-            # that trust instead of hiding the task as active forever.
             with session_scope() as db:
                 row = db.get(AgentTask, ('routing-owner', 'liveness'))
                 row.state = {**row.state, 'status': 'waiting_tool',

@@ -1,4 +1,3 @@
-"""Human-readable facts from owned, explicitly linked ledgers."""
 from copy import deepcopy
 from datetime import datetime, timezone
 from mino_nexus.contract.agent_question_policy import internal_question
@@ -15,11 +14,6 @@ _DERIVATION_ORDER = ('analysis', 'authoring', 'preparation', 'verification')
 
 
 def _derived_activities(workflow_state, cov):
-    """Recover the real activity combination from a linked workflow when none was declared.
-
-    Only a locked workflow gives a trustworthy sequence: while the source is still
-    being drafted the work is design, and a closed run only delivers the report.
-    """
     if not workflow_state.get('expected_units'):
         return None
     if not workflow_state.get('source_read_id'):
@@ -34,9 +28,6 @@ def _derived_activities(workflow_state, cov):
     if 'exploration' in stages:
         steps.append('exploration')
     if not steps:
-        # A sealed workflow can have no pending attempt or next_action while its
-        # linked task carries no declared plan yet. Derive the real run sequence
-        # from coverage instead of pretending only the delivery report remains.
         if cov.get('missing'):
             steps = ['authoring', 'preparation', 'verification']
         elif cov.get('verification_missing') or cov.get('pending_dependencies'):
@@ -48,12 +39,6 @@ DESIGN_STAGES = {'analysis', 'case_design', 'authoring'}
 
 
 def _design_open(workflow_state, cov):
-    """True when a linked, sealed workflow still has design work for some unit.
-
-    Used to keep an agent's declared activity plan honest: a plan that still
-    promises 理解需求/编写 for a run-only workflow would show steps the server
-    refuses to accept.
-    """
     if not workflow_state.get('expected_units') or not workflow_state.get('source_read_id'):
         return None
     if pending_impact_units(workflow_state):
@@ -116,7 +101,6 @@ def project(db, row):
                     'active_attempts': [a for a in full['attempts'] if not a['outcome']][-10:]})
                 if derived is None:
                     derived = _derived_activities(workflow_state, full['coverage'])
-                # None means the source is not locked yet: the real sequence is still design.
                 pending = _design_open(workflow_state, full['coverage'])
                 if (pending is None or pending or
                         (state.get("intent") == "full" and (state.get("authoring_recovery") or {}).get(ref["id"]) == workflow_state.get("source_read_id"))):
@@ -126,9 +110,6 @@ def project(db, row):
             if run and run.owner_user_id == row.owner_user_id:
                 doc = run.payload or {}
                 execution = {'task_id': ref['id'], 'status': doc.get('status'), **receipts(doc)}
-    # An execute_only task is registered after requirement and case work are
-    # locked. Even without a linked workflow it must never derive or display the
-    # design stages, because the server also refuses those phases.
     intent = state.get('intent') or 'full'
     if intent == 'execute_only':
         design_open = False
@@ -139,8 +120,6 @@ def project(db, row):
     phase_source = 'phase_report' if phase and (action or state.get('next_action')) else ''
     design_phase_stale = intent == 'execute_only' and phase in DESIGN_STAGES
     if design_phase_stale:
-        # Legacy tasks registered before execute_only existed can still carry
-        # the design action text; the plan gate says that work never ran.
         action = ''
         phase_source = ''
     if workflows:
@@ -161,7 +140,6 @@ def project(db, row):
     if declared and (intent == 'execute_only' or (derived is not None and not design_open)):
         declared = [step for step in declared if step not in DESIGN_STAGES]
     if derived is not None and not declared and phase not in derived and state['status'] not in {'completed', 'failed', 'cancelled'}:
-        # A stale phase declaration cannot override the linked workflow's pending work.
         phase = derived[0]
         action = ''
         phase_source = ''
@@ -200,9 +178,6 @@ def project(db, row):
         environment = ' · '.join([app.name if app else target['app_id'], target['platform'], target['environment']])
     if (declared and phase and phase not in declared
             and state['status'] not in {'completed', 'failed', 'cancelled'}):
-        # The declared plan is authoritative once design stages are filtered.
-        # A stale phase declaration (e.g. analysis for a rerun) must not show a
-        # step the plan and admission gate do not contain.
         progress = state.get('activity_progress') or {}
         phase = next((step for step in declared if progress.get(step) in {'running', 'failed'}), '')
         if not phase:
@@ -232,7 +207,6 @@ def project(db, row):
         activity['status_source'] = 'activity_event' if activity['status'] != 'pending' else ''
         if (activity['phase'] == phase and activity['status'] == 'pending' and phase_source
                 and state['status'] not in {'completed', 'failed', 'cancelled'}):
-            # An observed start is not a completed dependency or a ledger transition.
             activity.update(status='running', status_source=phase_source)
     return {'activities': activities,
             'phase_source': phase_source,

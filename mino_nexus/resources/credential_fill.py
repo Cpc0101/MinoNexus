@@ -1,4 +1,3 @@
-"""按已租账号/OTP 修复 input_text 的 params：执行期的参数补全。"""
 from __future__ import annotations
 
 from typing import Any
@@ -10,7 +9,6 @@ def fill_input_text_from_ctx(
     cap_id: str,
     ctx: Any = None,
 ) -> dict[str, Any]:
-    """租号/OTP 网关补 params.text；邮箱登录强制 email 字段与库内邮箱，phone 仅用 acc.phone。"""
     out = dict(params or {})
     if str(cap_id or "").strip() != "input_text":
         return out

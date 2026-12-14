@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Receipt lookup timeout, resource quarantine, and recovery of the original attempt."""
 import os
 from pathlib import Path
 import sys
@@ -23,7 +22,6 @@ def wait_until(check, seconds=7):
 
 
 def drive_attempt(tasks, records, sid):
-    """Drive independent pulses under the fixture's own finite deadline."""
     end = time.monotonic() + 15
     while time.monotonic() < end:
         result = tasks.wait_attempt(records.get(sid))
@@ -138,7 +136,6 @@ def main():
                     with run_store._LOCK:
                         run_store._LIVE.pop("lost", None)
                     assert timed_out()["waiting_resources"][0] == wait
-                    # The caller's cancellation request must not hide or bypass verification.
                     assert run_store.cancel_run("lost")["pending"]
                     assert timed_out()["waiting_resources"][0] == wait
                     probes = len(calls)
@@ -256,7 +253,6 @@ def main():
                     new_review = submit({**evidence, "write_ref": "business-audit:221"}).json()["data"]["review"]
                     assert approve("reviewer", review["review_id"]).status_code == 409
                     assert assert_isolated() == original_epochs
-                    # A subsequent exact-attempt write invalidates the reviewed scope.
                     with session_scope() as db:
                         run = db.get(AppRegressionRun, "manual")
                         run.payload = {**run.payload, "write_safety": {**run.payload["write_safety"],

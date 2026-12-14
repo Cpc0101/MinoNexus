@@ -1,16 +1,4 @@
-# !/usr/bin/env python
 # -*-coding:utf-8 -*-
-"""纯文本 OpenAI-compatible chat 客户端（不带截图）。
-
-为什么不复用 copilot_service._call_openai_compatible_plan？
-  - 那个 caller 强绑定 copilot 的坐标 / 截图机制（_append_openai_image / preview 提示）
-  - regression 的 PLAN_OVERVIEW_TEXT、SINGLE_STEP_REPLAN 是文本-only，强行复用会塞一堆图相关 prompt 噪音
-
-支持：
-  - Volcengine Doubao（关 thinking）/ OpenAI / 任何 OpenAI-compatible endpoint
-  - 通过 system_settings_service.get_ai_provider_credentials 拿 provider
-  - 返回解析好的 JSON dict + parse_meta；解析失败返回 (None, meta)
-"""
 from __future__ import annotations
 
 import json
@@ -23,19 +11,12 @@ from mino_nexus.core.log import SLog
 
 TAG = "RegressionLLM"
 
-# ---------- 重试与超时策略 ----------
-# 只对「可能自愈」的失败重试：限流、网关抖动、读超时、JSON 解析失败。
-# 业务错误（401/403/404/422）不重试，重试只会浪费额度。
-# max_tokens 截断不在这里重试（同预算再打一次几乎必然再截断；由调用方拆批 / 加预算）。
 _RETRY_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 _MAX_ATTEMPTS = 3
-_PARSE_RETRIES = 1  # 解析失败后再完整打一轮（填点乱码 JSON 这类偶发花活）
+_PARSE_RETRIES = 1
 _CONNECT_TIMEOUT_SEC = 10.0
-# 读超时跟调用方 timeout_sec 走，不再按 max_tokens 放大。
-# 曾经按 12288 token 估到 ~8 分钟，豆包灌空白时界面会一直无返回。
 _READ_TIMEOUT_MAX_SEC = 600.0
 _STREAM_IDLE_TIMEOUT_SEC = 20.0
-# 流式早停：`{` 后一直空白、始终不出 JSON 键，就掐掉，避免等满 max_tokens。
 _MELT_MIN_CHARS = 200
 _MELT_MAX_ALNUM = 12
 _MELT_KEY_DEADLINE_SEC = 4.0
@@ -63,22 +44,9 @@ def _safe_record_llm(*, messages, parsed=None, raw_text: str = "", meta=None) ->
             pass
 
 
-# ---------- JSON 抽取 ----------
-
-
-
-
 from mino_nexus.contract.tool_calls import _extract_first_json_object  # noqa: F401,E402
 
 def _salvage_truncated_json(text: str) -> Optional[dict[str, Any]]:
-    """抢救被 max_tokens 截断的 JSON：丢掉最后一个不完整的元素，补齐括号。
-
-    为什么需要：`_extract_first_json_object` 靠括号配平，截断的输出永远配不平，
-    整批结果会被丢掉（一批 8 个测试点的用例全变模板桩）。截断时前面的元素通常是完整的，
-    能救回来多少就算多少，剩下的交给调用方按「没覆盖到」重试。
-
-    返回 None 表示连一个完整元素都没有。
-    """
     s = str(text or "").strip()
     start = s.find("{")
     if start < 0:
@@ -87,7 +55,7 @@ def _salvage_truncated_json(text: str) -> Optional[dict[str, Any]]:
     stack: list[str] = []
     in_str = False
     esc = False
-    cut = -1                      # 可安全截断的位置（不含）
+    cut = -1
     cut_stack: Optional[list[str]] = None
 
     def mark(pos: int) -> tuple[int, list[str]]:
@@ -114,21 +82,14 @@ def _salvage_truncated_json(text: str) -> Optional[dict[str, Any]]:
                 break
             stack.pop()
             if stack:
-                # 刚闭合一个嵌套值，且外层还开着 —— 切在这里一定是完整元素边界
                 cut, cut_stack = mark(i + 1)
             else:
-                # 整个对象闭合了，说明并没有截断
                 try:
                     return json.loads(s[start : i + 1])
                 except Exception:
                     pass
             continue
         if ch == "," and stack:
-            # 只在「完整元素边界」切，否则会留下 {"case_id":"c"} 这种残缺元素
-            # —— 那正是要消灭的静默垃圾。
-            #   · stack[-1] == "["  → 数组元素之间，前一个元素一定完整
-            #   · len(stack) == 1   → 根对象的顶层字段之间，前一个 key:value 一定完整
-            # 嵌套对象内部的逗号（len>1 且 stack[-1]=="{"）一律不切。
             if stack[-1] == "[" or len(stack) == 1:
                 cut, cut_stack = mark(i)
 
@@ -142,7 +103,6 @@ def _salvage_truncated_json(text: str) -> Optional[dict[str, Any]]:
 
 
 def _first_root_array_span(text: str) -> Optional[tuple[int, int]]:
-    """根对象里第一个顶层数组的 [start, end) 下标（含括号）。找不到返回 None。"""
     s = str(text or "")
     brace = s.find("{")
     if brace < 0:
@@ -183,13 +143,11 @@ def _first_root_array_span(text: str) -> Optional[tuple[int, int]]:
             if depth_arr == 0 and arr_start >= 0:
                 return arr_start, i + 1
     if arr_start >= 0:
-        # 数组未闭合（截断）：仍返回起点，交给后续截断抢救
         return arr_start, len(s)
     return None
 
 
 def _guess_array_key(items: list) -> str:
-    """根据数组元素形状猜根字段名。"""
     for it in items:
         if not isinstance(it, dict):
             continue
@@ -201,13 +159,6 @@ def _guess_array_key(items: list) -> str:
 
 
 def _salvage_mangled_root_array(text: str) -> Optional[dict[str, Any]]:
-    """抢救根键名被写烂、但后面仍是对象数组的输出。
-
-    真实事故形态（fill_points）：
-      { "\\n\\n  : [ {"text":"...","kind":"正向",...}, ... ] }
-    `"points"` 键碎掉后整段无法 json.loads，截断抢救也配不平；
-    把第一个顶层数组抠出来再包回 {"points":[...]} / {"cases":[...]} 即可。
-    """
     span = _first_root_array_span(text)
     if not span:
         return None
@@ -219,14 +170,12 @@ def _salvage_mangled_root_array(text: str) -> Optional[dict[str, Any]]:
         if isinstance(parsed, list):
             items = parsed
     except Exception:
-        # 数组本身被截断：补成 {"points": [...完整元素] }
         wrapped = '{"points":' + chunk
         salvaged = _salvage_truncated_json(wrapped)
         if isinstance(salvaged, dict) and isinstance(salvaged.get("points"), list):
             items = salvaged["points"]
     if not isinstance(items, list) or not items:
         return None
-    # 只要有一个像样的对象元素才认，避免把随便一个 `[1,2` 当成结果
     if not any(isinstance(x, dict) and (x.get("text") is not None or x.get("case_id") is not None) for x in items):
         return None
     key = _guess_array_key(items)
@@ -234,7 +183,6 @@ def _salvage_mangled_root_array(text: str) -> Optional[dict[str, Any]]:
 
 
 def extract_chat_content(resp_json: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """从 OpenAI-compatible response 取出 assistant 文本。"""
     if not isinstance(resp_json, dict):
         return "", {"reason": "non-dict response"}
     choices = resp_json.get("choices") or []
@@ -271,7 +219,6 @@ def extract_chat_content(resp_json: dict[str, Any]) -> tuple[str, dict[str, Any]
 
 
 def parse_token_usage(usage: Any) -> dict[str, int]:
-    """兼容 OpenAI / 方舟 usage 字段。"""
     if not isinstance(usage, dict):
         return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
@@ -281,15 +228,11 @@ def parse_token_usage(usage: Any) -> dict[str, int]:
 
 
 def _parse_openai_chat_completion(resp_json: dict[str, Any]) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
-    """从 OpenAI-compatible response 取 content 并解析成 JSON dict。"""
     content, meta = extract_chat_content(resp_json)
     if not content and meta.get("reason"):
         return None, meta
     parsed = _extract_first_json_object(content)
     return parsed, meta
-
-
-# ---------- HTTP 调用 ----------
 
 
 def _is_volcengine_doubao(provider_id: str = "", model: str = "") -> bool:
@@ -301,14 +244,12 @@ def _is_volcengine_doubao(provider_id: str = "", model: str = "") -> bool:
 
 
 def _volcengine_extras(provider_id: str = "", model: str = "") -> dict[str, Any]:
-    """方舟关 thinking，避免推理链污染 JSON。"""
     if _is_volcengine_doubao(provider_id, model):
         return {"thinking": {"type": "disabled"}}
     return {}
 
 
 def _response_format(json_mode: bool, response_schema: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """优先 json_schema（能约束枚举和必填），provider 不支持时降级 json_object。"""
     if response_schema:
         return {
             "type": "json_schema",
@@ -324,12 +265,11 @@ def _response_format(json_mode: bool, response_schema: Optional[dict[str, Any]])
 
 
 def _read_timeout(max_tokens: Optional[int], timeout_sec: float) -> float:
-    del max_tokens  # 不再按输出预算放大，避免空白生成把等待拖到数分钟
+    del max_tokens
     return float(min(_READ_TIMEOUT_MAX_SEC, max(float(timeout_sec or 0), 30.0)))
 
 
 def _stream_idle_timeout(timeout_sec: float) -> float:
-    """SSE 两次 chunk 之间的空闲上限；墙钟仍由 timeout_sec 卡住。"""
     return float(min(_STREAM_IDLE_TIMEOUT_SEC, max(8.0, float(timeout_sec or 0))))
 
 
@@ -349,11 +289,6 @@ def _delta_text(delta: Any) -> str:
 
 
 def repair_utf8_mojibake(text: str) -> str:
-    """还原「UTF-8 字节被当成 Latin-1 解开」的中文乱码。
-
-    HTTP 无 charset 时，requests 会按 ISO-8859-1 解 SSE 行，`当前` 变成 `å½å`。
-    整段能 latin-1→utf-8 才改写；已经是中文或真 Latin-1 则原样返回。
-    """
     raw = str(text or "")
     if not raw:
         return raw
@@ -365,7 +300,6 @@ def repair_utf8_mojibake(text: str) -> str:
 
 
 def _iter_sse_text_lines(resp: Any):
-    """按行读 SSE。强制 UTF-8，避免 requests 在无 charset 时用 Latin-1。"""
     try:
         enc = str(getattr(resp, "encoding", None) or "").lower().replace("_", "-")
         if enc in ("", "iso-8859-1", "latin-1", "iso8859-1"):
@@ -386,15 +320,10 @@ def _iter_sse_text_lines(resp: Any):
 
 
 def has_json_object_key(text: str) -> bool:
-    """是否已经出现 `"thought":` / `"restart":` 这类对象键。"""
     return bool(_JSON_OBJECT_KEY_RE.search(str(text or "")))
 
 
 def looks_like_output_melt(text: str) -> bool:
-    """豆包偶发从 `{` 起灌空白，一直写到 max_tokens 才停。
-
-    真正的 JSON 会很快出现 `"ident":`；空白熔断几乎没有字母数字。
-    """
     raw = str(text or "")
     if len(raw) < _MELT_MIN_CHARS:
         return False
@@ -412,7 +341,6 @@ def _consume_sse_chat(
     timeout_sec: float,
     on_text=None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
-    """读 OpenAI-compatible SSE。空白熔断 / 墙钟超时立刻关连接，避免等满 max_tokens。"""
     text = ""
     finish_reason = ""
     usage: Any = None
@@ -470,7 +398,6 @@ def _consume_sse_chat(
                 structure["legacy_delta_chunks"] += 1
             msg = choice.get("message") if isinstance(choice.get("message"), dict) else {}
             if msg.get("tool_calls"):
-                # message 是完整快照，不能把 arguments 再追加到已收到的 delta 后。
                 tool_acc = [dict(row) for row in msg["tool_calls"] if isinstance(row, dict)]
                 structure["message_chunks"] += 1
             elif isinstance(msg.get("function_call"), dict):
@@ -550,7 +477,6 @@ def _post_chat_completions(
     max_attempts: int = _MAX_ATTEMPTS, stream: bool = True, on_text=None,
     deadline_monotonic: Optional[float] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
-    """所有文本/视觉/function calling 通过 LiteLLM；400 不删参、不重试。"""
     from mino_nexus.platform.model_sdk import sdk, connection, model_info, error_meta, ChatStream, ChatResponseTrace
     from mino_nexus.platform.llm.usage import begin_attempt, record_attempt
     from mino_nexus.platform.settings import validate_provider_owner
@@ -589,7 +515,7 @@ def _post_chat_completions(
         if fmt and "response_format" in supported:
             params["response_format"] = fmt
         elif fmt:
-            meta["json_mode_downgraded"] = True  # SDK 预先声明不支持，仍用现有文本 JSON 解析
+            meta["json_mode_downgraded"] = True
         if native == "volcengine":
             params.update(_volcengine_extras(str(provider.get("id") or ""), model))
         params.update(provider.get("model_parameters") or {})
@@ -669,7 +595,6 @@ def _post_chat_completions(
     return None, meta
 
 def _backoff_delay(attempt: int) -> float:
-    """1s、3s 起步，带抖动 —— 并发分片同时撞限流时不要一起重试。"""
     return 1.0 * (3 ** (attempt - 1)) + random.uniform(0.0, 0.5)
 
 
@@ -684,7 +609,6 @@ def call_chat_plain(
     on_text=None,
     max_attempts: int = _MAX_ATTEMPTS,
 ) -> tuple[str, dict[str, Any]]:
-    """纯文本对话。返回 (assistant_text, meta)，失败时文本为空且 meta.error 有值。"""
     resp_json, meta = _post_chat_completions(
         provider=provider,
         messages=messages,
@@ -704,7 +628,6 @@ def call_chat_plain(
     meta.update(parse_meta)
     from mino_nexus.platform.model_sdk import record_decoded_response_trace
     record_decoded_response_trace(meta, parse_meta)
-    # A tool-only assistant turn is a valid response, even without prose.
     if not content and not meta.get("tool_calls"):
         meta["error"] = meta.get("error") or meta.get("reason") or "empty assistant content"
     _safe_record_llm(messages=messages, raw_text=content, meta=meta)
@@ -718,11 +641,6 @@ def _parse_chat_json(
     require_tool_calls: bool = False,
     allow_partial_json: bool = True,
 ) -> tuple[Optional[dict[str, Any]], str]:
-    """从一次成功的 chat 响应里解析 JSON。返回 (parsed|None, content)。
-
-    会就地写 meta：finish_reason / truncated / salvaged / content_* / usage / fail_kind / error。
-    require_tool_calls 时不认正文 JSON，必须有 tool_calls。
-    """
     aborted_kind = str(meta.get("fail_kind") or "")
     aborted_err = str(meta.get("error") or "")
     content, parse_meta = extract_chat_content(resp_json)
@@ -813,7 +731,6 @@ def _parse_chat_json(
 
 
 def _merge_round_meta(acc: dict[str, Any], round_meta: dict[str, Any]) -> dict[str, Any]:
-    """把多轮 HTTP/解析的 meta 叠到一起：attempts 累加、elapsed 累加、retry_reasons 拼接。"""
     if not acc:
         out = dict(round_meta)
         out["retry_reasons"] = list(round_meta.get("retry_reasons") or [])
@@ -854,24 +771,6 @@ def call_chat_text(
     require_tool_calls: bool = False,
     deadline_monotonic: Optional[float] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
-    """OpenAI-compatible /chat/completions 调用，返回解析好的 JSON dict。
-
-    入参 provider 至少要有 base_url / api_key / model。
-    返回 (parsed_json_dict | None, meta)。meta 里包含：
-      - elapsed_ms, http_status, finish_reason, content_len, content_preview, usage, error
-      - attempts / retry_reasons：重试了几次、为什么（含 parse）
-      - truncated：是否被 max_tokens 截断（finish_reason=length）
-      - salvaged：截断后是否靠抢救解析拿回了部分结果
-      - json_mode_downgraded：provider 不支持 response_format 已降级
-      - tools_downgraded / used_tool_calls / tool_name
-
-    调用方**必须**看 truncated / salvaged：截断意味着结果不完整，
-    不能当成功处理（这是「一批用例静默变模板桩」的根因）。
-
-    解析失败（非截断）会再完整打一轮模型：偶发乱码 JSON（键名碎掉之类）常能自愈；
-    max_tokens 截断、墙钟超时不在此重试。空白熔断会再打一轮（通常第二次能吐出 JSON）。
-    require_tool_calls 时正文 JSON 不算成功。
-    """
     meta: dict[str, Any] = {}
     parsed: Optional[dict[str, Any]] = None
     rounds = 1 + max(0, int(parse_retries))
@@ -888,19 +787,13 @@ def call_chat_text(
         retry_nonstream = round_i > 0 and require_tool_calls and str(meta.get("fail_kind") or "") == "no_tool_calls"
         round_payload = dict(extra_payload or {})
         if retry_nonstream:
-            # 使用已有解析重试额度；保留 tools/tool_choice/schema，避免正文降级执行。
             round_payload["stream"] = False
             if str(meta.get("finish_reason") or "") in ("tool_calls", "function_call"):
-                # 火山等：finish_reason=tool_calls 但 tool_calls 为空（provider 侧解析丢了，completion_tokens 却已消耗）。
-                # 同参数 + 低温重打是确定性复现（cr-f15eb6081870 两轮 dispatch 完全一致），
-                # 所以放宽 tool_choice 并抬温度换一条采样路径，仍保留 tools 不降级成正文执行。
                 if round_payload.get("tool_choice") == "required":
                     round_payload["tool_choice"] = "auto"
                 temperature = max(float(temperature), 0.4)
                 if max_tokens is not None:
                     max_tokens = max(int(max_tokens), 1536)
-                # 失败那一轮的耗时（供墙钟预算抵扣：这是 provider 缺陷，不是用例慢）。
-                # _merge_round_meta 会以新一轮 meta 为底，所以先存局部变量、合并后再写回。
                 wasted_ms += last_round_ms
         resp_json, round_meta = _post_chat_completions(
             provider=provider,
@@ -927,12 +820,10 @@ def call_chat_text(
 
         req_tools = require_tool_calls
         if round_i > 0 and allow_tools_downgrade and str(meta.get("fail_kind") or "") == "no_tool_calls":
-            # 火山等：finish_reason=tool_calls 但无有效 tool_calls；第二轮允许正文 JSON 降级
             req_tools = False
             meta["tools_downgraded"] = True
         parsed, content = _parse_chat_json(
             resp_json, meta, require_tool_calls=req_tools,
-            # 逐项断言的 schema 要求完整对象；抢救 passed 前缀会丢失证据并跳过补答。
             allow_partial_json=response_schema is None,
         )
         from mino_nexus.core.secret_redaction import sanitize
@@ -941,7 +832,6 @@ def call_chat_text(
             _safe_record_llm(messages=messages, parsed=parsed, raw_text=content, meta=meta)
             return parsed, meta
 
-        # 截断 / 墙钟超时：同 budget 再打没用。空白熔断 / no_tool_calls 允许再打一轮。
         kind = str(meta.get("fail_kind") or "")
         if meta.get("truncated") or kind == "timeout" or round_i + 1 >= rounds:
             break
@@ -954,10 +844,8 @@ def call_chat_text(
             f"chat JSON parse retry provider={meta.get('provider_id')} model={meta.get('model')} "
             f"round={round_i + 1}/{rounds} preview={meta.get('content_preview')!r}",
         )
-        # 留下失败轮次的原文，便于对照 dispatch 日志里「第一次乱码、第二次修好」
         _safe_record_llm(messages=messages, raw_text=content, meta={**meta, "status_hint": "parse_retry"})
         if response_schema is not None and kind == "parse":
-            # 只用既有解析补答额度和同一 deadline；反馈语法错误，避免低温重复同一坏 JSON。
             messages = [
                 *messages,
                 {"role": "assistant", "content": str(content or "")[:4000]},
@@ -974,15 +862,7 @@ def call_chat_text(
     return parsed, meta
 
 
-# ---------- Provider 解析快捷方法 ----------
-
-
 def resolve_regression_provider(provider_id: Optional[str] = None) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
-    """解析本次 Run 用哪个 AI provider。
-
-    显式传入 provider_id（对话页选择）时：只要该 Key 可用即可。
-    未传入时：CaseRunner 回归仍走「大模型 Key → 可用 + 用例」。
-    """
     try:
         from mino_nexus.platform import settings as ss
     except Exception as e:

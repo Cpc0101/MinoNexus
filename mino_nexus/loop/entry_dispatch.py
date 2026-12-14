@@ -1,4 +1,3 @@
-"""Dispatch a single navigation probe selected by the entry planner."""
 from __future__ import annotations
 
 import time
@@ -19,7 +18,6 @@ def dispatch_entry(
     target: str,
     nav_attempt: dict[str, Any],
 ) -> Any:
-    """在 FSM 缺失/无路时执行一条入口探针；返回 EventResult 或 None。"""
     from mino_nexus.loop.local_executors import _result, _hierarchy_nodes
     from mino_nexus.core.protocol import EventStatus
 

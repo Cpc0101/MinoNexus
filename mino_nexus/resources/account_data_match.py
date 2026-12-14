@@ -1,4 +1,3 @@
-"""Match remembered references as preferences; absence never excludes accounts."""
 from __future__ import annotations
 import json
 from mino_nexus.core.database import session_scope

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable production queue and record projection with a simulated authenticated Scout."""
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -187,13 +186,13 @@ def main():
                 assert not db.get(PoolAccount, "A").lease
                 assert db.get(DeviceReservation, "device:A") is None
                 assert db.query(DeviceResourceLease).filter_by(run_id="safe").count() == 0
-            assert scout_record_tasks.project(previous["safe"])  # duplicate projection cannot requeue twice
+            assert scout_record_tasks.project(previous["safe"])
             with run_store._LOCK:
                 run_store._LIVE.pop("safe", None)
             learned = run_store.get("safe")["cases"][0]["runtime_account_selectors"]
             assert set(learned) == {"first", "seller"}
             assert "runtime_account_selectors" not in run_store.to_task_json(run_store.get("safe"), include_cases=True)["cases"][0]
-            for _ in range(6):  # Multiple scheduler probes must not send a second Scout dispatch.
+            for _ in range(6):
                 time.sleep(1)
                 waiting = run_store.to_task_json(run_store.get("safe"))["waiting_resources"]
                 assert waiting[0]["blockers"] == [{"kind": "account_slot", "slot": "seller", "reason_code": "account_occupied"}], waiting

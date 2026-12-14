@@ -1,4 +1,3 @@
-"""Delegate runner jobs to Fabric and settle Nexus runs from remote receipts."""
 from __future__ import annotations
 
 import base64
@@ -59,7 +58,7 @@ def validate_repo_url(value: str) -> str:
     if parsed.scheme in {"https", "http"}:
         if not parsed.hostname or parsed.username is not None or "\\" in value:
             raise ValueError("Invalid repository URL")
-        _ = parsed.port  # Reject malformed ports before submitting a job.
+        _ = parsed.port
     elif not (os.environ.get("MINO_FABRIC_ALLOW_LOCAL_REPOS") == "1"
               and not parsed.scheme and not parsed.netloc and not value.startswith("//")
               and ":" not in value and "\\" not in value):
@@ -635,7 +634,6 @@ def _request_stop(job_id: str) -> bool:
     job = _job(fabric.cancel_job(job_id))
     if job.get("status") or job.get("state"):
         return bool(_job_state(job))
-    # A 204 acknowledges the request without confirming that the job stopped.
     try:
         return bool(_job_state(_job(fabric.get_job(job_id))))
     except fabric.FabricError:
@@ -884,7 +882,6 @@ def _send_lark_notification(run: dict, webhook_url: str, secret: str = "") -> No
 
 
 def _on_run_settled(run: dict | None, *, release_account: bool) -> None:
-    """Completion hooks invoked strictly once per run on terminal transition."""
     if not run:
         return
     run_id = str(run.get("run_id") or "")
@@ -964,7 +961,6 @@ def start_run(owner_user_id: str, payload: dict, public_base_url: str) -> dict:
     handed_off = False
     failure = None
     try:
-        # Nexus run IDs scope Fabric idempotency to this owner and request.
         lease = fabric.acquire_lease(payload["device_id"], owner_user_id, ttl, run_id)
         lease_id = _remote_id(lease, "lease_id")
         sn = (lease["lease"] if isinstance(lease.get("lease"), dict) else lease).get("sn")
@@ -981,7 +977,6 @@ def start_run(owner_user_id: str, payload: dict, public_base_url: str) -> dict:
         job_id = _remote_id(fabric.start_job(lease_id, run_id, argv, env, timeout), "job_id")
         run = store.update_run(run_id, expected_status="starting", status="running", fabric_job_id=job_id)
         if run is None:
-            # Cancellation raced with submission. Keep the lease until the job stops.
             run = store.update_run(run_id, expected_status="cancelling", fabric_job_id=job_id)
             if run is None:
                 return store.get_run(run_id)
@@ -1184,7 +1179,6 @@ def _monitor(run_id: str, lease_id: str, job_id: str, secret_values: str | list[
                 logger.warning("Fabric job poll failed for %s (HTTP %s)", run_id, exc.status_code)
             now = time.monotonic()
             if cancelling:
-                # Stop renewing. A pending cancel must never free a live lease.
                 if now >= expiry:
                     _finish_cancel(run_id, lease_id, remote_confirmed=False)
                     return
@@ -1224,7 +1218,6 @@ def _resume(run: dict):
     ttl, poll = _settings()
     elapsed = (datetime.now(UTC) - datetime.fromisoformat(run["created_at"])).total_seconds()
     remaining = max(0, run["timeout_seconds"] - max(0, elapsed))
-    # Only the upload token hash survives a restart.
     _start_monitor(run, (), ttl, poll, remaining, time.monotonic())
 
 
@@ -1272,14 +1265,11 @@ def cancel_run(owner_user_id: str, run_id: str) -> dict:
             break
         run = store.update_run(run_id, expected_status=status, status="cancelling")
         if run:
-            # Inspect the lease atomically with the transition. The submitter may
-            # have acquired it since owned_run() returned.
             if status == "starting" and not run["fabric_lease_id"]:
                 return _finish_cancel(run_id, None, remote_confirmed=True) or store.get_run(run_id)
             break
     job_id = run["fabric_job_id"]
     if not job_id:
-        # The submitting thread will attach the job or clean up a failed dispatch.
         return store.get_run(run_id)
     try:
         if _request_stop(job_id):

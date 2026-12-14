@@ -1,4 +1,3 @@
-"""能力 / 探测触发的测试资源状态转移。"""
 from __future__ import annotations
 
 from typing import Any
@@ -55,7 +54,6 @@ def mark_web_run_devices(
     package: str = "",
     doc: dict[str, Any] | None = None,
 ) -> None:
-    """网页作用域标记只供展示；启动 unknown，结束 logged_out。不改账号 facets。"""
     from mino_nexus.runtime.run_context import is_web_slot
     from mino_nexus.resources.accounts.session_match import normalize_device_session
 
@@ -123,7 +121,6 @@ def emit_device_logout(
     )
     if sync_account:
         pid, lease_aid = _lease_account(ctx)
-        # 租约账号不等于此设备实际退出的账号，禁止凭租约推断关联。
         sync_aid = bound if bound and bound == lease_aid else ""
         if pid and sync_aid:
             _sync_account_session(pid, sync_aid, "logged_out", source=source, ctx=ctx)
@@ -137,12 +134,9 @@ def emit_clear_app_cache(ctx: Any, *, package_id: str = "") -> None:
     mark_session_dirty(ctx, reason="app_data_cleared")
     sn, pkg = _ctx_sn(ctx), _ctx_package(ctx, package_id)
     if sn and pkg:
-        # 2026-10-22：clear_app_cache 就是 pm clear，应用数据目录被删，本地凭据不可能残留，
-        # 因此机态按构造即为未登录；仍保留一次新观察，但不再把结论置为 unknown。
         upsert_session(sn, pkg, session="logged_out", stale=False,
             stale_reason="", source="clear_app_cache",
             lease_run_id=str(getattr(ctx, "run_id", "") or "")[:80])
-    # 服务端业务事实（作品、订单）不受影响；只有客户端凭据与本地状态被清掉。
     record_transition(ctx, "clear_app_cache", source="clear_app_cache",
         meta={"package_id": pkg})
 
@@ -266,7 +260,6 @@ def _apply_device_login(ctx: Any, *, package_id: str = "", source: str = "flow_b
 
 
 def emit_login_complete(ctx: Any, *, package_id: str = "") -> bool:
-    """Commit verified authentication/identity only, never business-context success."""
     from mino_nexus.navigation.login.evidence import can_commit
     if not can_commit(ctx) or (package_id and package_id != _ctx_package(ctx)):
         return False

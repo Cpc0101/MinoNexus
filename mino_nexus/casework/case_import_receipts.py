@@ -119,7 +119,6 @@ def resume(project_id, receipt_id):
             if line.status == "preparing":
                 if line.prepare_until > time.time():
                     continue
-                # Preparation is deterministic; explicit resume can reclaim it.
             line.status = "preparing"
             line.prepare_token = token
             line.prepare_until = time.time() + 300

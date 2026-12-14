@@ -1,26 +1,3 @@
-"""未定义全局名的静态检查（只读）。
-
-`compileall` 能过、`arch_report` 能过、`check_lazy_imports` 也能过 —— 它们都不检查
-「用了一个从没导入、也没定义的名字」。2026-10-22 的 `NameError: name 'line_text'
-is not defined` 就是这么来的：`loop/execution/budget.py` 从大文件里被拆出来时，
-把 `from mino_nexus.core.case_text import line_text` 落下了，整个包照常导入，
-第一条用例一跑就炸。
-
-做法：用 `symtable` 看每个模块里「被引用但没有绑定」的名字。
-判定标准（保守，只报确定错的）：
-
-- 名字在本模块任意作用域被绑定过（赋值、def/class、import、参数、for、with、except）
-  → 不算错（可能是闭包/延迟绑定）。
-- 名字是内置名、`__dunder__` → 不算错。
-- 其余「只被读、从未在任何地方绑定」的名字 → 报错。
-
-用法：
-
-    python3 tools/check_globals.py          # 有问题 exit 1
-    python3 tools/check_globals.py -v       # 打印扫描规模
-
-只读，不导入目标模块，不执行任何业务代码。
-"""
 from __future__ import annotations
 
 import ast
@@ -41,7 +18,6 @@ def _collect(table: symtable.SymbolTable, bound: set[str], used: set[str]) -> No
             bound.add(name)
     for child in table.get_children():
         _collect(child, bound, used)
-    # 引用必须在收集完全部子表之后再做，否则闭包里的绑定会被误判成未定义。
     for sym in table.get_symbols():
         if sym.is_referenced() and not sym.is_assigned() and not sym.is_imported() and not sym.is_parameter():
             used.add(sym.get_name())
@@ -69,7 +45,6 @@ def scan_module(path: Path) -> list[tuple[int, str]]:
 
 
 def _module_bindings(tree: ast.AST) -> dict[str, str]:
-    """模块级已绑定的名字 → 它来自哪个模块（用于判断局部导入是不是重复）。"""
     top: dict[str, str] = {}
     for st in getattr(tree, "body", []):
         if isinstance(st, (ast.Import, ast.ImportFrom)):
@@ -95,12 +70,6 @@ def _walk_imports(stmts, chain):
 
 
 def scan_shadowed(path: Path) -> list[str]:
-    """函数内重复导入一个模块级已有的名字，且这个导入嵌在 if/for/while 分支里。
-
-    这种写法会让该名字在整个函数里变成局部变量：分支没走到 → `UnboundLocalError`。
-    2026-10-22 的 `cannot access local variable 'PlanEvent'` 就是这个（`preflight.py`
-    在 `if opened:` 里又导入了一次 `PlanEvent`，安卓路径 `opened is None` 直接跳过）。
-    """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     top = _module_bindings(tree)
     found: list[str] = []

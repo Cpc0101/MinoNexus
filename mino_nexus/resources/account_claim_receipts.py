@@ -1,4 +1,3 @@
-"""Non-secret, durable callback identities; unknown claims are never replayed."""
 from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
@@ -98,7 +97,6 @@ def read_owned(session_id, request_id):
 
 
 def confirm_existing(session_id, request_id, account_id):
-    """A cached slot still needs a receipt; no allocation or credentials are read."""
     from sqlalchemy import text
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.pool_account import PoolAccount

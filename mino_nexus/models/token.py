@@ -20,7 +20,6 @@ class InstallToken(Base):
 
 
 class NodeCredential(Base):
-    """Scout 首次 REGISTER（安装凭证）后换发的长期 node_token。"""
 
     __tablename__ = "node_credentials"
 

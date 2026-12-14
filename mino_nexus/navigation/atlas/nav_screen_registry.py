@@ -1,4 +1,3 @@
-"""Screen Atlas：从采集聚类屏面，Tab+结构关系图，供架构图与探索进度使用。"""
 from __future__ import annotations
 
 import hashlib
@@ -22,7 +21,6 @@ def fingerprint_turn(
     y_tab: int = 0,
     exclude: set[str] | None = None,
 ) -> str:
-    """细粒度证据指纹（探索进度等）；架构图聚类用 synthesis 同款 role/chrome_key。"""
     from mino_nexus.navigation.geometry.nav_layout import (
         detect_layout_framework,
         framework_fingerprint,
@@ -63,7 +61,6 @@ def _atlas_layout_cluster_key(
     exclude_tabs: set[str] | None = None,
     tab_labels: list[str] | None = None,
 ) -> str:
-    """Atlas 聚类键：主 Feed 合并 + 子页顶栏区分（不含 role 启发式分桶）。"""
     from mino_nexus.navigation.atlas.nav_app_skeleton import skeleton_fp_from_turn
 
     turn = row.get("turn") if isinstance(row.get("turn"), dict) else {"nodes": []}
@@ -80,7 +77,6 @@ def _atlas_layout_cluster_key(
 
 
 def _wireframe_layout_signature(wf: dict[str, Any] | None) -> str:
-    """线框布局签名：同结构屏面合并（不看流式文案/商品标题）。 """
     if not isinstance(wf, dict):
         return "empty"
     regions = wf.get("regions") or []
@@ -107,7 +103,6 @@ def _wireframe_layout_signature(wf: dict[str, Any] | None) -> str:
 
 
 def _atlas_state_page_lane(state_id: str) -> str:
-    """page.sk{hash}sN → page.sk{hash}，同车道视口并页用。"""
     sid = str(state_id or "").strip()
     if not sid.startswith("page.sk") or ".sk" not in sid:
         return sid
@@ -127,7 +122,6 @@ def _merge_wireframe_duplicate_clusters(
     timeline: list[dict[str, Any]] | None = None,
     app_id: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """同 skeleton_fp 的重复 state（极少）才合并；不因线框相似或 feed 标题并页。"""
     nav_sigs = (
         _build_state_click_nav_signatures(timeline or [], turn_cluster_ids, app_id=app_id)
         if timeline
@@ -308,7 +302,6 @@ def _slug_atlas_page(
     skeleton_fp: str,
     used: set[str],
 ) -> str:
-    """屏面 state id：page.sk{骨骼哈希}（无 Tab 前缀、sk 后无下划线）。"""
     lk = re.sub(r"[^\w]", "", str(skeleton_fp or "page"))[:16]
     sid = f"page.sk{lk}"
     n = 2
@@ -320,7 +313,6 @@ def _slug_atlas_page(
 
 
 def _logical_page_title(tab: str, role: str, fw: dict[str, Any]) -> str:
-    """页面逻辑名：Tab + 布局角色/框架，不用通知栏/商品标题。"""
     kind = str(fw.get("kind") or "").strip()
     if kind in ("unknown", "tab_shell", ""):
         kind = str(role or "page")
@@ -344,7 +336,6 @@ def _tab_label_allowed(label: str, tab_labels: list[str]) -> bool:
 
 
 def _compact_page_title(label: str) -> str:
-    """短标题：≤10 字、无数字、不含布局结构名。"""
     from mino_nexus.navigation.atlas.nav_synthesis import _is_bad_tab_slot_label
 
     raw = str(label or "").strip()
@@ -363,7 +354,6 @@ def _title_from_chrome(
     tab: str,
     tab_labels: list[str],
 ) -> str:
-    """子页标题：顶栏第一个非 Tab、非噪声短文案。"""
     from mino_nexus.navigation.geometry.nav_layout import is_status_bar_chrome_text, is_volatile_text
 
     tabs = {str(t or "").strip() for t in tab_labels if str(t or "").strip()}
@@ -388,7 +378,6 @@ def _atlas_state_title(
     is_entry: bool = False,
     chrome: list[str] | None = None,
 ) -> str:
-    """屏面标题：底栏 Tab 短名；同逻辑页靠聚类合并，不靠改标题区分。"""
     from mino_nexus.navigation.atlas.nav_synthesis import infer_selected_tab_label
 
     if not is_entry and chrome:
@@ -420,7 +409,6 @@ def _resolve_atlas_display_name(
     fw: dict[str, Any],
     role: str,
 ) -> str:
-    """展示名：用户已编辑 display_name > 顶栏 chrome > Tab 短名 > 逻辑 role。"""
     user_dn = str(meta.get("user_display_name") or "").strip()
     if user_dn:
         return _compact_page_title(user_dn)
@@ -443,7 +431,6 @@ def _tab_switch_evidence(
     target_tab: str,
     tab_labels: list[str],
 ) -> bool:
-    """上一屏底栏可见且含目标 Tab，且线框里能点到该 Tab。"""
     from mino_nexus.navigation.atlas.nav_synthesis import _horizontal_tab_row_labels
 
     want = str(target_tab or "").strip()
@@ -484,7 +471,6 @@ def _prune_orphan_duplicate_screens(
         if sig == "empty":
             continue
         meta = st.get("meta") if isinstance(st.get("meta"), dict) else {}
-        # 相同线框在不同 Tab / 不同页面角色下是不同逻辑页；只在同语义域内合并。
         group_key = (
             str(meta.get("tab") or ""),
             str(meta.get("page_role") or ""),
@@ -576,7 +562,6 @@ def _hotspot_target_id(state_id: str, region_key: str) -> str:
 
 
 def _nav_label_match_needles(action_label: str) -> list[str]:
-    """从边 action_label 提取可用于线框 region 匹配的短文案。"""
     raw = str(action_label or "").strip()
     if not raw:
         return []
@@ -591,7 +576,6 @@ def _nav_label_match_needles(action_label: str) -> list[str]:
 
 
 def _pick_tab_hotspot(prev_turn: dict[str, Any], target_tab: str) -> str:
-    """底栏 Tab 文案对应的可点线框区域（供跨 Tab 跳转连线）。"""
     want = str(target_tab or "").strip()
     if not want:
         return ""
@@ -637,7 +621,6 @@ def _pick_tab_hotspot(prev_turn: dict[str, Any], target_tab: str) -> str:
 
 
 def _pick_transition_hotspot(prev_turn: dict[str, Any], action_label: str) -> str:
-    """上一屏线框里最可能触发跳转的可点区域 id（供关系图锚点连线）。"""
     wf = _turn_wireframe(prev_turn)
     needles = _nav_label_match_needles(action_label)
     fallback = ""
@@ -666,7 +649,6 @@ def _pick_transition_hotspot(prev_turn: dict[str, Any], action_label: str) -> st
 
 
 def _sanitize_wireframe_nav_regions(wireframes: dict[str, Any]) -> None:
-    """去掉整屏 region 上的 nav_to，避免 Studio 锚在屏幕中心。"""
     for _sid, wf in wireframes.items():
         if not isinstance(wf, dict):
             continue
@@ -687,7 +669,6 @@ def _annotate_wireframes_from_edges(
     wireframes: dict[str, Any],
     edges: list[dict[str, Any]],
 ) -> None:
-    """把出边挂到线框区域 nav_to，供 Studio 从控件连到目标页。"""
     for ed in edges:
         if str(ed.get("kind") or "") != "nav":
             continue
@@ -875,7 +856,6 @@ def _infer_tab_root_state_ids(
     known_labels: list[str],
     cluster_meta: dict[str, dict[str, Any]],
 ) -> dict[str, str]:
-    """底栏 Tab 标签 → 该 Tab 下最常访问的 cluster state（架构图弱 nav 端点）。"""
     from collections import Counter
 
     from mino_nexus.navigation.atlas.nav_atlas_naming import sidebar_selections
@@ -926,7 +906,6 @@ def _find_tab_switch_hotspot(
     y_tab: int,
     known_labels: list[str],
 ) -> str:
-    """在「当前为 src 屏、下一步切到 target_tab」的 turn 上取底栏热点。"""
     want = str(target_tab or "").strip()
     if not src_sid or not want:
         return ""
@@ -952,7 +931,6 @@ def _add_atlas_tab_bar_weak_nav_edges(
     known_labels: list[str],
     add_edge: Any,
 ) -> None:
-    """Tab 根页之间补 weak nav（edge.atlas.tab.*，Studio 会画线，非 edge.tab.*）。"""
     existing: set[tuple[str, str]] = set()
     for ed in edges:
         if str(ed.get("kind") or "") != "nav":
@@ -998,7 +976,6 @@ def _add_atlas_tab_bar_weak_nav_edges(
 
 
 def _fsm_state_is_atlas_noise(st: dict[str, Any]) -> bool:
-    """旧 FSM 中仅由百分比/时间等易变文案命中的状态，不补进 Screen Atlas。"""
     from mino_nexus.navigation.geometry.nav_layout import identify_is_volatile_only
 
     return identify_is_volatile_only(st)
@@ -1026,7 +1003,6 @@ def _turn_cap_id(turn: dict[str, Any]) -> str:
     return str(turn.get("cap_id") or "").strip()
 
 
-# Atlas 观测边：仅保留真实设备操作造成的相邻帧跳转（见 docs/专题/导航图谱.md）
 _ATLAS_OBSERVED_NAV_CAPS = frozenset(
     {
         "tap_element",
@@ -1070,7 +1046,6 @@ def _atlas_observed_nav_eligible(
     prev_sid: str,
     next_sid: str,
 ) -> bool:
-    """Turn i 上执行的动作是否可作为 i→i+1 的架构 nav 观测边。"""
     if not prev_sid or not next_sid or prev_sid == next_sid:
         return False
     cap = _turn_cap_id(prev_turn)
@@ -1127,7 +1102,6 @@ def _format_nav_action_label(action_type: str, label: str) -> str:
 
 
 def _infer_transition_label(prev_turn: dict[str, Any], cur_turn: dict[str, Any]) -> str:
-    """优先用本步实际点过的文案；没有再从上一屏可点区域猜。"""
     sel = str(prev_turn.get("selector_text") or "").strip()
     if 1 <= len(sel) <= 24:
         return sel
@@ -1218,7 +1192,6 @@ def _bucket_observed_click_nav_signature(
 
 
 def _nav_click_signatures_compatible(a: frozenset[str], b: frozenset[str]) -> bool:
-    """点击/Tab/返回导致的出边签名一致才允许并页；任一侧有点击语义且不一致则禁止。"""
     if a == b:
         return True
     click_a = {x for x in a if x.startswith(("tap:", "tab:", "back:"))}
@@ -1266,7 +1239,6 @@ def atlas_page_label(
     exclude: set[str] | None = None,
     page_role: str = "",
 ) -> tuple[str, dict[str, Any], list[str]]:
-    """逻辑页名 + 框架/chrome（chrome 仅进 identify，不进标题）。"""
     from mino_nexus.navigation.geometry.nav_layout import detect_layout_framework, is_volatile_text, stable_chrome_texts
 
     exclude = exclude or set()
@@ -1285,7 +1257,6 @@ def _relation_layout(
     *,
     extra_state_ids: list[str] | None = None,
 ) -> dict[str, dict[str, int]]:
-    """Tab 分行、入口在左、同 Tab 子页在右（与合成 Nav 一致，非时间序网格）。"""
     entry_x, node_w, h_gap = 48, 220, 88
     row_min_h, row_pad = 520, 64
     layout_states: dict[str, dict[str, int]] = {}
@@ -1323,7 +1294,6 @@ def _coalesce_lane_suffix_buckets(
     timeline: list[dict[str, Any]] | None = None,
     app_id: str = "",
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
-    """同一粗车道下 *-sN 子桶：代表线框互 Jaccard 够则并回一页（见 9月15日-架构聚类过并过拆复盘 §4）。"""
     import re
 
     from mino_nexus.navigation.atlas.nav_app_skeleton import merge_skeleton_wireframe, wireframe_jaccard
@@ -1459,7 +1429,6 @@ def _atlas_cluster_doc(
     y_tab: int,
     cap_meta: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """按骨骼 lane + 线框相似度合并为关系结构（state_id=page.sk*，Tab 仅用于边标签/命名）。"""
     from mino_nexus.navigation.geometry.nav_layout import (
         detect_layout_framework,
         framework_fingerprint,
@@ -2190,7 +2159,6 @@ def _atlas_fallback_doc(
     y_tab: int,
     cap_meta: dict[str, Any],
 ) -> dict[str, Any]:
-    """无底栏 Tab 时：按结构指纹单节点聚类（仍不用时间序排布）。"""
     from mino_nexus.navigation.atlas.nav_synthesis import _build_identify_block
 
     screens: dict[str, dict[str, Any]] = {}
@@ -2334,7 +2302,6 @@ def _draft_meta_by_state_id(app_id: str) -> dict[str, dict[str, Any]]:
 
 
 def _overlay_atlas_draft_meta(doc: dict[str, Any], app_id: str) -> dict[str, Any]:
-    """草稿 NavFSM 上的展示名/别名/chrome 覆盖到 atlas state（不改变分桶）。"""
     by_id = _draft_meta_by_state_id(app_id)
     if not by_id:
         return doc
@@ -2475,7 +2442,6 @@ def _inject_pinned_capture_states(
     exclude_tabs: set[str],
     home_tab: str,
 ) -> None:
-    """把钉死/拆分的采集补成独立 architecture state（聚类键覆盖不到时）。"""
     from mino_nexus.navigation.geometry.nav_layout import detect_layout_framework, semantic_page_role
 
     known = {str(r.get("id") or "") for r in screen_rows}
@@ -2535,7 +2501,6 @@ def _inject_pinned_capture_states(
 
 
 def _load_atlas_capture_pins(app_id: str) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
-    """session/turn → state_id；附带展示 meta（拆分页用）。"""
     from mino_nexus.navigation.atlas import nav_calibration_store as calib
     from mino_nexus.navigation.atlas import nav_fsm_store as store
 
@@ -2601,7 +2566,6 @@ def save_atlas_capture_pin(
     project_id: str = "",
     updated_by: str = "",
 ) -> dict[str, Any]:
-    """将单条采集钉到指定 architecture state（刷新 atlas 后生效）。"""
     sid = str(state_id or "").strip()
     sess = str(session_id or "").strip()
     tid = int(turn_id or 0)
@@ -2629,7 +2593,6 @@ def save_atlas_capture_split(
     project_id: str = "",
     updated_by: str = "",
 ) -> dict[str, Any]:
-    """按采集帧强制拆成独立 state（骨骼 hint 含 capture id，避免再并入主面桶）。"""
     from mino_nexus.navigation.atlas.nav_synthesis import _slug_tab
 
     sess = str(session_id or "").strip()
@@ -2686,7 +2649,6 @@ def save_atlas_state_merge(
     project_id: str = "",
     updated_by: str = "",
 ) -> dict[str, Any]:
-    """Studio「合并到另一页」：写入 draft meta.atlas_state_remap。"""
     from mino_nexus.navigation.atlas import nav_calibration_store as calib
     from mino_nexus.navigation.atlas import nav_fsm_store as store
 
@@ -2724,7 +2686,6 @@ def save_atlas_state_merge(
 
 
 def _merge_atlas_manual_patches(doc: dict[str, Any], app_id: str) -> dict[str, Any]:
-    """合并用户在 Studio 保存的手动跳转边（不被下次自动聚类覆盖）。"""
     from mino_nexus.navigation.atlas import nav_calibration_store as calib
     from mino_nexus.navigation.atlas import nav_fsm_store as store
 
@@ -2773,7 +2734,6 @@ def save_atlas_flow_groups(
     project_id: str = "",
     updated_by: str = "",
 ) -> dict[str, Any]:
-    """架构页保存业务流展示分组（覆盖 build_atlas 块名/members，不写 states/edges）。"""
     from mino_nexus.navigation.atlas import nav_calibration_store as calib
     from mino_nexus.navigation.atlas import nav_fsm_store as store
 
@@ -2809,7 +2769,6 @@ def save_atlas_manual_edges(
     project_id: str = "",
     updated_by: str = "",
 ) -> dict[str, Any]:
-    """只写 meta.atlas_manual_edges，不把 atlas 整图 PUT 成正式 NavFSM。"""
     from mino_nexus.navigation.atlas import nav_calibration_store as calib
     from mino_nexus.navigation.atlas import nav_fsm_store as store
 
@@ -2920,7 +2879,6 @@ def _resolve_legacy_fsm_atlas_state_id(
     doc: dict[str, Any],
     states: list[dict[str, Any]],
 ) -> str:
-    """旧 NavFSM Tab 占位页（page.tab_X / .profile）对齐到当前聚类 state。"""
     raw = str(sid or "").strip()
     if not raw or raw.startswith("page.sk") or not raw.startswith("page.tab_"):
         return raw
@@ -2976,7 +2934,6 @@ def _fsm_skeleton_remap_to_atlas_state(
     states: list[dict[str, Any]],
     wireframes: dict[str, Any],
 ) -> str:
-    """NavFSM 遗留 page.sk* 对齐到当前 Atlas 桶，避免 augment 重复灌节点。"""
     raw = str(sid or "").strip()
     if not raw.startswith("page.sk") or not isinstance(wf, dict):
         return ""
@@ -3020,7 +2977,6 @@ def _fsm_lane_canonical_state(
     sid: str,
     states: list[dict[str, Any]],
 ) -> str:
-    """同 page.sk 车道内 visit 最高的 Atlas 聚类态（FSM 孤儿对齐用）。"""
     lane = _atlas_state_page_lane(str(sid or "").strip())
     best_sid = ""
     best_vc = -1
@@ -3073,7 +3029,6 @@ def _augment_atlas_from_fsm_localized_captures(
     app_id: str,
     filtered: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """把跑批 localize 命中的屏补进 Atlas。骨骼模式下只追加 turn_ref / 线框去重，不再灌入 page.tab_* 旧节点。"""
     from mino_nexus.navigation.atlas import nav_fsm_store as store
     from mino_nexus.navigation.atlas.nav_compiler import state_label
 
@@ -3239,7 +3194,6 @@ def _augment_atlas_from_fsm_localized_captures(
 
 
 def _atlas_uses_skeleton_states(doc: dict[str, Any]) -> bool:
-    """架构图已按骨骼聚类（page.sk*），不再以 page.tab_* 为屏态主键。"""
     if not isinstance(doc, dict):
         return False
     meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
@@ -3253,7 +3207,6 @@ def _atlas_uses_skeleton_states(doc: dict[str, Any]) -> bool:
 
 
 def _hydrate_atlas_edge_execute(edge: dict[str, Any]) -> dict[str, Any]:
-    """把 Atlas 边上的 action_label 写入 execute，供 fsm_navigate / tap 编译。"""
     row = dict(edge or {})
     if str(row.get("kind") or "nav") != "nav":
         return row
@@ -3287,7 +3240,6 @@ def _hydrate_atlas_edge_execute(edge: dict[str, Any]) -> dict[str, Any]:
 
 
 def prepare_atlas_doc_for_nav_runtime(doc: dict[str, Any]) -> dict[str, Any]:
-    """Screen Atlas 文档 → 跑批/路线图可用的 NavFSM 形状（仍含 display_name / 骨骼线框）。"""
     out = dict(doc or {})
     states: list[dict[str, Any]] = []
     for st in out.get("states") or []:
@@ -3321,7 +3273,6 @@ def atlas_doc_for_navigation(
     project_id: str = "",
     session_id: str = "",
 ) -> dict[str, Any] | None:
-    """从采集构建骨骼架构图，作为导航/ localize / fsm_navigate 的真源。"""
     built = build_atlas(app_id, project_id=project_id, session_id=session_id)
     doc = built.get("doc") if isinstance(built, dict) else None
     if not doc or not (doc.get("states") or []):
@@ -3348,7 +3299,6 @@ def _atlas_studio_snapshot_usable(doc: dict[str, Any] | None) -> bool:
 
 
 def load_atlas_studio_snapshot_doc(app_id: str) -> dict[str, Any] | None:
-    """架构页快路径：读 nav_fsm.meta 里上次刷新落盘的完整 Atlas doc。"""
     from mino_nexus.navigation.atlas import nav_fsm_store as store
 
     raw = store.read_raw(app_id)
@@ -3370,7 +3320,6 @@ def persist_atlas_studio_snapshot(
     *,
     updated_by: str = "atlas_rebuild",
 ) -> None:
-    """刷新/首次 build 后写入快照（含边 meta / 线框 / layout，避免从 ORM 边表丢字段）。"""
     from mino_nexus.navigation.atlas import nav_fsm_store as store
 
     doc = built.get("doc") if isinstance(built.get("doc"), dict) else None
@@ -3440,7 +3389,6 @@ def filter_atlas_doc_by_env_surface(
     project_id: str = "",
     env_profile: str = "",
 ) -> dict[str, Any]:
-    """按跑批 channel.id（env_surface）裁剪屏面图谱；优先匹配采集落盘的 env_surface。"""
     want = str(env_surface or "").strip()
     if not want or not isinstance(doc, dict):
         return doc
@@ -3532,7 +3480,6 @@ def fetch_screen_atlas(
     rebuild: bool = False,
     updated_by: str = "",
 ) -> dict[str, Any]:
-    """Studio 架构图：默认读库内快照；rebuild=True 时全量 build_atlas 并更新快照。"""
     want_surface = str(env_surface or "").strip()
 
     def _apply_surface_filter(row: dict[str, Any]) -> dict[str, Any]:
@@ -3600,7 +3547,6 @@ def build_atlas(
     project_id: str = "",
     session_id: str = "",
 ) -> dict[str, Any]:
-    """从采集构建 Screen Atlas：骨骼聚类 + 观测跳转边（不按 Tab 分桶命名 state_id）。"""
     ordered, cap_meta = capture.iter_cumulative_turns(app_id, limit_sessions=40, limit_turns=2000)
     if session_id:
         ordered = [t for t in ordered if str(t.get("session_id") or "") == str(session_id)]

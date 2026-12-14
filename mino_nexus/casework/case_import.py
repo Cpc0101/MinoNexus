@@ -1,8 +1,3 @@
-"""用例导入：preview / commit，冲突由用户决定覆盖或跳过。
-
-默认可跑性缺口（C/E 类、ui_partial）不拦写入；仅 ``import_policy=strict``（或集成里
-开启「密钥/步骤键问题默认阻止提交」）会在提交前整批拒绝。
-"""
 from __future__ import annotations
 from mino_nexus.platform.identity import require_user_id
 
@@ -425,14 +420,7 @@ def cancel_preview(preview_token: str, project_id: str = "") -> bool:
 
 
 def retry_preview_row(preview_token: str, row_index: int, project_id: str = "") -> bool:
-    """Compilation retries cannot restart a removed background worker."""
     raise ValueError("case_compilation_removed")
-
-
-
-
-
-
 
 
 def normalize_table(table: Any) -> list[list[str]]:
@@ -555,7 +543,6 @@ def _preview_row_blocks_import(item: dict[str, Any], snapshot: dict[str, Any]) -
         return ""
     policy = _resolve_import_policy(snapshot.get("import_policy") or "",
                                     bool(snapshot.get("block_on_step_key_issues")))
-    # 默认可跑性缺口只标注在预览里，仍写入 project_cases；执行阶段由预检/意图交接处理。
     if policy != "strict":
         return ""
     flags = [str(flag) for flag in (item.get("flags") or [])]
@@ -571,7 +558,6 @@ def _preview_row_blocks_import(item: dict[str, Any], snapshot: dict[str, Any]) -
         if klass not in ("A", "B"):
             return "ui_partial"
         return ""
-    # Legacy preview rows (before ui_automation.v2) keep the old strict gate.
     validation = item.get("step_key_validation") if isinstance(item.get("step_key_validation"), dict) else {}
     if int(validation.get("blocking_issue_count") or 0) > 0:
         return "step_key_issues"
@@ -587,7 +573,6 @@ def _preview_row_blocks_import(item: dict[str, Any], snapshot: dict[str, Any]) -
 
 
 def _merge_preview_compile_payload(item: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
-    """Import commit carries the same compile view the user already reviewed in preview."""
     out = dict(payload)
     row_meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
     payload_meta = out.get("meta") if isinstance(out.get("meta"), dict) else {}
@@ -621,8 +606,6 @@ def prepare_receipt_line(snapshot, item):
     row = _norm_import_row(payload, index, "", snapshot["env_doc"])
     if row.get("platform_error"):
         return {"status": "blocked", "reason": row["platform_error"], "case_id": str(row.get("case_id") or "")}
-    # Confirmation imports the original source, even when preview compilation
-    # has gaps. The durable job reports those gaps after the atomic source write.
     if not str(row.get("platform") or "").strip():
         return {"status": "skipped", "reason": "missing_platform", "case_id": str(row.get("case_id") or "")}
     conflict = item.get("conflict") or {}

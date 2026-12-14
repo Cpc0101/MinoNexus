@@ -1,11 +1,3 @@
-"""mino-nexus 命令行。
-
-    mino-nexus                      监听 :50104，并注册 mino.local
-    mino-nexus --port 50104 --host 0.0.0.0
-
-**无 Scout 也必须能起**（ARCHITECTURE.md §6）—— 设备相关接口会明确报"无可用执行节点"，
-而不是整个后端起不来。
-"""
 from __future__ import annotations
 
 import argparse
@@ -214,9 +206,7 @@ def _session_cli(argv: list[str]) -> int:
     return 0
 
 
-
 def _nav_cli(argv: list[str]) -> int:
-    """NavFSM 配置与校准。没有 Studio 时的等价入口（docs/专题/导航图谱.md §8.4、§8.5）。"""
     from mino_nexus.resources import project_store as ps
     from mino_nexus.navigation.atlas import nav_fsm_template as tpl
     import json
@@ -385,7 +375,6 @@ def _nav_cli(argv: list[str]) -> int:
 
 
 def _migrate_cli(argv: list[str]) -> int:
-    """Offline initialization; caller must stop writers and back up first."""
     import os
 
     ap = argparse.ArgumentParser(prog="mino-nexus migrate")
@@ -396,7 +385,6 @@ def _migrate_cli(argv: list[str]) -> int:
         ap.error("--data-dir must not be empty")
     os.environ["MINO_NEXUS_DEV_DATA_DIR" if not getattr(sys, "frozen", False) else "MINO_NEXUS_DATA_DIR"] = str(target)
     os.environ["MINO_NEXUS_MDNS"] = "0"
-    # No paths/database/app import before configuration above.
     from mino_nexus.core.database import ensure_db
     try:
         ensure_db()
@@ -408,7 +396,6 @@ def _migrate_cli(argv: list[str]) -> int:
 
 
 def _credential_cli(argv: list[str]) -> int:
-    """检查或迁移测试账号凭据；迁移前自动做 SQLite 一致备份。"""
     import json
     import os
 
@@ -433,7 +420,6 @@ def _credential_cli(argv: list[str]) -> int:
     os.environ["MINO_NEXUS_DEV_DATA_DIR" if args.mode == "development" else "MINO_NEXUS_DATA_DIR"] = str(target)
     os.environ["MINO_NEXUS_MDNS"] = "0"
 
-    # paths/database 必须在设置 data root 之后导入。
     from mino_nexus.core.paths import get_app_data_dir
     from mino_nexus.core.platform_runtime import file_lock
 
@@ -549,7 +535,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.dev or args.no_mdns:
         os.environ["MINO_NEXUS_MDNS"] = "0"
 
-    # Validate environment markers and overlap before importing application/ORM.
     from mino_nexus.core.paths import get_app_data_dir
     get_app_data_dir()
 
@@ -578,8 +563,6 @@ def _serve(args) -> int:
         SLog.i(TAG, f"  UI → {endpoints['ui_ws_url']}    Scout → {endpoints['node_ws_url']}")
     else:
         SLog.w(TAG, "未配置有效的 MINO_NEXUS_PUBLIC_URL，不提供推测的客户端入口")
-    # Uvicorn closes established WebSockets with 1012 before entering ASGI
-    # lifespan shutdown; bound the wait for remaining request tasks separately.
     server = uvicorn.Server(uvicorn.Config("mino_nexus.app:app", host=args.host, port=args.port,
         log_level="warning", lifespan="on", timeout_graceful_shutdown=25))
     server.run()

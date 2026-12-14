@@ -1,4 +1,3 @@
-"""PRD/用例驱动的待验证逻辑块与 version_facets 候选（仅写 candidates，不进 runtime）。"""
 from __future__ import annotations
 
 import hashlib
@@ -16,7 +15,6 @@ def propose_expectation_candidates(
     atlas_doc: dict[str, Any] | None,
     case_docs: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """从 Atlas 与用例步骤生成 pending 候选（v2 最小实现）。"""
     out: list[dict[str, Any]] = []
     doc = atlas_doc if isinstance(atlas_doc, dict) else {}
     meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}

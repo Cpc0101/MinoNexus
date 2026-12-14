@@ -1,4 +1,3 @@
-"""`X-Mino-Client: console|studio` 写接口门禁。完整 RBAC 之前先按产品切面拦。"""
 from __future__ import annotations
 
 import re
@@ -6,7 +5,6 @@ import re
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-# (path 前缀正则, 被禁的方法)
 _CONSOLE_DENY: list[tuple[str, set[str]]] = [
     (r"^/settings/ai/providers(/|$)", {"PUT", "POST", "DELETE"}),
     (r"^/settings/ai/usage$", {"PUT", "POST"}),
@@ -36,7 +34,6 @@ def _hit(rules: list[tuple[str, set[str]]], path: str, method: str) -> bool:
 
 
 def _api_token_allowed(path: str, method: str) -> bool:
-    """助手 token / MCP token 只能走工具表里登记过的路由。"""
     from mino_nexus.assistant.assistant_tools import route_allowed
 
     return route_allowed(method, path)

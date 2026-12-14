@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise evidence and report downloads with an in-process ASGI client and Scout socket."""
 import asyncio
 import base64
 import hashlib
@@ -177,7 +176,6 @@ async def main():
     def report_data(start, data):
         return dict(report_id='report', filename='report.zip', **payload(start, data, len(REPORT_BYTES)))
 
-    # The sole AnyIO thread stays available while six real NodeConnection requests wait.
     limiter = anyio.to_thread.current_default_thread_limiter()
     previous = limiter.total_tokens
     limiter.total_tokens = 1

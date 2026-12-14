@@ -1,4 +1,3 @@
-"""应用配置 / 用例草稿 / qa-process。"""
 from __future__ import annotations
 from typing import Any, Optional
 

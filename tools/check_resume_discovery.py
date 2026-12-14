@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable registration/resume and bounded search contracts; no live service."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -14,7 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def check_registration(tasks):
-    # Delay only the independent registry snapshot, not the real SQLite writer.
     from threading import Event
     from concurrent.futures import ThreadPoolExecutor
     from mino_nexus.assistant import agent_guide

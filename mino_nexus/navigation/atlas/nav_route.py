@@ -1,4 +1,3 @@
-"""NavFSM 路径规划：给定起止屏态，在 nav 边图上求最短路（运行时，不画恢复边）。"""
 from __future__ import annotations
 
 import copy
@@ -15,7 +14,6 @@ _NAV_REF_WRAP_RE = re.compile(
 )
 _NAV_REF_TAB_TAIL_RE = re.compile(r"(?:底部)?(?:Tab|tab|TAB)$")
 
-# 口语页名不是底栏控件文案；拿去 tap 会锚点落空（如「首页」≠ 造物相机底栏「社区」）。
 _ORAL_HOME_RAW = frozenset(
     {"首页", "主页", "首頁", "home", "Home", "HOME", "主页面", "首页Tab", "首页tab"}
 )
@@ -46,7 +44,6 @@ def is_oral_login_ref(ref: str) -> bool:
 
 
 def is_oral_generic_page_ref(ref: str) -> bool:
-    """不应作为 selector_text 直点的口语目标。"""
     return is_oral_home_ref(ref) or is_oral_login_ref(ref)
 
 
@@ -82,7 +79,6 @@ def oral_home_tab_label(fsm: dict[str, Any]) -> str:
 
 
 def coerce_oral_nav_ref(fsm: dict[str, Any], ref: str) -> str:
-    """把「首页/主页」等口语映射为 NavFSM 的 home_state_id。"""
     raw = str(ref or "").strip()
     if not raw or not fsm:
         return raw
@@ -94,7 +90,6 @@ def coerce_oral_nav_ref(fsm: dict[str, Any], ref: str) -> str:
 
 
 def _label_in_tab_slots(fsm: dict[str, Any], label: str) -> str:
-    """若 label 与某底栏槽位同义，返回槽位上的真实文案。"""
     want = _fold_label(label)
     if not want:
         return ""
@@ -105,7 +100,6 @@ def _label_in_tab_slots(fsm: dict[str, Any], label: str) -> str:
 
 
 def click_label_from_nav_ref(ref: str) -> str:
-    """从 from/to 口语里抽出可点文案（引号内或短标签），忽略 page.sk* 节点 id。"""
     raw = str(ref or "").strip()
     if not raw or raw.startswith("page.") or raw.startswith("tab_"):
         return ""
@@ -121,7 +115,6 @@ def click_label_from_nav_ref(ref: str) -> str:
     if is_oral_generic_page_ref(raw):
         return ""
     if 1 <= len(raw) <= 16 and " " not in raw and "\n" not in raw:
-        # 「…页/页面」是口语目标不是控件文案；拿去 tap 会锚点落空。
         if raw.endswith("页面") or raw.endswith("页"):
             return ""
         return raw
@@ -129,7 +122,6 @@ def click_label_from_nav_ref(ref: str) -> str:
 
 
 def _ref_display_variants(ref: str) -> list[str]:
-    """自然语言目标（如「我的页面」）的常见写法变体，用于 Tab 直点。"""
     val = str(ref or "").strip()
     if not val:
         return []
@@ -149,7 +141,6 @@ def _ref_display_variants(ref: str) -> list[str]:
 
 
 def resolve_state_ref(fsm: dict[str, Any], ref: str) -> str:
-    """把 state_id / Tab 文案 / 短 id 解析成图里的 state_id。"""
     val = str(ref or "").strip()
     if not val or not fsm:
         return ""
@@ -165,12 +156,6 @@ def resolve_state_ref(fsm: dict[str, Any], ref: str) -> str:
         lab = str(label or "").strip()
         if lab == val or lab in _ref_display_variants(val):
             return str(sid)
-    # 不按 entries 的 id 子串匹配：`page.tab_我的` 这种把文案编进 id 的上一代节点
-    # 会凭「我的 in page.tab_我的」抢在展示名之前命中。
-    #
-    # 分层扫：id 后缀 → display_name → 别名 → identify。别名是采集来的噪声池
-    # （一个页面常带十几条），若与 display_name 同层按 states 顺序先到先得，
-    # 「我的发布」会被另一页混进来的同名别名截走。
     variants = _ref_display_variants(val)
     states = [st for st in fsm.get("states") or [] if str((st or {}).get("id") or "").strip()]
 
@@ -197,7 +182,6 @@ def resolve_state_ref(fsm: dict[str, Any], ref: str) -> str:
                 break
     if len(alias_hits) == 1:
         return alias_hits[0]
-    # 多页共享同一别名（常见：入口按钮文案同时出现在出发页和到达页）时不要先到先得。
     for st in states:
         identify = st.get("identify") or {}
         required = identify.get("required")
@@ -218,7 +202,6 @@ def plan_route(
     from_state: str,
     to_state: str,
 ) -> dict[str, Any]:
-    """返回最短路步骤（仅 kind=nav 的边）。"""
     src = resolve_state_ref(fsm, from_state)
     dst = resolve_state_ref(fsm, to_state)
     if not src or not dst:
@@ -310,7 +293,6 @@ def _has_sk_states(doc: dict[str, Any] | None) -> bool:
 
 
 def _adopt_atlas_tab_bar(out: dict[str, Any], atlas: dict[str, Any]) -> None:
-    """Tab 身份字段（home / launch / slots）跟着骨骼那一代走。"""
     ids = _state_ids(out)
     meta = dict(out.get("meta") or {})
     bar = dict(meta.get("tab_bar") or {})
@@ -327,12 +309,6 @@ def _adopt_atlas_tab_bar(out: dict[str, Any], atlas: dict[str, Any]) -> None:
 
 
 def prune_superseded_tab_states(doc: dict[str, Any] | None) -> dict[str, Any] | None:
-    """图上已有骨骼节点时，丢掉上一代 `page.tab_*` 占位节点及其边。
-
-    两代节点之间没有任何一条边。留着的后果不是多几个孤岛，而是 `resolve_state_ref`
-    优先命中旧节点（`tab_bar.labels` 里还挂着它），`shortest_nav_path` 于是恒空 ——
-    `fsm_navigate` 每轮都掉进兜底，只会 BACK。
-    """
     if not isinstance(doc, dict):
         return doc
     ids = _state_ids(doc)
@@ -385,12 +361,6 @@ def overlay_atlas_for_runtime(
     base: dict[str, Any] | None,
     atlas: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """把草稿 Atlas 的骨骼页 / wireframe / nav 边叠到已发布 Tab 图上。
-
-    跑批读 `v1` 时常常只有 `page.tab_*` + tab_bar 文案；真正能辨页的
-    `page.sk*` 与 `state_wireframes` 还停在 draft。不叠的话 localize 选不出当前页。
-    叠完只留骨骼那一代节点（`prune_superseded_tab_states`）。
-    """
     if not isinstance(base, dict):
         return prune_superseded_tab_states(atlas) if isinstance(atlas, dict) else base
     if not isinstance(atlas, dict):
@@ -459,11 +429,6 @@ def load_fsm_doc(
     app_version: str = "",
     nav_view_id: str = "",
 ) -> tuple[dict[str, Any] | None, str]:
-    """读导航图。
-
-    `use_live=True` 会现场 `get_live_graph` / `build_atlas`，只给导航页/编译器用。
-    跑批必须 `use_live=False`，只用 `nav_fsm*` 里已有的数据。
-    """
     doc: dict[str, Any] | None = None
     source = "published"
     if use_live:
@@ -510,7 +475,6 @@ def _fold_label(text: str) -> str:
 
 
 def tab_slot_labels(fsm: dict[str, Any]) -> list[str]:
-    """架构图底栏槽位上的真实文案（跳过纯图标占位）。"""
     meta = fsm.get("meta") if isinstance(fsm.get("meta"), dict) else {}
     tab_bar = meta.get("tab_bar") if isinstance(meta.get("tab_bar"), dict) else {}
     out: list[str] = []
@@ -541,7 +505,6 @@ def tab_slot_labels(fsm: dict[str, Any]) -> list[str]:
 
 
 def tab_root_label_for_state(fsm: dict[str, Any], state_id: str) -> str:
-    """该节点是否为某个底栏 Tab 的根态；是则返回槽位文案。精确匹配，不用包含。"""
     sid = str(state_id or "").strip()
     if not sid or not fsm:
         return ""
@@ -581,7 +544,6 @@ def tab_root_label_for_state(fsm: dict[str, Any], state_id: str) -> str:
 
 
 def tab_label_for_state(fsm: dict[str, Any], state_id: str) -> str:
-    """目标屏对应的底栏 Tab 文案（用于直接 tap_element）。"""
     sid = resolve_state_ref(fsm, state_id)
     if not sid:
         return ""
@@ -622,7 +584,6 @@ def _edge_step_meta(fsm: dict[str, Any], edge_step: dict[str, Any]) -> dict[str,
 
 
 def is_tab_shell_state(fsm: dict[str, Any], state_id: str) -> bool:
-    """当前 state 是否为底栏 Tab 根态（entries / labels / 槽位文案对齐的壳页）。"""
     sid = str(state_id or "").strip()
     if not sid or not fsm:
         return False
@@ -643,7 +604,6 @@ def pick_fsm_first_step(
     fsm: dict[str, Any],
     plan: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """fsm_navigate 本步应执行的边（Tab 根上多 hop 且终端为 Tab 时直跳最后一跳）。"""
     steps = [s for s in (plan.get("steps") or []) if isinstance(s, dict)]
     meta: dict[str, Any] = {"planned_hops": len(steps), "step_pick": "shortest_first"}
     if not steps:
@@ -673,7 +633,6 @@ def pick_fsm_first_step(
 
 
 def edge_is_system_back(fsm: dict[str, Any], edge_step: dict[str, Any]) -> bool:
-    """Atlas 观测的返回边：系统 BACK 比文案 tap 更稳（图标返回键常无「返回」文本节点）。"""
     meta = _edge_step_meta(fsm, edge_step)
     action_type = str(meta.get("action_type") or "").strip().lower()
     if action_type == "back" or meta.get("reverse"):
@@ -686,7 +645,6 @@ def edge_is_system_back(fsm: dict[str, Any], edge_step: dict[str, Any]) -> bool:
 
 
 def dispatch_spec_for_edge(fsm: dict[str, Any], edge_step: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """fsm_navigate 本步应派发的 capability 与参数。"""
     if edge_is_system_back(fsm, edge_step):
         exe = edge_step.get("execute") if isinstance(edge_step.get("execute"), dict) else {}
         key = str(exe.get("key") or "BACK").strip().upper() or "BACK"
@@ -697,7 +655,6 @@ def dispatch_spec_for_edge(fsm: dict[str, Any], edge_step: dict[str, Any]) -> tu
 
 
 def tap_params_for_edge(fsm: dict[str, Any], edge: dict[str, Any]) -> dict[str, Any]:
-    """把 nav 边编译成 tap_element 参数。"""
     exe = dict(edge.get("execute") or {})
     slot_idx = exe.get("tab_slot_index")
     if slot_idx is not None:
@@ -762,7 +719,6 @@ def tap_params_for_edge(fsm: dict[str, Any], edge: dict[str, Any]) -> dict[str, 
 
 
 def _attach_edge_control(fsm: dict[str, Any], edge: dict[str, Any], params: dict[str, Any]) -> None:
-    """边上的文案变成 control_id。采集到的 resource_id 写入控件，坐标不写入。"""
     desc = str(params.get("selector_text") or params.get("text") or "").strip()
     if not desc:
         return
@@ -795,11 +751,6 @@ def _attach_edge_control(fsm: dict[str, Any], edge: dict[str, Any], params: dict
 
 
 def tab_root_entry_hint(fsm: dict[str, Any], to_state_ref: str) -> str:
-    """当前屏无路可走时，找一个「退栈到哪儿就有路」的入口态。
-
-    深页 → Tab 页的两段式：先 BACK 回并列入口，再按图走。没有这句提示时模型只会
-    看到「无路径」，然后继续盲调 fsm_navigate。
-    """
     dst = resolve_state_ref(fsm, to_state_ref)
     if not dst or not F.state_by_id(fsm, dst):
         return ""
@@ -824,7 +775,6 @@ def tab_root_entry_hint(fsm: dict[str, Any], to_state_ref: str) -> str:
 
 
 def direct_tab_tap_params(fsm: dict[str, Any], to_state_ref: str) -> dict[str, Any]:
-    """无路可走时，尝试按目标屏展示名 / Tab 文案直点。"""
     raw_ref = str(to_state_ref or "").strip()
     if not raw_ref:
         return {}
@@ -852,7 +802,6 @@ def direct_tab_tap_params(fsm: dict[str, Any], to_state_ref: str) -> dict[str, A
     if slot_hit:
         label = slot_hit
     elif label and not _label_in_tab_slots(fsm, label):
-        # 展示名不在底栏槽位上 —— 不直点（避免「首页」等口语误 tap）
         if is_oral_generic_page_ref(raw_ref) or is_oral_generic_page_ref(label):
             return {}
         if not tab_slot_labels(fsm):

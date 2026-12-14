@@ -1,4 +1,3 @@
-"""Durable Fabric run state and per-run upload credentials."""
 from __future__ import annotations
 
 import hashlib
@@ -211,7 +210,6 @@ _CASE_FAIL_STATES = frozenset({"fail", "failed", "failure", "error", "timed_out"
 
 
 def _extract_case_outcomes(run: dict) -> dict[str, dict[str, str]]:
-    """Extract verified per-case pass/fail outcomes without ever fabricating passes."""
     run_status = str(run.get("status") or "").strip().lower()
     framework = str(run.get("framework_status") or "").strip().lower()
     result = run.get("result")
@@ -256,7 +254,6 @@ def _extract_case_outcomes(run: dict) -> dict[str, dict[str, str]]:
 
 
 def record_case_results(project_id: str, run: dict) -> int:
-    """Record latest verified Fabric run outcome onto matching ProjectCase rows."""
     pid = str(project_id or "").strip()
     if not pid or not isinstance(run, dict):
         return 0

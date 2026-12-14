@@ -1,4 +1,3 @@
-"""用例脚本与项目级前置/后置。case_id 为空串时表示项目级脚本。"""
 from __future__ import annotations
 
 from sqlalchemy import Column, String, Text

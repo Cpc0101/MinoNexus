@@ -1,9 +1,3 @@
-"""沉淀知识 / 知识机审开关：按被测产品登录账号隔离。
-
-不是 Mino Console/Studio 管理员（admin / Mino@local）。
-真源是 settings.payload.knowledge_jobs.accounts[<account_id>]。
-旧的顶层 capture_enabled / review_enabled 只当缺省。
-"""
 from __future__ import annotations
 
 from typing import Any

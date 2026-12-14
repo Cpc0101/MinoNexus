@@ -1,4 +1,3 @@
-"""按阶段 + 平台 + 连通性组装喂给模型的能力菜单。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -23,7 +22,6 @@ def _visible_to(cap: Capability, audience: str) -> bool:
 
 
 def _first_line(*parts: object) -> str:
-    """取第一行非空文本。空串 splitlines() 是 []，不能再取 [0]。"""
     for part in parts:
         lines = str(part or "").strip().splitlines()
         line = lines[0].strip() if lines else ""
@@ -37,7 +35,6 @@ def _cap_summary(cap: Capability) -> str:
 
 
 def phase_kinds(phase: str, *, tool_kinds: Optional[list[str]] = None, phase_cfg: Optional[dict] = None) -> list[str]:
-    """prep / do / check 使用同一份事件能力，不再按阶段裁剪。"""
     del phase, tool_kinds, phase_cfg
     from mino_nexus.catalog.exec_classes import MENU_ATOMIC_KINDS
 
@@ -89,11 +86,6 @@ def available_menu_brief(
     tool_kinds: Optional[list[str]] = None,
     extra_ids: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
-    """id + summary。不把 platforms / implementations / low_level 塞进 prompt。
-
-    ``allowed`` 是绑定投影出的建议集合；没有绑定或投影失败时不再返回空菜单，
-    否则规划会直接 give_up，里程碑也会被误判成能力未注册（规划 §4）。
-    """
     allowed = _bound_menu_ids(ctx, phase)
     kind = (kind or "agent").strip().lower()
     plat = str(platform or getattr(ctx, "platform", "") or "").strip()
@@ -147,8 +139,6 @@ def available_menu_brief(
             row["parameters"] = parameters
         out.append(row)
         seen.add(cap.id)
-    # 逻辑块是意图宏，不再只藏在恢复菜单里：prep/do/check 都能按块 id 调度。
-    # 这样「意图识别 → 边展开 → 同一解释器」才有真正的执行入口（规划 §3）。
     if (kind == "agent" and str(phase or "do") in ("prep", "do", "check")
             and "run_flow_block" not in seen):
         try:
@@ -162,7 +152,6 @@ def available_menu_brief(
             })
             seen.add("run_flow_block")
     from mino_nexus.resources.local_tool_dependencies import evaluate
-    # Keep unmet tools visible with a safe reason; never label them not_applicable.
     for row in out:
         facts = evaluate(row["id"], ctx=ctx)
         if facts:
@@ -177,8 +166,6 @@ def recovery_menu_brief(ctx: RunContext, *, platform: str = "") -> list[dict[str
     writer = active_writer()
     allowed = _bound_menu_ids(ctx, writer.phase if writer else "prep")
     plat = str(platform or getattr(ctx, "platform", "") or "").strip()
-    # 恢复不再按规则暴露虚拟能力：模型只有一个入口 run_flow_block(block_id)，
-    # 具体做哪些步骤由块目录声明。
     rows: list[dict[str, Any]] = []
     if any(plugin_registry.platform_ok(list(rule.platforms or []), plat)
            for rule in plugin_registry.list_recovery_rules(enabled_only=True)):

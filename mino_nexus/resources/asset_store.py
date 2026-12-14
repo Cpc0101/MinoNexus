@@ -1,4 +1,3 @@
-"""Asset catalog. File bytes stay in the publishing Scout's local library."""
 from __future__ import annotations
 
 import json
@@ -50,7 +49,6 @@ def _metadata(value):
         raise AssetError("asset_metadata_invalid", 422) from None
     if len(raw.encode()) > MAX_METADATA_BYTES:
         raise AssetError("asset_metadata_too_large", 422)
-    # Signed URLs and inline file bodies are not durable metadata.
     if re.search(r"(?i)x-amz-|data:[^\s]*;base64,", raw):
         raise AssetError("asset_metadata_contains_transfer_secret", 422)
     return value
@@ -180,7 +178,6 @@ def begin(project_id, sess, value):
                 created_by=sess["user_id"], created_at=now)
             db.add(asset)
         db.flush()
-        # The Scout already committed this hash into its local library. Nexus stores the reference only.
         return {"asset": _view(asset, blob), "location": "scout_library", "deduplicated": deduplicated}
 
 
@@ -206,7 +203,6 @@ def holder_node_id(project_id, asset_id, version):
 
 
 def describe(project_id, sess, asset_id, version):
-    """Catalog lookup. There is no download URL; the holding Scout opens its library."""
     require_project_access(project_id, sess)
     with session_scope() as db:
         asset, blob, _storage = _rows(db, project_id, asset_id, version)

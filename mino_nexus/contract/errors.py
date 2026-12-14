@@ -1,4 +1,3 @@
-"""跨域共享的异常类型。"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -12,7 +11,6 @@ class BindingAdmissionError(ValueError):
 
 
 class RuntimeReadOnlyError(RuntimeError):
-    """执行期只读：运行时不允许改配置。"""
 
     def __init__(self, reason: str = ""):
         self.reason = reason

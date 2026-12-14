@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable task correction, reference isolation and HTTP/MCP contract checks."""
 import os
 from copy import deepcopy
 from pathlib import Path
@@ -36,7 +35,6 @@ def check_related_progress(tasks, session_scope):
         for index, (unit, recorded_owner) in enumerate(zip(units, case_owners), 1):
             receipt_id = f'{workflow_id}-{unit}'
             doc = task(receipt_id, case_id=unit)
-            # The owner in the durable run row, not merely its copied JSON, decides visibility.
             doc['owner_user_id'] = workflow_owner
             doc['workflow_binding']['workflow_id'] = workflow_id
             doc['workflow_binding']['source_read_id'] = state['source_read_id']

@@ -1,4 +1,3 @@
-"""从 Nav 边 execute 载荷解析目标屏（Tab/入口文案 → edge.to），不硬编码 App 文案。"""
 from __future__ import annotations
 
 from typing import Any
@@ -40,7 +39,6 @@ def resolve_state_via_nav_edges(
     *,
     role: str = "to",
 ) -> ResolveOutcome:
-    """ref 与某条 nav 边的点击文案/ target_page 对齐时，返回该边的 to（或 from）state_id。"""
     raw = str(ref or "").strip()
     if not raw or not fsm:
         return ResolveOutcome("", method="edge_empty")
@@ -86,7 +84,6 @@ def resolve_state_via_nav_edges(
 
 
 def enrich_state_aliases_from_nav_edges(doc: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    """把边上可编译的 target_page/selector 写入目标 state.meta.aliases（图内真源，非白名单）。"""
     if not doc:
         return doc, 0
     states = [dict(st) for st in (doc.get("states") or []) if isinstance(st, dict)]

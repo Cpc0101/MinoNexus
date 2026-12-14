@@ -4,32 +4,26 @@ dynamic = ["version"]
 description = "MinoNexus — 服务端：与大模型交互、持有能力目录与数据、驱动执行循环"
 requires-python = ">=3.12"
 
-# 注意本仓禁止：adbutils / uiautomator2 / playwright / facebook-wda / Appium /
-# torch / paddle / ultralytics / opencv —— 见 CLAUDE.md §1。
-# 唯一的图像相关例外是 pillow（缩略图重采样，不做识别）。
 dependencies = [
-  # 上界是必须的：fastapi 0.141.1 起 include_router(APIRouter(prefix=...)) 会把
-  # 路由路径解析成空串 —— 12 个 router 全部静默失效（无 /auth、无 /case-runner），
-  # 而 app 照常启动、不报错。
   "fastapi>=0.124,<0.130",
   "uvicorn>=0.38",
   "sqlalchemy>=2.0",
-  "cryptography>=50.0.2",  # 测试账号凭据字段级 AES-GCM 加密
+  "cryptography>=50.0.2",
   "pydantic>=2.12",
-  "certifi>=2024.2.2",    # bundled trust store for native GitHub updater
-  "httpx>=0.28",          # 打 LLM endpoint
-  "litellm==1.105.0",     # 统一 SDK（不安装 proxy extras）；能力/成本使用随版本固定的注册表
-  "requests>=2.32",       # llm_client / Figma 同步
-  "websockets>=15.0",     # UI observers + Scout 节点接入
+  "certifi>=2024.2.2",
+  "httpx>=0.28",
+  "litellm==1.105.0",
+  "requests>=2.32",
+  "websockets>=15.0",
   "APScheduler>=3.11",
-  "pillow>=12.0",         # make_thumb
+  "pillow>=12.0",
   "python-multipart>=0.0.20",
   "openpyxl>=3.1",
   "pypdf>=5.0",
-  "lark-oapi>=1.7",       # 飞书
-  "zeroconf>=0.148",      # mDNS：给 Scout 发现用
-  "pyyaml>=6.0",          # prompts/ 文件
-  "langgraph>=0.2.60,<0.4",  # Mino Bots 交付流水线编排（开源）
+  "lark-oapi>=1.7",
+  "zeroconf>=0.148",
+  "pyyaml>=6.0",
+  "langgraph>=0.2.60,<0.4",
   "langchain-core>=0.3,<0.4",
   "agentscope>=2.0,<3",
 ]

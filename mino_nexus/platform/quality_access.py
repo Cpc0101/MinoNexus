@@ -1,4 +1,3 @@
-"""Quality assets are shared by project membership, never by document owner."""
 from mino_nexus.platform.identity import require_user_id
 from mino_nexus.models.project import Project, App
 from mino_nexus.models.project_member import ProjectMember

@@ -1,4 +1,3 @@
-"""Synthetic receipts for offline state-contract checks; not business test evidence."""
 from copy import deepcopy
 from mino_nexus.core.protocol import execution_digest as digest
 
@@ -39,7 +38,6 @@ def task(task_id='task-fixture', *, sn='offline-phone', status='pass', case_id='
 
 
 def receipt_state(state, outcomes):
-    """Synthetic admissions reduced through the production context/evidence checker."""
     from mino_nexus.contract.workflow_receipts import reduce_receipts
     state = deepcopy(state)
     state.setdefault('project_id', 'fixture-project')
@@ -64,7 +62,6 @@ def receipt_state(state, outcomes):
 
 
 def attach_plan(doc, plan):
-    """Construct explicitly synthetic object receipts for offline admission smoke only."""
     case = doc['cases'][0]
     case['execution_contract']['verification_plan'] = deepcopy(plan)
     hash_value = digest(case['execution_contract'])

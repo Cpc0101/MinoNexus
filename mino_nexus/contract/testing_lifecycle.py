@@ -1,4 +1,3 @@
-"""Revisioned control and evidence-backed preparation/diagnosis records."""
 from copy import deepcopy
 
 from mino_nexus.contract.quality import digest, bounded
@@ -64,7 +63,6 @@ def update(state, raw, now):
                 part_for(state, pid)
                 if type(value) is not int or not 0 <= value <= 100:
                     raise ValueError('testing_priority_invalid')
-            # Scheduling overrides do not mutate source or execution manifests.
             control['priorities'] = {**control.get('priorities', {}), **priorities}
         elif action == 'supplement':
             text(raw.get('reference'), 'supplement_reference')

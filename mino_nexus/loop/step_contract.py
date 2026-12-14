@@ -1,4 +1,3 @@
-"""用例单步：instruction 动作族 + 次数合同。"""
 from __future__ import annotations
 
 import re
@@ -38,7 +37,6 @@ def cap_action_family(cap_id: str) -> str:
 
 
 def instruction_action_families(instruction: str) -> set[str]:
-    """从步骤原文推断需要几类设备动作（不含纯等待/观察）。"""
     text = str(instruction or "").strip()
     if not text:
         return set()
@@ -64,7 +62,6 @@ def instruction_action_families(instruction: str) -> set[str]:
 
 
 def instruction_action_counts(instruction: str) -> dict[str, int]:
-    """同族多次动词计数；分句统计「点击」避免漏 intent。"""
     text = str(instruction or "").strip()
     from mino_nexus.loop.step_intent import is_profile_shape_form_step
 
@@ -92,7 +89,6 @@ def instruction_action_counts(instruction: str) -> dict[str, int]:
 
 
 def instruction_micro_progress_line(instruction: str) -> str:
-    """写进 checkpoints_block 的子动作进度说明。"""
     counts = instruction_action_counts(instruction)
     if not counts:
         return ""
@@ -112,7 +108,6 @@ _run_cursor: ContextVar[Any] = ContextVar("mino_run_cursor", default=None)
 
 
 def bind_run_case(case: dict[str, Any] | None) -> Token:
-    """本条用例执行期间，登录判断只读已存计划，不再调用编译模型。"""
     _run_cursor.set(None)
     return _run_case.set(case if isinstance(case, dict) else None)
 
@@ -143,7 +138,6 @@ def _bundle_has_login(bundle: Any) -> bool:
 
 
 def case_plan_has_login(case: dict[str, Any] | None, *, case_step: int = 0) -> bool:
-    """已编译的操作计划里有没有登录块。case_step>0 时只看这一编号步。"""
     if not isinstance(case, dict):
         return False
     meta = case.get("meta") if isinstance(case.get("meta"), dict) else {}
@@ -162,7 +156,6 @@ def instruction_allows_login_flow(
     ctx: Any = None,
     cursor: Any = None,
 ) -> bool:
-    """当前编号步的已存计划是否含登录流。跑的时候不调用编译模型。"""
     _ = instruction, login_module_case
     row = case if isinstance(case, dict) else None
     if row is None and ctx is not None:
@@ -195,7 +188,6 @@ def step_actions_satisfied(
     families_done: set[str] | None,
     family_counts: dict[str, int] | None = None,
 ) -> tuple[bool, str]:
-    """是否已覆盖 instruction 声明的动作族与次数。"""
     need = instruction_action_families(instruction)
     done = {str(x) for x in (families_done or set()) if str(x)}
     if need:

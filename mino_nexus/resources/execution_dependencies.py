@@ -1,8 +1,3 @@
-"""Bounded dependency facts from authenticated metadata; never acquire or execute.
-
-Only IDs, statuses and fixed reason codes leave this module. A ready fact proves
-configuration/admission, not a fresh OTP, a login result or successful model I/O.
-"""
 from __future__ import annotations
 
 from mino_nexus.resources.accounts.env_scope import account_matches_env
@@ -23,7 +18,6 @@ _KEYS = {
 
 
 def declare(specs, operation, spec):
-    """Only adapters create specs; compiled refs cannot inject facts or credentials."""
     validate_spec(spec)
     ref = 'dep-' + hashlib.sha256(json.dumps(spec, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     specs[ref] = dict(spec)
@@ -67,8 +61,6 @@ def account_fact(account, spec, *, profile, run_id, sn):
 
 
 def account_metadata(project_id, spec):
-    # Do not invoke list_test_accounts: its legacy read path can migrate data.
-    # Select presence in SQL so secret values never enter this adapter.
     from sqlalchemy import func
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.pool_account import PoolAccount
@@ -81,7 +73,6 @@ def account_metadata(project_id, spec):
 
 
 def plugin_fact(nodes, spec, uid):
-    """Selection matches plugin routing; offline/configuration/ambiguity stay distinct."""
     owned = [n for n in nodes if n.owner_user_id == uid and
              (not spec.get('node_id') or n.node_id == spec['node_id'])]
     if spec.get('node_id') and not owned:
@@ -110,7 +101,6 @@ def plugin_fact(nodes, spec, uid):
 
 
 def collect(requirements, target, snapshot, *, run_id=''):
-    """Called after runtime owner/app/target validation, re-read before dispatch."""
     from mino_nexus.platform.identity import require_user_id
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.project import Project

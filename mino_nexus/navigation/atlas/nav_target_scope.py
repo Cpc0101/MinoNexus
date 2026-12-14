@@ -1,8 +1,3 @@
-"""导航目标作用域：按 app + 平台区分 Android 包名 / macOS Bundle / Windows 应用 / Web 网址。
-
-同一 project 下可有多个 app；每个 app 的 NavFSM / 采集 / 合成只认本 app 的 target_scope，
-不把其它包名或站点混进图谱。
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,7 +13,6 @@ _LAUNCHER_PACKAGES = frozenset(
     }
 )
 
-# 状态栏 / 输入法 —— 任意屏都会出现，不代表前台归属
 _SYSTEM_ONLY_PKGS = frozenset(
     {
         "android",
@@ -30,9 +24,6 @@ _SYSTEM_ONLY_PKGS = frozenset(
     }
 )
 
-# 系统弹窗（权限 / 安装器 / 选择器）—— 盖在被测应用上，不是「另一个应用」。
-# 以前这类包名被算成 foreign，前台判成 no，截图被送图策略扣掉、模型看不到画面直接弃赛
-# （cr-a390541e5dd2 的 api-1-214/226/233）。它们应该走 fb.global.system_dialog。
 SYSTEM_DIALOG_PKGS = frozenset(
     {
         "com.android.permissioncontroller",
@@ -60,7 +51,7 @@ def is_system_dialog_pkg(package: str) -> bool:
 class TargetScope:
     platform: str
     target_id: str
-    kind: str  # package | bundle | application | url
+    kind: str
 
     def as_dict(self) -> dict[str, str]:
         return {
@@ -100,7 +91,6 @@ def _kind_for(platform: str, target_id: str) -> str:
 
 
 def web_page_matches_target(target: str, page: str) -> bool:
-    """Only an exact parsed origin proves that the page belongs to this site."""
     left, right = normalize_web_origin(target), normalize_web_origin(page)
     return bool(left and right and left == right)
 
@@ -162,7 +152,6 @@ def infer_foreground(
     target_package: str = "",
     platform: str = "",
 ) -> dict[str, str]:
-    """推断当前前台：包名 / Bundle / Web origin + screen_kind。"""
     if scope:
         plat = scope.platform
         target = scope.target_id
@@ -229,10 +218,6 @@ def infer_foreground(
             fg = target
             kind = "app"
         elif dialogs and target:
-            # 只有系统弹窗、看不到被测应用自己的节点：不能因此断定被测应用在前台
-            # （否则「应用根本没起来」会被误判成 app_foreground=yes，
-            # 前置启动核验直接跳过 → prepare_launch_unverified）。
-            # 只标记这是系统弹窗、前台未知，让截图照常送出并由 system_dialog 块处理。
             fg = ""
             kind = "system_dialog"
             overlay_pkg = sorted(dialogs)[0]
@@ -291,7 +276,6 @@ def turn_matches_scope(turn: dict[str, Any], scope: TargetScope | None) -> bool:
 
 
 def resolve_app_target_scope(app_id: str, *, platform: str = "", target_package: str = "") -> TargetScope | None:
-    """Use published scope or an explicit app target; read/contract errors propagate."""
     aid = str(app_id or "").strip()
     if not aid:
         return None
@@ -306,7 +290,6 @@ def resolve_app_target_scope(app_id: str, *, platform: str = "", target_package:
             if target_package and scope_from_values(scoped.platform, target_package).target_id != scoped.target_id:
                 raise ValueError("target_scope_identity_conflict")
             return scoped
-    # 没有已发布范围、调用方也没给平台时，不编造范围。采集样本自己带 target_scope。
     if not str(platform or "").strip():
         return None
     plat = _norm_platform(platform)
@@ -318,7 +301,6 @@ def resolve_app_target_scope(app_id: str, *, platform: str = "", target_package:
         if app:
             tid = str(package_for_app(app, platform=plat) or "").strip()
     return scope_from_values(plat, tid)
-
 
 
 def attach_scope_to_turn(turn: dict[str, Any], scope: TargetScope | None) -> dict[str, Any]:

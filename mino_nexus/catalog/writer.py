@@ -1,4 +1,3 @@
-"""写入 catalog_entries。kind 原样落库：prep / do / check / generic / recovery。"""
 from __future__ import annotations
 
 from typing import Any

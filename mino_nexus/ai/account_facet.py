@@ -1,4 +1,3 @@
-"""用例结束：根据执行轨迹由 LLM 推断号池 facet 写回（与 pass/fail 无关）。"""
 from __future__ import annotations
 
 import json
@@ -121,7 +120,6 @@ def infer_facet_updates_from_run(
     probe_facets: dict[str, str] | None = None,
     author_hints: dict[str, Any] | None = None,
 ) -> tuple[dict[str, str], str, bool]:
-    """调用 LLM 分析轨迹。返回 (updates, reason, llm_ok)。"""
     from mino_nexus.resources import project_store as ps
 
     try:

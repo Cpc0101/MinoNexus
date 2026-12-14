@@ -1,4 +1,3 @@
-"""逻辑块作用域：后续步骤才要求的登录弹窗，当前步/前置禁止走登录宏。"""
 from __future__ import annotations
 
 import re
@@ -18,7 +17,6 @@ _FULLSCREEN_LOGIN_EXPECT_RE = re.compile(r"全屏.{0,8}登录|进入.{0,12}登�
 
 
 def prep_login_preservation_reason(ctx: object) -> str:
-    """A frozen do-phase login cannot authorize preparing its target account early."""
     from mino_nexus.loop.step_contract import case_plan_has_login
     from mino_nexus.runtime.session_gate import session_prep_intent
 
@@ -35,7 +33,6 @@ def prep_login_preservation_reason(ctx: object) -> str:
 
 
 def prep_initial_session_block_reason(ctx: object, session: str) -> str:
-    """Block only a known missing prep session; do-phase login and read-only probes keep their scope."""
     from mino_nexus.runtime.session_gate import required_session
 
     cursor = getattr(ctx, "_step_cursor", None)
@@ -48,7 +45,6 @@ def prep_initial_session_block_reason(ctx: object, session: str) -> str:
 
 
 def step_text_requires_login_popup(text: str) -> bool:
-    """半屏/弹出类登录预期；全屏登录页不算「延后弹窗」。"""
     raw = str(text or "").strip()
     if not raw:
         return False
@@ -76,7 +72,6 @@ def login_flow_allowed(
     instruction: str,
     expected: str,
 ) -> tuple[bool, str]:
-    """是否允许登录宏 / 发码 / 自动点登录 / LLM 走登录链。"""
     popup_n = first_login_popup_step(list(getattr(cursor, "nodes", None) or []))
     ph = str(phase or "").strip().lower()
     cur = cursor.current()

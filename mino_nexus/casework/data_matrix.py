@@ -1,4 +1,3 @@
-"""Explicit input rows expand into independently identified execution units."""
 from __future__ import annotations
 from copy import deepcopy
 import re

@@ -1,4 +1,3 @@
-"""统一用例草稿应用与去重（§3.5）。"""
 from __future__ import annotations
 
 import re

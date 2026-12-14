@@ -1,4 +1,3 @@
-"""Content hash and reserved project capacity. The bytes live in the Scout library."""
 from sqlalchemy import Column, String, Integer
 from mino_nexus.core.database import Base
 

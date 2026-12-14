@@ -1,4 +1,3 @@
-"""资源认领事务上下文：由用例侧 `admission()` 设置，资源侧读取。"""
 from __future__ import annotations
 
 from contextvars import ContextVar
@@ -25,7 +24,6 @@ def _without_code(info: dict) -> dict:
 
 
 def deny_claim(reason: str, reason_code: str = "", **detail) -> bool:
-    """Keep the coarse ``reason`` and add the ledger code callers can schedule on."""
     _failure.set({"reason_code": str(reason_code or reason), **detail})
     request = _claim.get()
     if isinstance(request, dict):
@@ -44,7 +42,6 @@ def claim_failure_code(default: str = "") -> str:
 
 
 def holder_reason(db, run_id: str, sn: str = "") -> dict:
-    """Finer ledger reason for the run that still holds a device or account."""
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.records.write_state import unresolved
     row = db.get(AppRegressionRun, run_id) if run_id else None
@@ -82,7 +79,6 @@ def holder_reason(db, run_id: str, sn: str = "") -> dict:
 
 
 def web_capacity(sn: str) -> dict:
-    """Current lane pool for one Web SN; empty for shared physical devices."""
     if not sn:
         return {}
     from mino_nexus.core.database import session_scope
@@ -112,13 +108,6 @@ def web_capacity(sn: str) -> dict:
 
 
 def admission_block(run_id: str, sn: str = "") -> dict:
-    """Structured admission result: decision, retry budget and the exact conflict.
-
-    ``resource_isolated`` is not retryable by waiting: a human or agent must settle
-    the unknown write (stop audit or screenshot baseline) first. Capacity contention
-    is retryable after the holder finishes. Callers must surface this instead of
-    spinning on repeated admission attempts.
-    """
     from mino_nexus.core.database import session_scope
     with session_scope() as db:
         info = holder_reason(db, run_id, sn)
@@ -142,7 +131,6 @@ def admission_block(run_id: str, sn: str = "") -> dict:
 
 
 def _lease_holder_terminal(db, run_id: str) -> bool:
-    """True only when the lease holder is a known finished task (not an orphan)."""
     from mino_nexus.models.run import AppRegressionRun
     row = db.get(AppRegressionRun, run_id) if run_id else None
     return bool(row is not None and str(row.status or "") not in {"running", "queued"})
@@ -156,7 +144,6 @@ def _same_attempt(row, request) -> bool:
 
 
 def execution_resource_key(sn: str, run_id: str, execution_unit_id: str, is_web: bool) -> str:
-    """Fence one execution unit. Web runs hold several lanes under one run."""
     key = "device:" + str(sn or "")
     if not is_web:
         return key
@@ -164,7 +151,6 @@ def execution_resource_key(sn: str, run_id: str, execution_unit_id: str, is_web:
 
 
 def claim_account_in_transaction(db, account, lease):
-    """Append the account fence to the latest Scout receipt under the pool allocation lock."""
     binding = _scout_account_claim.get()
     if binding is None:
         return claim_in_transaction(db, account.id)
@@ -188,7 +174,6 @@ def claim_account_in_transaction(db, account, lease):
                 != (receipt.task_id, receipt.sn, receipt.owner_user_id, account.project_id)):
         return deny_claim("resource_attempt_mismatch")
 
-    # Do not adopt an incomplete or stale epoch set left by an older allocator.
     rows = db.query(ExecutionResource).filter_by(attempt_id=attempt_id).all()
     epochs = request.get("resource_epochs") or {}
     now = time.time()
@@ -236,8 +221,6 @@ def claim_in_transaction(db, account_id=""):
     from mino_nexus.resources.device_admission import target_is_reserved
     if not target_is_reserved(run.payload or {}, request["sn"]):
         return deny_claim("resource_busy", "task_waiting_for_device", retryable=True)
-    # Recheck persisted limits inside the account/resource allocation transaction.
-    # A callback may have waited for a lock past its caller's remaining budget.
     cases = [case for case in run.payload.get("cases") or []
              if case.get("execution_unit_id") == request["execution_unit_id"]]
     if len(cases) != 1 or cases[0].get("status") not in {"pending", "running"}:
@@ -248,8 +231,6 @@ def claim_in_transaction(db, account_id=""):
         request["reason"] = "attempt_deadline_exceeded"
         return False
     is_web = is_web_slot(request["sn"], request["platform"])
-    # Web lanes are per execution unit: one run legitimately holds several
-    # lanes at once, and each case must fence only its own lane claim.
     keys = [execution_resource_key(request["sn"], request["run_id"],
                                    request["execution_unit_id"], is_web)]
     if account_id:
@@ -272,16 +253,11 @@ def claim_in_transaction(db, account_id=""):
         if old.run_id == request["run_id"]:
             continue
         if is_web:
-            # Web lanes are independent browser units governed by the lane pool
-            # (DeviceReservation). An SN-level lease or another run's isolated
-            # attempt must not fence this lane; only finished holders are reaped.
             if not protected(old.run_id, db=db, sn=str(old.sn or "")) and _lease_holder_terminal(db, old.run_id):
                 db.delete(old)
             continue
         isolated = protected(old.run_id, db=db, sn=str(old.sn or ""))
         if not isolated and _lease_holder_terminal(db, old.run_id):
-            # A finished run's lease was never settled. It cannot clear itself and
-            # would block this SN forever, so drop only provably terminal holders.
             db.delete(old)
             continue
         info = holder_reason(db, old.run_id, str(old.sn or ""))
@@ -292,8 +268,6 @@ def claim_in_transaction(db, account_id=""):
                           **_without_code(info))
     rows = {key: db.get(ExecutionResource, key) for key in keys}
     if is_web:
-        # Runs started before per-case keys hold one run-wide row. Move only
-        # the same attempt; another case in the run must not inherit it.
         legacy_key = "device:" + request["sn"] + ":" + request["run_id"]
         if legacy_key not in rows:
             legacy = db.get(ExecutionResource, legacy_key)
@@ -313,8 +287,6 @@ def claim_in_transaction(db, account_id=""):
                 coarse = "resource_busy"
             return deny_claim(coarse, code, resource_key=row.resource_key, state=row.state,
                               epoch=row.epoch, **_without_code(info))
-    # One run can claim several accounts for different slots/platforms. Preserve
-    # epochs for resources not touched by this claim instead of replacing the map.
     epochs = dict(request.get("resource_epochs") or {})
     for key in keys:
         old = rows[key]

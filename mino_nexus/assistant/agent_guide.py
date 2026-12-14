@@ -1,4 +1,3 @@
-"""外部 agent 使用 Mino 的入口说明。真源是 MCP 工具 agent.guide，不依赖某个仓库里的 skill 文件。"""
 from __future__ import annotations
 
 from typing import Any
@@ -247,7 +246,6 @@ GUIDE_SECTIONS = {
 
 
 def _readiness_snapshot() -> dict[str, Any]:
-    """Single-call owner-scoped snapshot of online Scouts, devices, and open tasks."""
     from mino_nexus.contract.ownership import current_user_id
 
     uid = ""

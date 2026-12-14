@@ -1,4 +1,3 @@
-"""Explicit requirement target bindings and owned progress projections."""
 from copy import deepcopy
 from mino_nexus.core.database import session_scope
 from sqlalchemy import text as sql

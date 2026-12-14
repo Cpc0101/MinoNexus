@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline stalled-worker reproduction and isolated MCP request checks."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import contextvars
@@ -96,7 +95,6 @@ async def exercise():
                     assert response.status_code == 503 and response.headers['Retry-After'] == '2'
                     assert not response.json()['operation_started']
                 with patch.object(rMcp.assistant_store, 'resolve_mcp_token', return_value=None):
-                    # Auth capacity is still held by the timed-out worker.
                     response = await client.post('/mcp', headers=headers, json={'id': 8})
                     assert response.status_code == 503
                 assert len(executed) == 7

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""One owner, independent MCP sessions, real task admission, waits, reads and cancellation."""
 import asyncio
 from collections import Counter
 import json

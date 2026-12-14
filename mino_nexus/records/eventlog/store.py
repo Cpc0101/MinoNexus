@@ -1,4 +1,3 @@
-"""Session Event Log 持久化。"""
 from __future__ import annotations
 
 from mino_nexus.contract.ownership import current_user_id, require_user_id
@@ -82,7 +81,6 @@ def force_close(
     summary: str = "",
     step_count: int = 0,
 ) -> bool:
-    """从循环外关闭 session（取消 / 节点断开 / 批次结束兜底）。"""
     sid = str(session_id or "").strip()
     if not sid:
         return False
@@ -223,7 +221,6 @@ def get_meta(session_id: str) -> dict[str, Any] | None:
 
 
 def resolve_session_id(run_id: str, *, case_id: str = "") -> str:
-    """把 batch run_id / report_run_id 解析成 session_id，供回放读 log。"""
     rid = str(run_id or "").strip()
     if not rid:
         return ""
@@ -237,7 +234,6 @@ def resolve_session_id(run_id: str, *, case_id: str = "") -> str:
         if want != rid and get_meta(want) is not None:
             return want
         if cid and get_meta(rid) is None:
-            # 明确要某条 case 的 session，但库里没有 —— 禁止回退到同批其它 case
             return rid
     if cid and "::" not in rid:
         want = f"{rid}::{cid}"
@@ -305,7 +301,6 @@ def read_events(
 
 
 def binding_record(context):
-    """Historical view only: never reconstruct a binding from today's registry."""
     value = (context or {}).get("execution_binding")
     if value is None:
         return {"status": "legacy", "message": "旧合同记录，未记录统一绑定"}
@@ -320,7 +315,6 @@ def binding_record(context):
 
 
 def finalize_bound(*, session_id, body, turn=0, phase="done"):
-    """Ordinary outcomes retain their guarantee level; only commit is atomic."""
     from mino_nexus.records.eventlog.binding_store import finalization_digest
     from mino_nexus.records.write_state import protected
     meta = get_meta(session_id)
@@ -342,7 +336,6 @@ def finalize_bound(*, session_id, body, turn=0, phase="done"):
                          "layer": str(body.get("layer") or ""),
                          "evidence_scope": (meta.get("verdict") or {}).get("evidence_scope") or {"session_id": session_id, "through_seq": meta["event_count"]},
                          "binding_id": meta["runtime_context"]["execution_binding"]["binding_id"]}}
-    # Stable content identity; identical retries succeed, changed outcomes conflict.
     patch["finalization_id"] = "ordinary-" + finalization_digest(records, patch)
     try:
         return append_batch(session_id, records, patch, eligible=True)

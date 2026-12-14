@@ -1,7 +1,5 @@
-"""守卫恢复方案。落在扩展包基座行，供看图规划读下一回合该派什么。"""
 from __future__ import annotations
 
-# 留下的守卫。next_cap 为空表示按当前 in_progress 里程碑继续，不要再派 avoid。
 GUARD_RECOVERY: dict[str, dict[str, str]] = {
     "prep_clear_before_launch": {
         "phases": "prep",
@@ -120,7 +118,6 @@ def recovery_for_guard(guard_id: str) -> dict[str, str]:
 
 
 def seed_guard_recovery_rows() -> int:
-    """基座行：id = guard.<守卫 id>。已存在则不覆盖控制台改过的 recovery。"""
     from mino_nexus.catalog.writer import upsert
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.catalog import CatalogEntry

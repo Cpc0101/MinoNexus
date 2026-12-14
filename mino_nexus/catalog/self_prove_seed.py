@@ -1,21 +1,6 @@
-"""Startup seed for Scout ``self_prove`` on the mcp0.0.1 line.
-
-The capability id is ``self_prove``. It is not a local executor. Android
-selects the catalog implementation ``self_prove.adb``. iOS uses the
-branch's existing ``ios_wda`` family: the catalog implementation
-``self_prove.ios_wda`` when that channel is connected, and ``WDA_CAPS``
-so the same fallback still applies. ``device_hint.udid`` is already
-filled for iOS devices.
-
-``RESULT.data.schema`` is ``self_prove.v1``. The fields live in
-``docs/接口/协议.md`` §4.4.3. This module does not declare a
-second result schema. Requires a Scout that implements MinoScout #2.
-"""
 from __future__ import annotations
 
 CAPABILITY_ID = "self_prove"
-# Catalog platforms stay inside the V7 set. ``ios`` is only the wire proof
-# family for executor ios_wda, not a catalog target platform.
 PLATFORMS = ["android"]
 
 _IMPLS = (
@@ -43,7 +28,6 @@ _IMPLS = (
 
 
 def register_self_prove_capability() -> None:
-    """Synchronize the Scout route. A configured disable stays disabled."""
     from mino_nexus.catalog import registry
     from mino_nexus.catalog.system_registration import sync_system_capability
     from mino_nexus.catalog.tool_schema import PARAM_DEFAULTS, schema_to_param_rows

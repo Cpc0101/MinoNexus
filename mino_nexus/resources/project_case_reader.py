@@ -1,4 +1,3 @@
-"""已授权项目的用例行投影与列表读取。保持需求筛选和库内顺序。"""
 from __future__ import annotations
 
 from typing import Any
@@ -7,7 +6,6 @@ from mino_nexus.core.protocol import normalize_case_tags as _normalize_case_tags
 
 
 def normalize_case_tags(value: Any) -> list[str]:
-    """Normalize execution tags while keeping their display spelling stable."""
     return _normalize_case_tags(value)
 
 

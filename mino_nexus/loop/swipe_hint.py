@@ -1,4 +1,3 @@
-"""步骤原文 → swipe_direction 参数（与用例「上滑/下滑」一致，不硬编码 App）。"""
 from __future__ import annotations
 
 import re
@@ -10,7 +9,6 @@ _RIGHT_RE = re.compile(r"向?右(?:滑|拉)|右滑", re.I)
 
 
 def instruction_swipe_direction(instruction: str) -> str:
-    """返回 swipe_direction.direction：up/down/left/right，未写明则 \"\"。"""
     text = str(instruction or "").strip()
     if not text:
         return ""

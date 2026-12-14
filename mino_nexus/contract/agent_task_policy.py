@@ -1,4 +1,3 @@
-"""MCP task-bound entry points, independent of client or token heuristics."""
 PHASES = ('analysis', 'case_design', 'authoring', 'preparation', 'verification', 'report', 'exploration', 'impact_analysis')
 LIFECYCLES = frozenset({'not_started', 'running', 'paused', 'ended'})
 TASK_OUTCOMES = frozenset({'completed', 'failed', 'cancelled'})

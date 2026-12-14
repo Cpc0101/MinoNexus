@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Isolated HTTP and shared-writer checks; no provider, Scout or business DB."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
@@ -117,7 +116,6 @@ def main():
             cid = case['case_id']
             call('POST', q + '/cases', {**create, 'request_id': 'missing-cas', 'case_id': cid}, 409, 'case_revision_conflict')
 
-            # Both historical and explicit client timestamp names reach the same locked CAS.
             call('PUT', p + '/' + cid, {'module': 'no token', 'standard_reason': 'edit'}, 409, 'case_revision_conflict')
             for stamp_key in ('updated_at', 'expected_updated_at'):
                 before = current(cid)
@@ -132,7 +130,6 @@ def main():
             call('PUT', p + '/' + cid, {'updated_at': case['updated_at'],
                 'expected_updated_at': case['updated_at'], 'module': 'both stamps', 'standard_reason': 'edit'})
 
-            # Pause the old PUT after its API read; the native HTTP save commits before its internal reread.
             before = current(cid)
             observed, release = threading.Event(), threading.Event()
             real_get = case_store.get_case
@@ -158,7 +155,6 @@ def main():
             call('PUT', p + '/' + cid, {'expected_updated_at': before['updated_at'],
                 'name': content['title'], 'standard_fields': content, 'standard_reason': 'stale edit'}, 409, 'case_revision_conflict')
 
-            # Two old PUTs with the same client CAS cannot both commit.
             gate = threading.Barrier(2)
             real_fields = case_store._row_fields
             def prepared_together(raw, **kwargs):
@@ -176,7 +172,6 @@ def main():
             winner = next(value['case'] for status, value in results if status == 200)
             assert current(cid)['module'] == winner['module']
 
-            # Inherited or explicitly supplied standard fields cannot hide changed canonical text.
             for key, value in {'name': '伪造标题', 'precondition': '未登录', 'steps': ['另一操作'],
                                'expected': ['另一预期'], 'steps_raw': '隐藏操作', 'expected_raw': '隐藏预期'}.items():
                 before = current(cid)
@@ -192,7 +187,6 @@ def main():
                 'expected_updated_at': before['updated_at'], 'content': edited_content, 'reason': 'correct preconditions'})
             assert edited['standard_fields'] == edited_content and edited['precondition'] == '重新登录\n指定订单存在'
 
-            # Localized field mappings retain list types through save, edit and old PUT validation.
             names = {'title': '标题', 'preconditions': '前置条件', 'steps': '操作步骤', 'expected': '预期结果'}
             mapped_rules = {**deepcopy(rules), 'required': list(names.values()), 'mapping': names,
                             'fields': {names[key]: value for key, value in rules['fields'].items()}}
@@ -215,7 +209,6 @@ def main():
             call('PUT', p + '/' + mapped['case_id'], {'updated_at': mapped['updated_at'], 'steps': ['绕过映射'],
                 'standard_reason': '矛盾'}, 409, 'standard_case_content_conflict:steps')
 
-            # Shared batch/import writers distinguish the client's CAS from their preparation snapshot.
             row = current(cid)
             no_cas = {key: value for key, value in row.items() if key not in {'updated_at', 'expected_updated_at'}}
             reject_write(lambda: case_store.save_case(project, no_cas), 'case_revision_conflict')
@@ -237,7 +230,6 @@ def main():
                 reject_write(lambda: case_store.apply_import_row(project, '', stale, on_conflict='overwrite'), 'case_revision_conflict')
                 shared_checks += 2
 
-            # Archive/restore is revisioned and ordinary writers cannot edit a deprecated case.
             before = current(cid)
             with database.session_scope() as db:
                 db.add(CaseScript(project_id=project, case_id=cid, run_body='preserved body', digest='preserved'))
@@ -263,7 +255,6 @@ def main():
             assert restored['lifecycle'] == 'active' and restored['standard_fields'] == edited_content
             assert load_bundle(project, cid, 'web') == bundle
 
-            # Existing legacy/source-bound execution text and script selection remain untouched.
             for case_id in ('legacy', 'bound'):
                 old = current(case_id)
                 bundle = load_bundle(project, case_id, 'web')

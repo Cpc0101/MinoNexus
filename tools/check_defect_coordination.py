@@ -1,4 +1,3 @@
-"""Independent processes contend for a single durable, authenticated creation claim."""
 from __future__ import annotations
 from dataclasses import asdict
 import json
@@ -60,7 +59,6 @@ def main():
         for n in range(8): registry._nodes['node'+str(n)] = NodeSession(node_id='node'+str(n), owner_user_id='owner')
         other = next(n for n, _, _ in answers if n != node)
         params = {'session_id':'s-'+other, 'destination_hash':'d'*64,'fingerprint':'f'*64,'job_id':'a'*64,'op':'claim','issue':''}
-        # No expiry transfers an unobserved external write to another node.
         with session_scope() as db:
             row = db.query(DefectCreation).one(); row.created_at = 1; row.updated_at = 1
         assert coordinate(other, params)['can_create'] is False
@@ -92,8 +90,6 @@ def main():
             assert {c.name for c in DefectCreation.__table__.columns} == {'id','owner_user_id','destination_hash','fingerprint','node_id','job_id','issue','created_at','updated_at'}
         for node_id in ('nodea','nodeb','nodec'):
             registry._nodes[node_id] = NodeSession(node_id=node_id, owner_user_id='owner')
-        # Actual Scout local outboxes use the production authenticated callback handler
-        # over private process pipes; no Scout imports or provider credentials enter Nexus.
         scout = Path(__file__).resolve().parents[2] / 'MinoScout'
         with tempfile.TemporaryFile(mode='w+') as errors:
             child = subprocess.Popen([sys.executable,str(scout/'scripts/check_defect_coordination.py'),'--bridge'],

@@ -1,4 +1,3 @@
-"""Finite public capability metadata; configured values are not schema data."""
 import json
 import math
 

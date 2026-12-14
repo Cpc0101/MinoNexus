@@ -1,4 +1,3 @@
-"""Read-only rerun recipes from immutable admissions; never dispatch or invent receipts."""
 from copy import deepcopy
 from mino_nexus.contract.quality import digest
 from mino_nexus.contract.workflow_results import target_matches, terminal_decision

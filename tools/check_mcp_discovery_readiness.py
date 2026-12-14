@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""ASGI-only discovery readiness under thread-pool saturation; no live service."""
 import asyncio
 import inspect
 import os

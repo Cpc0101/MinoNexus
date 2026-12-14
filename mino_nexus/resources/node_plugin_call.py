@@ -1,8 +1,3 @@
-"""把具名插件调用发到持有密钥的那台 Scout。这里不保存密钥。
-
-**没有能力白名单。** 只要节点在线且归属正确，`capability_id` 与 `params` 原样下发；
-Scout 不认识就自己回 FAIL，本模块原样抛出。唯一保留的是密钥字段的出口脱敏。
-"""
 from __future__ import annotations
 
 import inspect
@@ -118,7 +113,6 @@ def call_plugin_with_raw(
     node_id: str = "",
     timeout: float = 60,
 ) -> tuple[dict[str, Any], dict[str, Any], str, Any]:
-    """返回公开 data、原始回执、摘要和节点；原始回执只给明确需要结构字段的调用方。"""
     result, node, summary = _plugin_result(
         kind=kind, plugin_id=plugin_id, capability_id=capability_id, params=params,
         node_id=node_id, timeout=timeout,

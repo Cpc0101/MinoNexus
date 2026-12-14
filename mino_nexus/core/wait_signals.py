@@ -1,4 +1,3 @@
-"""Best-effort cross-thread invalidation for bounded, loop-local waiters."""
 from __future__ import annotations
 
 import asyncio
@@ -67,7 +66,7 @@ class WaitSignals:
         for loop, bucket in schedule:
             try:
                 loop.call_soon_threadsafe(self._signal, bucket, context=Context())
-            except RuntimeError:  # A terminated loop has no active receiver.
+            except RuntimeError:
                 with self._lock:
                     bucket.scheduled = False
 

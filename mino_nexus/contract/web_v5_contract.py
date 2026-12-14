@@ -1,4 +1,3 @@
-"""Published Web locator and three-valued predicate contract, stdlib only."""
 from __future__ import annotations
 
 CONTRACTS = {"web_v5": 1, "locator_contract": "web.locator.v1", "predicate_facts_contract": "web.atomic.v1"}
@@ -65,7 +64,6 @@ def requested_facts(expected):
 
 
 def evaluate(expected, facts):
-    """Every evaluated child is retained, including unavailable branches."""
     if "all" in expected or "any" in expected:
         kind = "all" if "all" in expected else "any"
         children = [evaluate(child, facts) for child in expected[kind]]

@@ -1,4 +1,3 @@
-"""Agent 步骤缓冲：进程内存，供 Studio AgentRun 回填。重启即丢，批次结论在 app_regression_runs。"""
 from __future__ import annotations
 from mino_nexus.platform.identity import current_user_id
 

@@ -1,4 +1,3 @@
-"""REGISTER 时复用本机身份，归属冲突必须显式拒绝。"""
 from __future__ import annotations
 
 import secrets

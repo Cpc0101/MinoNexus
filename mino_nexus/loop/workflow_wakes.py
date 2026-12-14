@@ -1,4 +1,3 @@
-"""Dispatch declared scripts once; crash recovery only queries admission receipts."""
 from datetime import datetime, timezone
 import re
 from sqlalchemy import text, case
@@ -59,7 +58,6 @@ def tick(*, dispatch=None, timestamp=None):
                 row.error = '' if admission else 'dispatch_missing_admission'
                 row.updated_at = timestamp
         except Exception as exc:
-            # A failure can follow accepted work: retain unknown until admission is reconciled.
             with session_scope() as db:
                 row = db.get(WorkflowWake, key)
                 row.status, row.error, row.updated_at = 'unknown', str(exc) if isinstance(exc, ValueError) and re.fullmatch(r'[a-z_]+', str(exc)) else type(exc).__name__, timestamp

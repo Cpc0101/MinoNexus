@@ -1,4 +1,3 @@
-"""底栏 Tab 槽位：支持纯图标 / 图文混合，顺序仅按几何从左到右（不用频次排序）。"""
 from __future__ import annotations
 
 import hashlib
@@ -36,7 +35,6 @@ def _is_layout_class_label(label: str) -> bool:
 
 
 def _node_tab_label(node: dict[str, Any]) -> tuple[str, str]:
-    """返回 (label, kind) kind: text|icon|mixed"""
     text = str(node.get("text") or "").strip()
     desc = str(node.get("content_desc") or "").strip()
     rid = str(node.get("resource_id") or "").split("/")[-1].strip()
@@ -54,7 +52,6 @@ def _node_tab_label(node: dict[str, Any]) -> tuple[str, str]:
 
 
 def find_bottom_tab_slots(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """最底水平 Tab 行 → 槽位列表（含无文案图标槽），按 x 从左到右。"""
     from mino_nexus.navigation.geometry.nav_screen_layout import infer_tab_bar_band
 
     if not nodes:
@@ -100,7 +97,6 @@ def find_bottom_tab_slots(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         row = band_nodes
     row = sorted(row, key=lambda r: (r[0] + r[2]) / 2.0)
 
-    # x 方向聚类为槽位
     slots_raw: list[dict[str, Any]] = []
     for x1, y1n, x2, y2, label, kind, _node in row:
         cx = (x1 + x2) // 2

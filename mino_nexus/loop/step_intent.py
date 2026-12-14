@@ -1,4 +1,3 @@
-"""步骤「业务意图」合同：不以 cap 次数/动作族次数收工，以意图是否达成为准。"""
 from __future__ import annotations
 
 import re
@@ -61,7 +60,6 @@ _PROFILE_TEXT_FIELD_RE = re.compile(r"手机|验证码|密码|昵称|姓名|邮�
 
 
 def is_profile_shape_completion_step(instruction: str, expected: str = "") -> bool:
-    """形象向导内点「完成/保存」，含仅 instruction 为「点击完成」但 expected 为形象页。"""
     if is_profile_shape_form_step(instruction):
         return True
     ins = str(instruction or "").strip()
@@ -72,7 +70,6 @@ def is_profile_shape_completion_step(instruction: str, expected: str = "") -> bo
 
 
 def is_profile_shape_form_step(instruction: str) -> bool:
-    """形象向导：选头像/点完成，不是短信框 input_text。"""
     text = str(instruction or "").strip()
     if not text or not _PROFILE_SHAPE_FORM_RE.search(text):
         return False
@@ -85,7 +82,6 @@ def is_profile_shape_form_step(instruction: str) -> bool:
 
 
 def mark_tap_intents_from_instruction(instruction: str, intents_done: set[str]) -> None:
-    """tap_element 成功时，标记可由「点一下」完成的意图（不含需二次确认的退出登录）。"""
     text = str(instruction or "")
     if _logout_needs_confirm(text):
         return
@@ -112,7 +108,6 @@ def mark_tap_intents_from_tap(
     tap_label: str,
     intents_done: set[str],
 ) -> None:
-    """按实际点击文案标记意图（退出登录+确认须点确认钮才算 logout）。"""
     instr = str(instruction or "")
     label = str(tap_label or "").strip()
     if label and _CANCEL_TAP_RE.search(label):
@@ -196,7 +191,6 @@ _INTENT_LABELS: dict[str, str] = {
 
 
 def _expand_intents_done(done: set[str]) -> set[str]:
-    """组合意图：登录流程子项齐则视为 login_flow 达成。"""
     out = set(done)
     if "login_flow" not in out:
         sub_phone = {"login_phone", "sms_send", "otp_fill"}
@@ -223,7 +217,6 @@ def format_intent_progress(
     instruction: str,
     intents_done: set[str] | None,
 ) -> str:
-    """require_do_work / correction 用：明确已完成 vs 未完成意图。"""
     need = instruction_required_intents(instruction)
     done = _expand_intents_done({str(x) for x in (intents_done or set()) if str(x)})
     if not need:

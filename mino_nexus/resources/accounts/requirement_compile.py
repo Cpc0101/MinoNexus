@@ -1,4 +1,3 @@
-"""从前置 / CaseScene 编译扩展 facet 约束（与五维同一套 Requirement DSL）。"""
 from __future__ import annotations
 
 import re
@@ -120,7 +119,6 @@ def _append_clause(req: dict[str, Any], bucket: str, clause: dict[str, str]) -> 
 
 
 def _option_label_hits(defn: dict[str, Any], blob: str) -> list[tuple[int, int, str, str]]:
-    """在 blob 中找该字段的选项命中：(start, label_len, value, label)。"""
     text = str(blob or "").strip()
     if not text:
         return []
@@ -146,7 +144,6 @@ def _non_overlapping_clauses(
     *,
     allowed_keys: set[str] | None = None,
 ) -> list[dict[str, str]]:
-    """最长标签优先、区间不重叠，避免「已配置」误伤「已配置形象」。"""
     text = str(blob or "").strip()
     if not text:
         return []
@@ -191,7 +188,6 @@ def _non_overlapping_clauses(
 
 
 def _clauses_from_value_fragment(value: str, field_defs: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """值片段按选项标签对齐；默认只扫静态字段，避免 login_flow / 引导阶段抢标签。"""
     return _non_overlapping_clauses(value, _static_field_defs(field_defs))
 
 
@@ -265,7 +261,6 @@ def _clause_for_named_status(defn: dict[str, Any], status: str) -> dict[str, str
 
 
 def parse_field_status_tokens(value: str) -> list[tuple[str, str]]:
-    """「形象-已配置形象, 地址-已填写」→ [(字段名, 状态), ...]。"""
     out: list[tuple[str, str]] = []
     for part in _FIELD_STATUS_SPLIT.split(str(value or "")):
         chunk = part.strip()
@@ -340,7 +335,6 @@ def _clauses_for_title_value(
 
 
 def _clauses_from_full_text(pre: str, field_defs: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """全文扫描只作 prefer，且不扫动态流转字段。"""
     return _non_overlapping_clauses(pre, _static_field_defs(field_defs))
 
 
@@ -378,7 +372,6 @@ def _strip_facet_clauses(req: dict[str, Any], facet: str, *, bucket: str | None 
 
 
 def apply_profile_data_hints(pre: str, req: dict[str, Any]) -> dict[str, Any]:
-    """编号行「未配置形象」优先于全文扫描里的「已配置」误匹配。"""
     out = dict(req or empty_requirements())
     text = str(pre or "")
     shape = _custom_profile_shape_clause(out)
@@ -394,7 +387,6 @@ def apply_profile_data_hints(pre: str, req: dict[str, Any]) -> dict[str, Any]:
 
 
 def sanitize_account_requirements(req: dict[str, Any], precondition: str) -> dict[str, Any]:
-    """设备登录态不得留下 login_flow；未点名的动态流转字段退出硬约束。"""
     out = dict(req or empty_requirements())
     pre = str(precondition or "")
     has_account_login = False

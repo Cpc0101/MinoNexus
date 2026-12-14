@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise the mounted Fabric API with a disposable SQLite DB and a SigV4-verifying HTTP peer."""
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
@@ -197,7 +196,6 @@ def local(client, owner, root):
     assert data(client.get(STATUS, headers=owner)) == dict(
         backend="local", relay_mode="server_proxy", local_used_bytes=150, local_max_bytes=200,
         ttl_days=7, trace_ttl_days=3, s3_configured=False)
-    # A newer trace must also go before an older PNG.
     newer = data(multipart(client, b"t" * 40, "application/zip"))
     assert store.prune_local_artifacts(50)["freed_bytes"] == 40
     assert client.get(newer["url"], headers=owner).status_code == 410
@@ -222,7 +220,6 @@ def remote(client, owner, root, endpoint):
     blob = bytes(range(256)) * 1025
     request = dict(**metadata(blob), size=len(blob))
     assert client.post(BASE + "/presign", headers=owner, json=request).status_code == 401
-    # Default server_proxy mode: /presign always routes uploads through MinoNexus (never exposes COS to clients)
     assert data(client.post(BASE + "/presign", headers=TOKEN, json=request)) == {
         "mode": "multipart", "upload_url": BASE}
     relayed = data(multipart(client, blob))
@@ -243,13 +240,11 @@ def remote(client, owner, root, endpoint):
         raise AssertionError("expected S3 access denial")
     assert relayed["storage_backend"] == "s3" and relayed["expires_at"] is None
     assert not list(root.iterdir())
-    # Even with ?redirect=1, default server_proxy mode streams through MinoNexus (200, never 307 to COS)
     no_redir = client.get(relayed["url"] + "?redirect=1&inline=1", headers=owner, follow_redirects=False)
     assert no_redir.status_code == 200 and no_redir.content == blob
     assert no_redir.headers["X-Content-Type-Options"] == "nosniff"
     assert no_redir.headers["Content-Disposition"] == 'inline; filename="sample file.png"'
 
-    # Explicit opt-in direct mode still works if ever enabled
     with patch.dict(os.environ, MINO_S3_ALLOW_DIRECT_ACCESS="true"):
         assert data(client.get(STATUS, headers=owner))["relay_mode"] == "direct"
         from sqlalchemy import text
@@ -302,7 +297,6 @@ def remote(client, owner, root, endpoint):
         assert key == "run/id/artifact"
         url = s3_store.presign_put(key, "image/png")["url"]
         assert urlsplit(url).hostname == "bucket.127.0.0.1" and "X-Amz-Expires=90" in url
-    # Verify Tencent Cloud COS virtual-hosted auto-detection, region inference & duplicate-bucket guard
     with patch.dict(os.environ, {
         "MINO_S3_ENDPOINT": "https://cos.ap-guangzhou.myqcloud.com",
         "MINO_S3_BUCKET": "mino-qa-1250000000",
@@ -321,10 +315,8 @@ def remote(client, owner, root, endpoint):
         cos_dup = s3_store.presign_put("fabric-artifacts/r1/a1/a.png", "image/png")["url"]
         assert urlsplit(cos_dup).hostname == "mino-qa-1250000000.cos.ap-shanghai.myqcloud.com", cos_dup
         assert "ap-shanghai%2Fs3%2Faws4_request" in cos_dup, cos_dup
-    # Verify POST /fabric/storage/verify round-trips PUT -> HEAD -> GET -> DELETE against mock S3
     verified = data(client.post("/fabric/storage/verify", headers=owner))
     assert verified["verified"] is True and verified["backend"] == "s3" and verified["bucket"] == "bucket", verified
-    # Verify MINO_S3_ENV_FILE fallback works cleanly when MINO_S3_* vars are cleared
     env_file = root.parent / "cos-test.env"
     env_file.write_text(
         f"MINO_S3_ENDPOINT={endpoint}\nMINO_S3_BUCKET=bucket\nMINO_S3_REGION={REGION}\n"

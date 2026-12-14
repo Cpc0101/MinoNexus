@@ -1,8 +1,3 @@
-"""入口选择与到达判定。单跳探针的派发在 loop.entry_dispatch。
-
-运行时只允许做一件事：从当前页沿一条入口档案走到目标页。没有入口就报缺口，
-不得用“先点点看”替代规划。每条入口最多探 1 次点击，下一次观察必须确认到达。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -72,11 +67,6 @@ def _node_text(node: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def find_trigger(nodes: list[dict[str, Any]], entry: dict[str, Any]) -> tuple[dict[str, Any] | None, float]:
-    """按 resource-id > content-desc > text > class 的优先级找入口控件。
-
-    resource-id 最稳；没有 id 时退到 content-desc，再到可见文案，最后才用 class。
-    这个顺序也写进入口证据，运行时不临时换策略。
-    """
     values = _selector_values(entry)
     if not values:
         return None, 0.0
@@ -144,11 +134,6 @@ def _is_arrived(entry: dict[str, Any], ctx: Any, nodes: list[dict[str, Any]], cu
 
 
 def _label_as_page_header(nodes: list[dict[str, Any]], labels: list[str]) -> bool:
-    """页名出现在标题/头部才算到达；底栏同名 Tab 不算。
-
-    用例入口可能没有指纹，只能用页名兜底。底栏「我的」在每一页都可见，
-    如果把它当到达，会刚点完就误判成功。
-    """
     wanted = [norm_key(label) for label in labels if len(norm_key(label)) >= 2]
     if not wanted:
         return False
@@ -238,7 +223,6 @@ def plan_entry(
     instruction: str = "",
     expected: str = "",
 ) -> dict[str, Any]:
-    """选出当前页最合适的入口；不执行设备动作。"""
     target = str(target or "").strip() or _target_from_step(instruction, expected)
     from_state = _current_state(ctx)
     nodes = entry_nodes(ctx)
@@ -371,7 +355,6 @@ def plan_entry(
 
 
 def hint_for_plan(plan: dict[str, Any]) -> str:
-    """给 prompt 的短提示。强调“只能点哪一个/没有就停”。"""
     if not isinstance(plan, dict) or not plan.get("ok"):
         if not plan or plan.get("kind") == "no_target":
             return ""

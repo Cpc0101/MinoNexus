@@ -6,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class ResourceTransitionRule(Base):
-    """配置化资源状态转移：trigger_id + platform → effects。"""
 
     __tablename__ = "resource_transition_rules"
 
@@ -20,7 +19,6 @@ class ResourceTransitionRule(Base):
 
 
 class ResourceTransitionAudit(Base):
-    """转移审计（与 session log resource/transition 镜像）。"""
 
     __tablename__ = "resource_transition_audit"
 
@@ -38,7 +36,6 @@ class ResourceTransitionAudit(Base):
 
 
 class DeviceResourceLease(Base):
-    """设备 × App 跑批占用（与账号 lease 平行）。"""
 
     __tablename__ = "device_resource_leases"
 
@@ -54,7 +51,6 @@ class DeviceResourceLease(Base):
 
 
 class ResourceAllocationLog(Base):
-    """测试资源申请/释放审计（Studio「测试资源-日志」）。"""
 
     __tablename__ = "resource_allocation_logs"
 

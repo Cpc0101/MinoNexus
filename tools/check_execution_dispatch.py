@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise production runner, HTTP forwarding and both dispatches in an isolated DB."""
 from contextlib import ExitStack
 from copy import deepcopy
 import json

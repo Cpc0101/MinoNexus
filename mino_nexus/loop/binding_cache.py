@@ -1,4 +1,3 @@
-"""跑次/设备侧节点指纹缓存。记住 resource-id / 整词文案，不记坐标。"""
 from __future__ import annotations
 
 import hashlib
@@ -380,8 +379,6 @@ def resolve_node_from_params(ctx: Any, params: dict[str, Any] | None) -> Optiona
     from mino_nexus.contract.coords import milli_to_viewport_px
 
     w, h = _viewport_wh(ctx)
-    # No current viewport means no coordinate evidence. Do not compare milli
-    # coordinates with pixel bounds or borrow dimensions from a previous frame.
     if w <= 0 or h <= 0 or not (0 <= x <= 1000 and 0 <= y <= 1000):
         return None
     pair = milli_to_viewport_px(x, y, w, h)

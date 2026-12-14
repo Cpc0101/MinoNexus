@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable SQLite and fake-socket regression; no services or target UI."""
 from __future__ import annotations
 
 import asyncio
@@ -87,7 +86,6 @@ def check_records(root):
              patch("mino_nexus.loop.scout_resource_resolution.settle_terminal_task") as settle, \
              patch("mino_nexus.loop.observe.persist_run_finish.persist_run_finish"), \
              patch("mino_nexus.loop.observe.agent_stream.emit_testing_task"):
-            # The stale caller snapshot must project the committed terminal version.
             assert tasks.project({**row, "status": "running", "summary_version": 748, "summary": incoming})
             case = doc["cases"][0]
             assert case["status"] == "fail" and case["summary_version"] == 833 and case["resource_isolated"] is True
@@ -186,7 +184,6 @@ async def check_socket():
         await conn.on_text(frame(request))
         assert conn._closed and closed[-1]["code"] == 1008
         await conn.aclose()
-    # The replaced socket must not disconnect the newly registered session.
     reg = NodeRegistry()
     replacement = SimpleNamespace(send=object())
     reg._nodes["fixture-node"] = replacement

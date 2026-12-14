@@ -1,4 +1,3 @@
-"""P6：看图规划（agent-vision-plan）——只维护 success_criteria.milestones。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -25,7 +24,6 @@ _PREP_APPEND_MUTATE = frozenset({
 
 
 def _program_milestones_open(cursor: Any) -> bool:
-    """程序种下的步骤还没走完时，不接受规划另起一条业务步骤。"""
     from mino_nexus.loop.milestones import _TERMINAL, read_state
 
     ms = read_state(cursor).get("milestones") or []
@@ -69,14 +67,12 @@ def _wait_already_passed(cursor: Any) -> bool:
 
 
 def _do_plan_locks_append(cursor: Any, case: dict[str, Any] | None) -> bool:
-    """有 do 程序图时禁止规划追加业务边。"""
     from mino_nexus.loop.do_program_plan import has_do_program_steps
 
     return has_do_program_steps(cursor, case)
 
 
 def hold_visual_do_exit_until_effect(cursor: Any, ctx: Any) -> None:
-    """看图操作步：预期还没出现在屏上时，一次点击不能把准出带走。"""
     if str(getattr(cursor, "phase", "") or "").strip().lower() != "do":
         return
     cur = cursor.current() if hasattr(cursor, "current") else None
@@ -96,7 +92,6 @@ def hold_visual_do_exit_until_effect(cursor: Any, ctx: Any) -> None:
 
 
 def retire_repeat_wait_focus(cursor: Any, *, writer: Any = None) -> bool:
-    """同一屏已经判过可读之后，丢掉还排着的等待页就绪，避免一张张空卡。"""
     if not _wait_already_passed(cursor):
         return False
     from mino_nexus.loop.milestones import _sync_scope, read_state, write_state
@@ -128,7 +123,6 @@ def retire_repeat_wait_focus(cursor: Any, *, writer: Any = None) -> bool:
 
 
 def _prep_plan_append_allowed(raw: dict[str, Any]) -> bool:
-    """前置追加看 kind 和 hook_cap，不看标题里的固定词。"""
     kind = str((raw or {}).get("kind") or "").strip().lower()
     if kind in ("checkpoint", "internal"):
         return True
@@ -150,7 +144,6 @@ def filter_plan_milestones_append(
     ctx: Any,
     rows: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """do 有 program_plan 时禁止 plan 追加业务边；check 仅允许对齐已有 checkpoint id。未注册 hook 丢掉。"""
     kept: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
     if not rows:
@@ -274,7 +267,6 @@ def apply_vision_plan_to_cursor(
     writer: Any = None,
     ctx: Any = None,
 ) -> None:
-    """合并规划结果：更新状态 + 末尾追加；禁止整表替换。"""
     setattr(cursor, "vision_plan_last", plan)
 
     state = _sync_scope(cursor, read_state(cursor))
@@ -340,7 +332,6 @@ def apply_vision_plan_to_cursor(
         and not m.get("optional")
         and str(m.get("status") or "pending") not in _TERMINAL
     ]
-    # 逻辑块已经走完、追加又被拒绝时才准出。看图操作步还要继续点，不能因此离开本步。
     _, phase_now = step_scope_key(cursor)
     visual_do = str(phase_now or "") == "do" and not _do_plan_locks_append(
         cursor, _case_from_ctx(run_ctx)
@@ -489,12 +480,6 @@ def run_vision_plan_turn_if_enabled(
 
 
 def _infer_obstacle_kind(ctx: Any, summary: str) -> str:
-    """模型报了挡屏但没给 kind 时，用当前结构 + 它自己的描述补类别。
-
-    以前直接判 ``screen_obstacle_invalid`` 终止整条会话（cr-318e39386a3b 的 api-1-233：
-    系统弹窗挡屏、hierarchy 拿下 0 个节点，模型只说「有权限弹窗」没说 kind → 直接弃赛）。
-    类别只是选哪条恢复块，能判出来就不该让人重跑。
-    """
     from mino_nexus.loop.recovery_permission import system_dialog_present
 
     nodes = getattr(ctx, "nav_hierarchy_nodes", None) or []
@@ -515,7 +500,6 @@ def _infer_obstacle_kind(ctx: Any, summary: str) -> str:
 
 
 def handle_execution_obstacle(cursor: Any, ctx: Any, decision: Any, *, writer: Any = None, shot: Any = None) -> VisionPlanDecision:
-    """执行观察发现挡屏时复用规划恢复合同；报告不派发设备，也不裁定先前动作。"""
     action = getattr(decision, "action", None)
     params = getattr(action, "params", None)
     params = params if isinstance(params, dict) else {}
@@ -531,7 +515,6 @@ def handle_execution_obstacle(cursor: Any, ctx: Any, decision: Any, *, writer: A
     plan = VisionPlanDecision(screen_obstacle={"kind": kind, "summary": summary,
         "dialog_region": params.get("dialog_region"), "dialog_evidence": params.get("dialog_evidence")})
     if kind not in {"consent", "permission", "overlay", "loading"} or not summary:
-        # 报错不派设备，但也不终止：给一次带格式的补报机会。
         attempts = int(getattr(cursor, "obstacle_report_reasks", 0) or 0) + 1
         setattr(cursor, "obstacle_report_reasks", attempts)
         if writer:
@@ -554,17 +537,15 @@ def handle_execution_obstacle(cursor: Any, ctx: Any, decision: Any, *, writer: A
                       "execution_started": False, "business_milestone_completed": False})
     from mino_nexus.loop.obstacle_review import review_expected_overlay
     if review_expected_overlay(cursor, ctx, shot, writer=writer, kind=kind):
-        # The actual expected-result proof consumed the pending action; final case checks remain independent.
         return VisionPlanDecision()
     handle_screen_obstacle(cursor, ctx, plan, writer=writer, shot=shot)
     if not plan.blocked_error and plan.screen_obstacle:
-        setattr(cursor, "milestone_hold_exec", False)  # 报告轮已经结束，不再额外消耗一个仅规划轮。
+        setattr(cursor, "milestone_hold_exec", False)
         setattr(cursor, "correction_hint", "当前挡屏已进入独立恢复。只执行当前恢复目标，确认挡屏关闭后返回原业务目标。")
     return plan
 
 
 def _consent_controls_proof(nodes: Any) -> dict[str, Any]:
-    """当前结构里的协议弹窗证据：协议类文案 + 同意/不同意两个可点控件。"""
     labels: set[str] = set()
     choices: set[str] = set()
     for node in nodes or []:
@@ -584,7 +565,6 @@ def _consent_controls_proof(nodes: Any) -> dict[str, Any]:
 
 
 def handle_screen_obstacle(cursor: Any, ctx: Any, plan: VisionPlanDecision, *, writer: Any = None, shot: Any = None) -> bool:
-    """挡屏先进入独立恢复，不能把恢复点击算成业务操作，也不能按已完成前置准出。"""
     from mino_nexus.loop.milestone_orchestrator import in_progress_milestone
     from mino_nexus.loop.fuse.interrupt_stack import push_interrupt, stack_depth
     obstacle = plan.screen_obstacle
@@ -593,7 +573,6 @@ def handle_screen_obstacle(cursor: Any, ctx: Any, plan: VisionPlanDecision, *, w
     if kind == "overlay":
         from mino_nexus.action_space.scheme import action_scheme
 
-        # 普通 overlay 的模型分类不覆盖当前结构中明确可见的应用协议事实。
         if action_scheme(ctx) == "dom_preferred" and getattr(ctx, "app_foreground", "") == "yes":
             nodes = [n for n in (getattr(ctx, "nav_hierarchy_nodes", None) or [])
                      if isinstance(n, dict) and n.get("visible", True) and not n.get("cross_origin")]
@@ -619,9 +598,6 @@ def handle_screen_obstacle(cursor: Any, ctx: Any, plan: VisionPlanDecision, *, w
         image = str(getattr(shot, 'image_base64', '') or '')
         proof = dialog_evidence(nodes, obstacle, frame_ref=hashlib.sha256(image.encode()).hexdigest() if image else '')
         if not proof and kind in ('consent', 'overlay'):
-            # 无截图回合（纯文本决策）拿不到 frame_ref，但当前结构里若同时能看到
-            # 「同意 / 不同意」两个可点控件和协议类文案，协议弹窗就是结构事实，
-            # 不能因为没有图片证据就退回普通导航 —— 那会让模型报完挡屏后无动作可发。
             proof = _consent_controls_proof(nodes) or {}
         if not proof:
             state.pop('screen_obstacle', None)
@@ -660,8 +636,6 @@ def handle_screen_obstacle(cursor: Any, ctx: Any, plan: VisionPlanDecision, *, w
     from mino_nexus.loop.interrupt_recovery import (
         builtin_obstacle_steps, bound_recovery_ids, recovery_step_diagnostics, resolve_interrupt_steps,
     )
-    # A visible consent/loading obstacle selects its own policy. A stale generic
-    # foreground probe must not replace consent with launch_app.
     steps = builtin_obstacle_steps(kind, app_id=str(getattr(ctx, "app_id", "") or ""))
     if not steps and kind == "overlay":
         steps = resolve_interrupt_steps(cursor, ctx, router=getattr(ctx, "router", None),

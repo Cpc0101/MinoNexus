@@ -1,6 +1,3 @@
-"""手机号自动补池：按应用×环境的起始位递增（默认 17000000000），只登记候选号；
-业务侧是否已注册必须由 App 验证，不能在补池时假定。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -138,13 +135,11 @@ def _channel_stem(env_doc: dict, surface: str) -> str:
 
 
 def fresh_phone_facets(env_doc: dict[str, Any]) -> dict[str, str]:
-    """评估候选号可被补成什么形状；这些值不是业务事实，不能直接落库。"""
     from mino_nexus.resources.accounts.pool_templates import merged_pool_field_defs
     from mino_nexus.resources.accounts.requirement_compile import PROFILE_SHAPE_FACETS
     from mino_nexus.resources.resource_pool import facets_from_profile
 
     facets = facets_from_profile("fresh_user")
-    # 兼容现有形象字段：新用户尚未配置形象；这属于补池初始值，非 UI 核验证据。
     for field in merged_pool_field_defs(env_doc):
         if str(field.get("key") or "") not in PROFILE_SHAPE_FACETS:
             continue
@@ -152,9 +147,6 @@ def fresh_phone_facets(env_doc: dict[str, Any]) -> dict[str, str]:
                   if isinstance(option, dict)}
         if "no" in values:
             facets[str(field["key"])] = "no"
-    # 其余扩展字段也要有确定取值，否则「按头像筛号」这类要求永远 0 命中：
-    # 号池里 26 个账号都没有 avatar_ready 这一行，用例只能等到 deadline
-    # （cr-9f7f478af02c 的 case-5c5bf758/ed07139f/bc49fd61）。
     for field in merged_pool_field_defs(env_doc):
         key = str(field.get("key") or "")
         if not key or key in facets:
@@ -169,7 +161,6 @@ def fresh_phone_facets(env_doc: dict[str, Any]) -> dict[str, str]:
 
 
 def _provisionable_requirements_match(requirements: dict[str, Any], env_doc: dict[str, Any]) -> bool:
-    """判断候选号是否具备满足前置的补池路径，不表示当前已满足业务事实。"""
     from mino_nexus.resources.accounts.pool_templates import merged_pool_field_defs
     from mino_nexus.resources.resource_pool import match_requirements
 
@@ -178,7 +169,6 @@ def _provisionable_requirements_match(requirements: dict[str, Any], env_doc: dic
 
 
 def phone_seq_account_id(ctx: Any, *, project_id: str, run_id: str) -> str:
-    """同一执行单元重复申请/进程恢复复用一条补池记录；不同设备不共用。"""
     import hashlib
     import json
     from mino_nexus.platform.identity import require_user_id
@@ -206,7 +196,6 @@ def provision_phone_seq_account(
     requirements: dict[str, Any],
     run_id: str,
 ) -> dict[str, Any] | None:
-    """原子保留序号、写入新号与审计；重复申请不消耗下一个号码。"""
     import copy
     import time
     from datetime import datetime, timezone
@@ -225,16 +214,11 @@ def provision_phone_seq_account(
         return None
     surface = ensure_ctx_env_surface(ctx, env_doc)
     pid = str(project_id or "").strip()
-    # 在开启写事务前使用现有项目授权，不能仅凭调用参数选择另一个项目。
     ps.require_project(pid)
     aid = phone_seq_account_id(ctx, project_id=pid, run_id=run_id)
     if not aid:
         return None
-    # 号池唯一性和业务侧「是否已注册」是两件事。序列号只证明这个手机号此前
-    # 没有出现在当前项目的 Nexus 号池里，不能证明它一定能完成注册；真实业务
-    # 状态要等 App 的注册/登录结果回来后再写回。
     requested_facets = fresh_phone_facets(env_doc)
-    # 落库只写 Nexus 已知事实；生命周期、资料形状等业务事实留给 App 核验。
     initial_facets = {"lifecycle": "unknown", "session": "logged_out", "health": "available"}
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
@@ -259,9 +243,6 @@ def provision_phone_seq_account(
         slot = get_channel_phone_seq(doc, env_surface=surface, env_profile=env_profile, app_id=app_id)
         start = slot.get("start") or _DEFAULT_PHONE_START
         number = max(int(start), int(slot.get("next") or start))
-        # 这里只检查 Nexus 本地号池的唯一性，不查询业务侧注册状态。
-        # 命中的已有记录可能是老号，也可能是尚未核验的新号，因此不能据此
-        # 宣称任何业务事实；序列只是换到当前项目尚未占用的下一个号码。
         local_collisions: list[str] = []
         for _ in range(1000):
             phone = str(number)

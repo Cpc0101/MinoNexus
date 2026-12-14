@@ -1,4 +1,3 @@
-"""同 SN 跑批连续性的机态推断（全托管：失败后续开跑前拒跑，不要求人工清设备）。"""
 from __future__ import annotations
 
 import re
@@ -46,7 +45,6 @@ def continuity_blockers(
     *,
     precondition: str,
 ) -> list[str]:
-    """上一条用例的失败不拦截下一条。每条用例自己跑前置。"""
     _ = (state, precondition)
     return []
 
@@ -71,7 +69,6 @@ def update_after_case(
         return
     if st not in ("fail", "blocked"):
         return
-    # 失败只记在本条用例上，不把摘要写成同设备后续用例的开跑失败。
 
 
 def get_sn_state(store: dict[str, SnRunContinuity], sn: str) -> SnRunContinuity:

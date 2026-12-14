@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Remove the temporary direct-public-IP Nginx virtual host safely."""
 from __future__ import annotations
 
 import datetime as dt

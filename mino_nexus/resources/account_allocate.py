@@ -1,4 +1,3 @@
-"""按业务模板申请账号：匹配 template_id + facets，下发凭证（非唯一键）。"""
 from __future__ import annotations
 
 from typing import Any

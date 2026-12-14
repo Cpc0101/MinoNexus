@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Cancelled cases without an execution contract must not stay pending forever."""
 from copy import deepcopy
 import sys
 from pathlib import Path

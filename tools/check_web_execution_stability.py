@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable contracts for tag selection and cross-run Web failure analysis."""
 from __future__ import annotations
 
 import copy
@@ -361,7 +360,7 @@ def check() -> None:
     from mino_nexus.core import database
 
     database.Base.metadata.create_all(database.engine)
-    database._ready = True  # Empty disposable fixture only; never bootstrap production data.
+    database._ready = True
     check_tag_selection()
     check_failure_analysis()
     check_agent_workflow_units()

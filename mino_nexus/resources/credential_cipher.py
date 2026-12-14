@@ -1,8 +1,3 @@
-"""测试账号凭据的字段级加密与历史明文迁移。
-
-数据库只保存密文；明文仅在已认证调用链内按字段解密。主密钥不进入
-``mino.db``，也不随数据库备份传播。
-"""
 from __future__ import annotations
 
 import base64
@@ -23,7 +18,6 @@ _VERSION_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
 class CredentialCipherError(RuntimeError):
-    """可安全对外展示的凭据密钥错误，不携带密钥、密文或底层异常。"""
 
     def __init__(self, code: str):
         self.code = code
@@ -58,7 +52,6 @@ def _validate_key_version(value: str) -> str:
 
 
 def _private_key_file(path: Path) -> bytes:
-    """读取密钥文件，拒绝符号链接和 group/world 可读权限。"""
     raw = path.expanduser()
     try:
         info = raw.lstat()
@@ -142,7 +135,6 @@ def _load_keyring(
     elif master_key_file:
         key = _private_key_file(Path(master_key_file))
     elif mode == "development":
-        # data_root 参与缓存键；实际目录选择仍由 core.paths 的环境标记保证隔离。
         key = _private_key_file(_default_development_key_file())
     else:
         raise CredentialCipherError("credential_master_key_missing")
@@ -176,7 +168,6 @@ def _aad(*, project_id: str, account_id: str, field: str, key_version: str) -> b
 
 
 def encrypt_secret(value: Any, *, project_id: str, account_id: str, field: str) -> str:
-    """加密一个凭据字段；空值保持空字符串。"""
     plain = "" if value is None else str(value)
     if not plain:
         return ""
@@ -193,7 +184,6 @@ def encrypt_secret(value: Any, *, project_id: str, account_id: str, field: str) 
 
 
 def decrypt_secret(value: Any, *, project_id: str, account_id: str, field: str) -> str:
-    """解密字段；历史上未加密的值只读兼容，新写入始终走加密。"""
     token = "" if value is None else str(value)
     if not token:
         return ""
@@ -226,7 +216,6 @@ def is_encrypted_secret(value: Any) -> bool:
 
 
 def credential_encryption_status() -> dict[str, Any]:
-    """只报告配置状态，不返回密钥、指纹或任何凭据值。"""
     ring = _keyring()
     return {
         "configured": True,
@@ -236,5 +225,4 @@ def credential_encryption_status() -> dict[str, Any]:
 
 
 def reset_credential_cipher_cache() -> None:
-    """仅供进程内测试或运维代码在切换环境变量后清空缓存。"""
     _load_keyring.cache_clear()

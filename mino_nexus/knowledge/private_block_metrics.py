@@ -1,11 +1,3 @@
-"""App 私有逻辑块：从用例拓扑里沉淀可复用的连续步骤。
-
-公共块只覆盖登录/协议/系统弹窗这类跨 App 骨架。真实业务里还有大量
-「这个 App 的下单确认」「这个 App 的实名弹窗」只在单一 App 内重复出现。
-规划 §5 要求把这些沉淀为 App 私有块，并保留块→用例、分支点、执行次数三类反向指标。
-
-纯静态挖掘：只读用例编译产物，不跑设备。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -61,7 +53,6 @@ def _sequences(steps: list[dict[str, Any]]) -> Iterable[tuple[str, list[dict[str
 
 
 def mine_private_blocks(project_id: str, app_id: str, *, min_cases: int = MIN_CASES) -> dict[str, Any]:
-    """统计重复片段，返回候选；不写库（写库由 seed_private_blocks 显式调用）。"""
     from mino_nexus.resources.project_case_reader import list_cases
 
     app = str(app_id or "").strip()
@@ -103,7 +94,6 @@ def mine_private_blocks(project_id: str, app_id: str, *, min_cases: int = MIN_CA
 
 
 def reverse_metrics(project_id: str, app_id: str) -> dict[str, Any]:
-    """块→用例数、分支点数、执行次数。执行次数来自编译产物，不伪造真机次数。"""
     from mino_nexus.resources.project_case_reader import list_cases
     from mino_nexus.catalog.flow_block_rows import list_catalog
 
@@ -138,8 +128,6 @@ def reverse_metrics(project_id: str, app_id: str) -> dict[str, Any]:
                     row["case_ids"].append(cid)
                 row["executions"] += 1
                 row["branch_points"] += 1 if len(step.get("exec_caps") or []) > 1 else 0
-    # 私有块是从用例步骤沉淀出来的，步骤本身不会回写 block_id；用同一份挖掘
-    # 结果补块→用例反查，保证 seed 后私有块也能看到来源用例。
     try:
         mined = mine_private_blocks(str(project_id or ""), app, min_cases=1).get("candidates") or []
     except Exception:  # noqa: BLE001 - 反查降级不影响块目录

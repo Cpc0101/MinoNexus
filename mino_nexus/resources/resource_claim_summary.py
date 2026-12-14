@@ -1,4 +1,3 @@
-"""Claim 人类可读摘要（导入预览 / QA 流程）。"""
 from __future__ import annotations
 
 from typing import Any

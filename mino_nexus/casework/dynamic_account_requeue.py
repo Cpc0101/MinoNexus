@@ -1,4 +1,3 @@
-"""Retire a dynamic account attempt and release/requeue only a certified safe stop."""
 from copy import deepcopy
 import re
 import time
@@ -31,7 +30,6 @@ def _frozen_revision(record):
 
 
 def settle(record):
-    """Called under the run projection lock. No state from an earlier callback is authoritative."""
     if not records.dynamic_account_terminal(record):
         return ""
     rid, sid = record["task_id"], record["session_id"]
@@ -149,7 +147,6 @@ def settle(record):
                     doc["status"] = "queued"
                 decision = "requeued"
             else:
-                # The old attempt is safely stopped; leave its original verdict projected as terminal.
                 entry.update(state="waiting", blockers=[], reason_code="resource_bundle_queued")
                 start_wait(doc, entry)
                 decision = "safe_stop"
@@ -161,7 +158,6 @@ def settle(record):
 
 
 def _unsubmitted_claim(db, doc, case, entry):
-    """A bundle can be rewound only before the durable Scout registration boundary."""
     claim = entry.get("bundle_claim") or {}
     retry = case.get("dynamic_account_retry") or {}
     sid, unit, sn = case.get("report_run_id"), case["execution_unit_id"], case["sn"]
@@ -222,7 +218,6 @@ def _unsubmitted_claim(db, doc, case, entry):
 
 
 def recover_unsubmitted(run_id):
-    """Restore the original queue position/deadline without touching registered attempts."""
     with run_store.locked():
         with session_scope() as db:
             db.execute(text("BEGIN IMMEDIATE"))

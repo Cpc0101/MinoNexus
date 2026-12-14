@@ -1,4 +1,3 @@
-"""Case snapshots are captured inside the transaction that changes the case."""
 from datetime import datetime, timezone
 from sqlalchemy import Column, Integer, JSON, String, UniqueConstraint, event, select, inspect
 from sqlalchemy.orm import Session

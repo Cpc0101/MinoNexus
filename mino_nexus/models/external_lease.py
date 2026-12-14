@@ -1,4 +1,3 @@
-"""外部 agent 占用设备的软租约：只登记，不阻塞，冲突可见。"""
 from sqlalchemy import Column, Float, String
 from mino_nexus.core.database import Base
 

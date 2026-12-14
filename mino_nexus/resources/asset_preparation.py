@@ -1,4 +1,3 @@
-"""Deduplicate preparation decisions; the Agent chooses a recipe, Scout executes."""
 import hashlib
 import json
 import time
@@ -26,7 +25,6 @@ def claim(project_id, sess, value):
     recipe = value.get("recipe_ref")
     if not isinstance(recipe, str) or not 1 <= len(recipe) <= 300:
         raise asset_store.AssetError("asset_preparation_recipe_required", 422)
-    # Recipe is not part of the key: selecting another recipe cannot duplicate an in-flight demand.
     ident = hashlib.sha256(json.dumps(demand, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))

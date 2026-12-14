@@ -1,21 +1,13 @@
-"""知识检索：按 app_id / project_id 打分取前 N。port(nexus) 自上游 system_settings_service。
-
-只做检索与渲染素材，不拼 prompt 文案（那是 ai/knowledge_hint 的事）。
-归属 scope 全空一律返回空 —— 同表多项目，放行等于串味。
-条目 app_ids 可写应用 id 或项目 id（项目级知识对该项目下各应用可见）。
-"""
 from __future__ import annotations
 
 import json
 import re
 from typing import Any
 
-# 原始分 25 视为 100%；低于 40% 不注入 prompt，避免低相关知识误导模型。
 SCORE_FULL = 25
 USE_MIN_PCT = 40
 SKIP_REASON = "匹配度过低，未注入本步，避免误导模型"
 
-# 正文之外还想带进 prompt 的，只有真业务字段；审核/溯源元数据一律排除。
 _CORE_KEYS = frozenset({
     "id", "title", "content", "category", "tags", "app_ids", "enabled",
     "source", "review_status", "account_id", "account_ident",
@@ -43,7 +35,6 @@ def match_pct(score: int) -> int:
 
 
 def body_text(item: dict[str, Any]) -> str:
-    """正文 + 扩展字段，供匹配与注入，避免只截 content。"""
     parts: list[str] = []
     content = str(item.get("content") or "").strip()
     if content:
@@ -72,7 +63,6 @@ def prompt_snippet(item: dict[str, Any], *, max_chars: int = 800) -> str:
 
 
 def dedupe(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """同一 id、同一标题、或标题+正文相同，只保留先出现的一条。"""
     seen_ids: set[str] = set()
     seen_titles: set[str] = set()
     seen_fp: set[str] = set()
@@ -152,7 +142,6 @@ def _eligible(
     account_id: str = "",
     account_ident: str = "",
 ) -> list[dict[str, Any]]:
-    """已审核 + 启用 + 有正文 + 属于本应用或本项目。"""
     from mino_nexus.knowledge.knowledge_store import list_testing_knowledge
 
     aid = str(app_id or "").strip()
@@ -167,13 +156,11 @@ def _eligible(
         account_ident=account_ident,
     ):
         if item.get('quality_project_id'):
-            # Versioned memories are loaded only through an explicit context pack.
             continue
         if item.get("enabled") is False:
             continue
         if str(item.get("review_status") or "") != "approved":
             continue
-        # app_ids 为空视为未归属，不放行 —— 避免跨应用串味。
         if not [str(x).strip() for x in (item.get("app_ids") or []) if str(x).strip()]:
             continue
         if not body_text(item).strip():
@@ -194,7 +181,6 @@ def match_knowledge(
     account_id: str = "",
     account_ident: str = "",
 ) -> list[dict[str, Any]]:
-    """混合检索：情境 + 绑定 + 字面。used=False 仍返回给日志，但不写入 prompt。"""
     from mino_nexus.knowledge.knowledge_situation import route_knowledge
 
     return route_knowledge(
@@ -218,7 +204,6 @@ def items_by_ids(
     account_id: str = "",
     account_ident: str = "",
 ) -> list[dict[str, Any]]:
-    """按 id 取已审核正文。未审 / 禁用 / 空正文 / 非本 scope 不返回。"""
     want = [str(x).strip() for x in (ids or []) if str(x).strip()]
     if not want:
         return []

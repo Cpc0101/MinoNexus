@@ -1,8 +1,3 @@
-"""会话解析（无框架）：从 Authorization 头得到已认证会话。
-
-`routers/deps.current_session` 只做 HTTP 翻译（PermissionError -> 401），
-这样 `api` 层不必反向 import `routers`。
-"""
 from __future__ import annotations
 
 from typing import Any

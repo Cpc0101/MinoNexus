@@ -1,4 +1,3 @@
-"""Authenticated Fabric runs and runner artifact callbacks."""
 from __future__ import annotations
 
 import os
@@ -271,7 +270,6 @@ class _ArtifactStream(StreamingResponse):
         super().__init__(iter(lambda: stream.read(64 * 1024), b""), **kwargs)
 
     async def __call__(self, scope, receive, send):
-        # Also release the connection if the client leaves before the first chunk.
         try:
             await super().__call__(scope, receive, send)
         finally:

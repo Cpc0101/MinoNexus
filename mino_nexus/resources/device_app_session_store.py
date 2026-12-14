@@ -1,4 +1,3 @@
-"""device_app_sessions 读写。"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -121,7 +120,6 @@ def upsert_session(
 
 
 def mark_sessions_stale_for_sns(sns: list[str], *, reason: str = "slot_host_instance_changed") -> int:
-    """Mark all cached device_app_sessions for the given SNs as stale after VM/host rotation."""
     clean = sorted({str(s or "").strip() for s in (sns or []) if str(s or "").strip()})
     if not clean:
         return 0

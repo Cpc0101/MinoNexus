@@ -6,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class DeviceAppSession(Base):
-    """设备 × App 包：UI 会话与绑定账号（测试资源登记簿）。"""
 
     __tablename__ = "device_app_sessions"
 

@@ -1,4 +1,3 @@
-"""Document revisions retain exact text and structured source rows."""
 from copy import deepcopy
 from sqlalchemy import text
 from mino_nexus.contract.quality import bounded, digest, now, QualityError
@@ -63,7 +62,6 @@ def register(project_id, body, *, original=None, filename=''):
 
 def _register(project_id, body, source_id, *, original=None, filename=''):
     doc_store.ensure_fts()
-    # New optional assembly fields must not alter legacy idempotency hashes.
     value = body.model_dump(exclude={'content_offset', 'content_total_chars', 'content_sha256'})
     if body.content_offset is not None:
         value.update(content_offset=body.content_offset, content_total_chars=body.content_total_chars,

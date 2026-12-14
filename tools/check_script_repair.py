@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline workflow repair contracts and synthetic receipts; no business QA."""
 from copy import deepcopy
 import os
 from pathlib import Path
@@ -11,7 +10,6 @@ from hardening_fixture import receipt_state, task
 
 
 def check_http_repair(root, original, repair, check):
-    """Exercise real HTTP gates and SQL projections over disposable synthetic runs."""
     from unittest.mock import patch
     import mino_nexus.startup
     from fastapi import FastAPI
@@ -39,7 +37,6 @@ def check_http_repair(root, original, repair, check):
     app.include_router(task_router, prefix='/assistant')
     app.include_router(workflow_router)
     app.dependency_overrides[current_session] = lambda: {'user_id': owner}
-    # Only presentation configuration is stubbed; auth uses a fixture session.
     with patch('mino_nexus.assistant.assistant_reports.configuration',
                return_value={'effective_url': 'https://fixture.invalid', 'source': 'fixture'}):
         agent_tasks.create(owner, tid, 'Disposable repair integration', scope=original['scope'],
@@ -53,7 +50,6 @@ def check_http_repair(root, original, repair, check):
             row.state = {**row.state, 'links': [{'kind': 'workflow', 'id': wid, 'relation': 'scope'}]}
             for unit in original['expected_units']:
                 run = task('receipt-' + unit, case_id=unit)
-                # Exact admitted fixture IDs/contracts, not patched reducer results.
                 check('HTTP fixture admission matches ' + unit,
                       run['cases'][0]['contract_hash'] ==
                       original['task_contexts'][run['run_id']]['executions'][0]['contract_hash'])
@@ -350,7 +346,6 @@ def main():
                 _, result = start(busy)
                 check(store + ' blocks ' + status, result['reason'] == 'formal_execution_in_progress')
 
-        # Separate required targets retain independent receipt/atom judgments.
         multi = deepcopy(state)
         second_target = {**target, 'environment': 'staging'}
         multi['target_matrix'].append({**second_target, 'case_ids': ['C1', 'C2']})

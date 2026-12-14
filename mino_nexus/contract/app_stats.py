@@ -1,7 +1,3 @@
-"""应用级统计端口：知识条目数由知识域提供，项目域只展示。
-
-未注册时返回 0——这是展示用计数，不影响执行。
-"""
 from __future__ import annotations
 
 from typing import Callable

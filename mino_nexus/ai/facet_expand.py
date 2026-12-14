@@ -1,4 +1,3 @@
-"""按项目需求让模型扩展账号维度字段（仅生成建议，落库仍走资源域）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -24,7 +23,6 @@ def ai_expand_facet_extensions(
     hint: str = "",
     existing: list[dict] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """根据用例前置/备注建议项目级扩展字段；不改动五维默认字段。"""
     pre = _sample_preconditions(project_id)
     if not pre and not str(hint or "").strip():
         return [], "没有用例前置可参考，请填写补充说明后再试"

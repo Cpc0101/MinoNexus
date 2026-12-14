@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Isolated requirement-target read/write contract smoke, not device QA."""
 import os
 import sys
 import tempfile

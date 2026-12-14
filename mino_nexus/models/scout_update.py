@@ -1,4 +1,3 @@
-"""Durable Scout update admission and receipt mirror (executor is authoritative)."""
 from sqlalchemy import Column, Float, JSON, String
 from mino_nexus.core.database import Base
 

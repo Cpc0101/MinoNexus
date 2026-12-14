@@ -1,4 +1,3 @@
-"""ORM：一张表一个文件。这里的类名对应 mino.db 的表，改字段要同步 docs/架构/数据模型.md。"""
 from mino_nexus.models.asset_preparation import AssetPreparation
 from mino_nexus.models.asset_storage import AssetStorage
 from mino_nexus.models.asset_blob import AssetBlob

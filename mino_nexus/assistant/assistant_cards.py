@@ -1,4 +1,3 @@
-"""三类业务卡片与完整文本降级；先结果、再问题和解决办法。"""
 from __future__ import annotations
 import re
 import unicodedata
@@ -31,7 +30,6 @@ def build_card(*, template_id: str, title: str, summary: str, data: Any = None, 
     elif isinstance(data, dict):
         bag.update(data)
         bag['task_id'] = data.get('task_id') or data.get('run_id') or data.get('id') or ''
-    # 执行受理和等待输入使用事实状态，不能由模板覆盖成“已开始/已完成”。
     header = title if template_id == 'answer' or status in ('need_input', 'submitted', 'blocked') else _fill(spec.get('title') or title, bag)
     tone = 'warn' if status in ('need_input', 'blocked', 'uncertain') else 'danger' if status == 'failed' else 'info' if status == 'submitted' or card_type == 'dialogue' else str(spec.get('tone') or 'info')
     blocks = [{'type': 'summary', 'text': _fill(spec.get('summary') or '{summary}', bag) or summary}]

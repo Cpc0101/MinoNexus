@@ -1,4 +1,3 @@
-"""P6-P3：agent-vision-assert（批量校验，check 阶段）。"""
 from __future__ import annotations
 
 import json
@@ -22,7 +21,6 @@ def _render_assert_job(slots: dict[str, str]) -> tuple[Any, Any]:
 
 
 def _checkpoint_response_schema(checkpoints: list[dict[str, Any]], *, require_scope: bool = False) -> dict[str, Any]:
-    """批量结果的同一契约供支持 schema 的服务与 prompt 文本降级使用。"""
     ids = [row.get("point_id") if isinstance(row, dict) else None for row in checkpoints]
     if any(not isinstance(point_id, str) or not point_id.strip() for point_id in ids):
         raise ValueError("请求中的校验点 ID 为空或不是字符串")
@@ -84,9 +82,7 @@ def _checkpoint_response_schema(checkpoints: list[dict[str, Any]], *, require_sc
     }
 
 
-
 def _checkpoint_output_contract(schema: dict[str, Any], checkpoints: list[dict[str, Any]]) -> str:
-    """SDK 不支持 response_format 时，逐 ID 声明必填字段，避免套用普通项模板。"""
     from mino_nexus.knowledge.checkpoint_text_policy import text_policy
 
     items = schema["properties"]["checkpoint_results"]["items"]
@@ -129,11 +125,9 @@ def _check_visible_scope(row: dict[str, Any], checkpoint: dict[str, Any]) -> boo
     rules = checkpoint.get("rules") if isinstance(checkpoint.get("rules"), dict) else {}
     expected = str(rules.get("expected_value") or rules.get("bound_text") or "")
     visible = str(row.get("visible_text") or "")
-    # 通用短片段无法区分目标值；不以任意短子串放行。
     if not expected or len(visible.strip()) < 4 or visible == expected:
         return False
     if "@" in expected and match == "suffix":
-        # 只露出 @gmail.com 等公共域名不足以区别本次输入的账号。
         if "@" not in visible or not visible.split("@", 1)[0].strip():
             return False
     candidates = [rules.get("previous_value"), *(rules.get("known_candidates") or [])]
@@ -160,7 +154,6 @@ def vision_assert_checkpoints(
     run_context: Any = None,
     require_scope: bool = False,
 ) -> AssertResult:
-    """批量校验点；优先 job agent-vision-assert。"""
     from mino_nexus.ai.job_slots import assemble_assert_vision_slots
     from mino_nexus.ai.planner import _llm_image, _parse_assert_result, _chat, _clamp_to_case_deadline, _case_model_deadline
     from mino_nexus.platform.llm.client import resolve_regression_provider
@@ -268,9 +261,6 @@ def vision_assert_checkpoints(
         scope = raw.get("observation_scope")
         error = scope_error(scope)
         if error:
-            # 作用域没通过时必须把 scope 带出来：以前这里直接丢成 {}，
-            # 事后只能看到 check_scope_mismatch，看不到「模型到底看到了哪个页面」
-            # （cr-869c1b6bc98b 的 api-1-212：其实是相机取景界面，不是商品详情页）。
             kept = bind_scope(scope, image_base64) if isinstance(scope, dict) and scope else {}
             return AssertResult(passed=False, ai_reasoning=str((scope or {}).get("evidence") or "当前页面或观察通道尚未验证")
                 if isinstance(scope, dict) else "当前页面或观察通道尚未验证", error_kind=error,
@@ -394,7 +384,6 @@ def checkpoints_from_milestones(cursor: Any) -> list[dict[str, Any]]:
             item["rules"] = rules
         if isinstance(assert_payload.get("bind"), dict):
             item["bind"] = assert_payload["bind"]
-        # 结构字段之外仍保留作者原句，不能丢失括号、否定或 AND/ANY。
         item["expectation"] = str(
             assert_payload.get("expectation") or row.get("source_clause") or row.get("title") or ""
         )

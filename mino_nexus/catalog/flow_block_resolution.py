@@ -1,4 +1,3 @@
-"""逻辑块有效步骤与菜单候选。解析应用覆盖，不引用导航编辑器或执行器。"""
 from __future__ import annotations
 
 from typing import Any
@@ -29,7 +28,6 @@ def resolve_effective_steps(*, app_id: str, block_id: str) -> list[dict[str, Any
     app = str(app_id or "").strip()
     base = load_block_row(app_id=GLOBAL_APP_ID, block_id=normalize_block_id(block_id))
     if not base and app and app != GLOBAL_APP_ID:
-        # App 私有块没有 global 基座，直接读 App 自己的步骤（规划 §5）。
         own = load_block_row(app_id=app, block_id=normalize_block_id(block_id))
         if own and str(own.get("app_id") or "") == app:
             return [dict(s) for s in (own.get("steps_json") or []) if isinstance(s, dict)]
@@ -51,11 +49,6 @@ def resolve_effective_steps(*, app_id: str, block_id: str) -> list[dict[str, Any
 
 
 def dispatchable_block_ids(*, app_id: str = "") -> list[str]:
-    """所有已启用、可在当前应用下解析到步骤的块。
-
-    规划 §4/§6：登录、协议、私有分支由意图图调度，不再靠 recovery 白名单藏能力。
-    这里只按目录（块是否存在、是否 enabled）判断，不按块名猜用途。
-    """
     out: list[str] = []
     for row in list_catalog(app_id=str(app_id or "")):
         bid = str(row.get("block_id") or "").strip()

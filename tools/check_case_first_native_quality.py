@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Isolated HTTP regression for native delivery, standards and case-first tasks.
-
-All database writes and mocked model responses stay in a temporary directory.
-This does not execute a Scout case or connect to an external provider.
-"""
 import os,tempfile,json,copy,sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -160,14 +155,12 @@ personal={**profile,'profile_id':'personal-case','request_id':'personal-profile'
 call('POST',q+'/standards',personal)
 call('POST',q+'/standards/select',{'kind':'case','profile_id':'personal-case','revision':1,'personal':True})
 assert call('GET','/project/p2/quality/standards')['effective']['case']['profile_id']=='personal-case'
-# The in-flight workflow keeps its original standard even after selection changes.
 with db.session_scope() as session:assert session.get(AgentWorkflow,('owner','w')).state['standards']['case']['revision']==2
 mapped={'request_id':'mapped-profile','profile_id':'localized','kind':'case','name':'Localized','rules':{'required':['标题','步骤','预期'],'fields':{'标题':{'type':'text'},'步骤':{'type':'list'},'预期':{'type':'list'}},'mapping':{'title':'标题','steps':'步骤','expected':'预期'},'quality':{'paired_steps':True}}}
 call('POST',q+'/standards',mapped)
 mapped_case=call('POST',q+'/cases',{'request_id':'mapped-case','profile_id':'localized','profile_revision':1,'content':{'标题':'中文标题','步骤':['操作'],'预期':['结果']}})
 assert mapped_case['name']=='中文标题' and mapped_case['standard_fields']['标题']=='中文标题'
 call('POST',q+'/standards',{**mapped,'request_id':'bad-field-rule','profile_id':'bad','rules':{'required':[{}]}},422)
-# Native write reconciliation retains the original uncertain receipt and never calls the provider.
 unknown={'request_id':'write-unknown','provider':'lark','source_ref':'object:1','operation':'update','status':'unknown','write_reference':'request:original','expected_hash':'c'*64}
 call('POST',q+'/external/writes',unknown)
 resolution={**unknown,'request_id':'write-resolution','status':'verified','reconciles_request_id':'write-unknown','actual_hash':'c'*64,'readback_reference':'read:original'}
@@ -175,7 +168,6 @@ call('POST',q+'/external/writes',resolution)
 assert call('GET',q+'/external/receipts/write-unknown')['reconciliations'][0]['status']=='verified'
 call('POST',q+'/external/writes',{**resolution,'request_id':'wrong-original','write_reference':'request:new'},409)
 call('POST',q+'/external/writes',{**resolution,'request_id':'forged-formal','workflow_id':'w','case_id':'TC-2','receipt_set_hash':'a'*64},409)
-# Complete Figma content is validated after chunk assembly, not just on unchunked reads.
 snapshot={'schema_version':1,'kind':'figma','file_key':'ABCDEF','version':'v1','test_result':'not_executed','business_rules':'not_inferred','scope':{'kind':'selected_nodes','complete':True,'whole_file':False,'root_ids':['1:1']},'nodes':[{'id':'1:1','source_ref':{'file_key':'ABCDEF','version':'v1','node_id':'1:1'}}],'interactions':[],'flow_starting_points':[],'gaps':[]}
 snapshot['content_hash']=digest(snapshot)
 content=json.dumps(snapshot,ensure_ascii=False,sort_keys=True,separators=(',',':'))
@@ -190,7 +182,6 @@ call('POST','/assistant/workflows/w/sheet-writeback/TC-2',{'app_id':'app','envir
 from mino_nexus.assistant.workflow_execution_view import _writeback
 candidate=_writeback([{'status':'passed','disposition':'verified','judged':True,'executed':True,'evidence_bound':True,'receipt_id':'fixture:receipt','finished_at':'2026-12-04T00:00:00Z','execution_started':True}],{},wf['source'])
 assert candidate['provider']=='lark' and candidate['source_ref']==source['source_ref']
-# Old Scout versions cannot re-enable provider execution or mutate credentials.
 for provider in ('feishu', 'meego', 'figma'):
  kind = 'mcp' if provider == 'figma' else 'cli'
  for action in ('install', 'remove', 'config'):
@@ -201,14 +192,11 @@ for capability in ('node.plugin_config', 'node.plugin_install', 'node.plugin_rem
 call('POST', '/runtime/nodes/fixturenode/plugins/call', {'capability_id':'node.tool_task_submit', 'params':{'tool_id':'cli.meego'}}, 410)
 for plugin in ('cli.feishu', 'cli.meego'):
  call('POST', '/runtime/plugins/install', {'node_id':'fixturenode', 'plugin':plugin}, 410)
-# Distinct tailored presets are not alias names for the same rules.
 from mino_nexus.contract.quality_standards import presets, freeze, validate
 variants = [p for p in presets() if p['kind']=='case']
 assert len({json.dumps(p['rules'],sort_keys=True) for p in variants}) == 5
 paired = freeze(next(p for p in variants if p['profile_id']=='case:ieee-829-1998'))
 assert any(i['code']=='step_expectation_count' for i in validate(paired, {'title':'Fixture','steps':'one\ntwo','expected':'one'})['issues'])
-# The built-in generator receives the selected immutable standard, never drops
-# ready drafts because another case lacks facts, and retains localized mapping.
 from mino_nexus.casework.qa import qa_cover
 from mino_nexus.casework.case_store import list_cases
 real_ask = qa_cover._ask_json
@@ -231,8 +219,6 @@ try:
  assert any(a['action']=='ask_user' for a in generated['actions'])
 finally:
  qa_cover._ask_json = real_ask
-# Attention honors explicit ordering and reserves a preview slot for a ready
-# case even when earlier questions exceed the bounded item limit.
 reverse = call('GET', '/assistant/workflows/w?section=execution&case_order=source_desc')
 assert reverse['next_action']['case_id']=='TC-1', reverse
 many_ids = [f'C{i:02}' for i in range(1,22)]
@@ -251,7 +237,6 @@ package = call('GET', '/assistant/workflows/many?section=work_package&limit=20')
 assert package['next_action']['case_id']=='C21', package
 assert package['source_case']['content_hash'] and package['source_case']['source_ref']==many_source['source_ref']
 assert digest(package['source_case']['text'])==package['source_case']['text_hash']
-# Smoke selection preserves the full source manifest with case-first bindings.
 with db.session_scope() as session:
  row=session.get(AgentWorkflow,('owner','w')); original_state=copy.deepcopy(row.state); value=copy.deepcopy(row.state)
  value['selection']={'kind':'smoke','case_ids':['TC-1']};row.state=value
@@ -268,7 +253,6 @@ with execution_user(user):
  except RunScopeRejected as exc:assert exc.reason_code=='workflow_strict_wait'
  else:raise AssertionError('strict_wait admitted a later independent case')
 with db.session_scope() as session:session.get(AgentWorkflow,('owner','w')).state=original_state
-# Whole-task gaps must block every case even when their display scope lists one.
 with db.session_scope() as session:
  row=session.get(AgentWorkflow,('owner','w'));value=copy.deepcopy(original_state)
  value['business_gaps']['global-fixture']={'status':'open','affected_units':['TC-2'],'blocks_task':True,
@@ -279,8 +263,6 @@ with execution_user(user):
  except RunScopeRejected as exc:assert exc.reason_code=='workflow_business_answer_verification_required'
  else:raise AssertionError('Whole-task business gap admitted an unrelated case')
 with db.session_scope() as session:session.get(AgentWorkflow,('owner','w')).state=original_state
-# A failed source import atomically rolls back its cases/snapshot, retaining only
-# the failure receipt. A replay does not retry the failed import.
 from unittest.mock import patch
 from mino_nexus.casework import case_sources
 from mino_nexus.models.case_source import CaseSource
@@ -295,8 +277,6 @@ with patch.object(case_sources,'finish',side_effect=fail_after_finish):
 assert failed['status']=='failed'
 with db.session_scope() as session:assert session.query(CaseSource).count()==before_sources
 assert call('POST',q+'/external/sources',failed_args)==failed
-# Native formal candidates aggregate all required environments; a pending
-# environment prevents delivery. These are synthetic receipts, not device PASS.
 from mino_nexus.assistant.workflow_execution_view import formal_writebacks
 from mino_nexus.contract.workflow_results import source_index
 multi=copy.deepcopy(original_state)
@@ -315,7 +295,6 @@ aggregated=formal_writebacks(multi,canonical,case_id='TC-2')
 assert len(aggregated)==1 and aggregated[0]['receipt_count']==2, aggregated
 multi['execution_receipts']['TC-2'][1]['judged']=False
 assert not formal_writebacks(multi,canonical,case_id='TC-2')
-# Historical unknown writes have an identity-checked native read-only bridge.
 from mino_nexus.models.workflow_sheet_writeback import WorkflowSheetWriteback
 from mino_nexus.contract.native_reconciliation import legacy_context, reconciled
 legacy_binding={'project_id':'p','case_id':'TC-2','source_read_id':read,'receipt_set_hash':'e'*64,
@@ -343,7 +322,6 @@ with db.session_scope() as session:
  assert reconciled(session.get(AgentWorkflow,('owner','w')).state,'legacy-unknown')
 reconciled_view=call('GET','/assistant/workflows/w')
 assert not any(r['request_id']=='legacy-unknown' for r in reconciled_view['unresolved_native_writes'])
-# Unknown writes retain sufficient immutable identity to permit later readback.
 call('POST',q+'/external/writes',{'request_id':'unrecoverable-unknown','provider':'lark','source_ref':'object:uncertain',
                                'operation':'update','status':'unknown'},422)
 from mino_nexus.api.rQualityExtensions import WriteReceiptBody
@@ -360,7 +338,6 @@ from mino_nexus.assistant import native_writebacks
 with patch.object(native_writebacks,'operate',side_effect=AssertionError('Original readback must not depend on newer workflow progress')):
  resolved_old=call('POST',q+'/external/writes',native_reconciliation)
  assert call('POST',q+'/external/writes',native_reconciliation)==resolved_old
- # Immutable replay also survives changed source/candidates, without refresh.
  assert call('POST',q+'/external/writes',old_native)==old_native
 call('POST',q+'/external/writes',{**native_reconciliation,'request_id':'native-conflicting-original','write_reference':'write:new'},409)
 print(json.dumps({'http_checks':checks,'isolated_data_root':str(base),'business_testing':'not_run','status':'passed'},indent=2))

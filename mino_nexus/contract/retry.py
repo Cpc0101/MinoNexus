@@ -1,4 +1,3 @@
-"""Normalize retry delays without replaying or scheduling an operation."""
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import math

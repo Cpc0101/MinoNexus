@@ -1,19 +1,3 @@
-"""RouterProxy：把 Nexus 侧动作发给 Scout，统一处理节点选择、重试与结果归一。
-
-历史上它兼容上游 `CapabilityRouter.dispatch(event, ctx, ...)` 签名，供已删除的逐步决策循环使用；
-V9（2026-10-30）之后脚本执行在 Scout，本类只保留 Nexus 需要的节点通信职责。
-
-职责（选路在 Nexus，执行在 Scout）：
-  1. 按 **这台 sn** 的设备（platform + 已连通通道）定点选 executor，不是按节点上挂了哪些插件
-  2. 查能力目录：这条 cap 在该设备上允许哪些 implementation
-  3. 合成 executor_order：只含该设备适用的通道（Web 不含 adb，安卓不含 playwright）
-  4. 从 catalog_entries 取 low_level / selected_impl，抄进 EXECUTE 给 Scout
-  5. 注入 device_hint（sn → adb_serial / password）
-  6. 发 EXECUTE，等 RESULT；超时按协议 §6 重发一次
-  7. RESULT → EventResult（五态、attempts、executor_used 原样透传）
-
-**业务代码不该直接感知 Scout 连接。** 网络、重试、节点选择都在这里。
-"""
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +15,6 @@ from mino_nexus.resources.node_registry import NodeSession, get_registry
 from mino_nexus.core.schemas import CapturedScreen, EventResult, EventStatus, PlanEvent
 
 TAG = "RouterProxy"
-# 会改变前台/界面状态的能力：派发之后上一拍的「前台是谁」结论必须作废。
 _REVIEW_ONLY_CAPS = frozenset({"confirm_action_result"})
 
 
@@ -50,7 +33,6 @@ _DIAGNOSTIC_PURPOSES = {
 
 
 def _diagnostic_purpose(value: Any, default: str = "plan_action") -> str:
-    # 不记录 label/ai_reasoning/params，避免把输入内容或账号凭证写进诊断。
     key = str(value or default)
     return key if key in _DIAGNOSTIC_PURPOSES else default
 
@@ -105,9 +87,6 @@ def _trace_device_result(
             writer.append("device/action" if req.step_idx > 0 or purpose == "recovery_action" else "device/probe", fields)
 
 
-# case_runner 在后台线程同步等待 Scout 回执，Scout WS 却在 FastAPI 主 loop。
-# 若用 asyncio.run() 临时 loop 去 await node.send，RESULT 回在主 loop 上，
-# waiter 永远等不到 → observe/action 每次都顶满 timeout+pad（17s / 35s）。
 from mino_nexus.core.async_util import run_sync as _run_sync, set_main_loop  # noqa: E402
 _OBSERVE_TIMEOUT_SEC = 8.0
 _OBSERVE_PAD_SEC = 2.0
@@ -128,7 +107,6 @@ def _next_wire_step_idx(run_id: str) -> int:
         return next_step
 
 
-# 本地 executor 不出网（CLAUDE.md §2.3）。名单在 exec_classes.LOCAL_EXECUTOR_IDS。
 LOCAL_CAP_PREFIXES = ("human_", "recover_", "signal_")
 
 
@@ -137,7 +115,7 @@ def is_local_cap(capability_id: str) -> bool:
 
 
 class NoRouteError(Exception):
-    """派不出去。原因必须说清是哪一种（NODE_REGISTRY.md §4：不要静默排队）。"""
+    pass
 
 
 class RouterProxy:
@@ -170,11 +148,9 @@ class RouterProxy:
         self._binding_target = None
         self._binding_session_id = ''
         self._binding_phase_override = ''
-        # 协议 §6：等 RESULT 用 payload.timeout_sec + 宽限
         self.timeout_pad_sec = timeout_pad_sec
 
     def bind_execution(self, requirements, *, session_id, env_profile='', env_surface='', probe_url='', deadline=None):
-        """Enable the new contract only after its binding transaction commits."""
         from copy import deepcopy
         from mino_nexus.casework.execution_binding_runtime import bind_attempt
         from mino_nexus.contract.binding import CONTRACT
@@ -225,7 +201,6 @@ class RouterProxy:
             input_combination=combination)
 
     def binding_menu(self, phase):
-        """Menus use the same committed/fresh projection as dispatch; fail closed."""
         from mino_nexus.casework.execution_binding_runtime import committed_projection, menu_projection
         binding = self.execution_binding
         if not binding or self._task_aborted():
@@ -239,8 +214,6 @@ class RouterProxy:
                 self._binding_requirements, self._binding_target, event_id=row['event_id'],
                 operation_ref=row['operation_ref'], phase=phase)
         except Exception as exc:
-            # Preserve the actual admission failure. An empty bound menu must
-            # never erase an epoch/resource failure into a generic missing tool.
             from mino_nexus.records.eventlog.writer import active_writer
             writer = active_writer()
             if writer is not None:
@@ -268,7 +241,6 @@ class RouterProxy:
         except Exception:
             return False
 
-    # ---------------- 对外：与上游 dispatch 同签名 ----------------
 
     def dispatch(
         self,
@@ -278,15 +250,11 @@ class RouterProxy:
         step_idx: int = -1,
         **kwargs: Any,
     ) -> EventResult:
-        """同步接口 —— 上游循环是同步代码，这里内部跑事件循环。"""
         import time as _t
 
         ctx = kwargs.get("ctx") or self.run_context
         cap = str(getattr(event, "capability_id", "") or "")
         if cap in _REVIEW_ONLY_CAPS:
-            # 回看回答工具不是设备动作，永远不该走到派发口。
-            # 以前漏过来就是 event_not_registered（cr-8d33bcfe4537 的 api-1-211 停在 33 回合），
-            # 这里兜住：不派发、不判死，交回模型给一个真动作。
             from mino_nexus.ai.schemas import EventResult, EventStatus
 
             return EventResult(
@@ -295,8 +263,6 @@ class RouterProxy:
                 summary="回看回答不是设备动作，本回合未派发；请给出真实的重做动作。",
                 elapsed_ms=0, thought="review_answer_not_dispatchable",
             )
-        # 前台探测是全链路最贵的读，一回合里有取证、guard、启动核验三个调用点各问一次。
-        # 在唯一出口上收口：没有界面写入动作之前，同一秒内的重复读直接复用上一次结果。
         if cap == "get_foreground_app" and ctx is not None:
             cache = getattr(ctx, "_fg_result_cache", None)
             if isinstance(cache, tuple) and len(cache) == 2 and (_t.time() - float(cache[0] or 0)) <= 20.0:
@@ -309,9 +275,6 @@ class RouterProxy:
                 **kwargs,
             )
         )
-        # 任何会改变界面的动作之后，上一拍的前台结论立刻作废。
-        # 前台探测是全链路最贵的读（cr-a390541e5dd2 里 1010 次设备动作中有 683 次），
-        # 缓存只在同一拍内复用，写入动作一律清空。
         if ctx is not None and cap in _UI_WRITE_CAPS:
             try:
                 setattr(ctx, "_fg_probe_cache", None)
@@ -335,7 +298,6 @@ class RouterProxy:
         compress_ratio: float | None = None,
         diagnostic_purpose: str = "loop_observation",
     ) -> CapturedScreen:
-        """替代上游的 `capture_screen(ctx, ...)`，返回值保持 CapturedScreen 形状。"""
         plat = ""
         if kind == "screenshot":
             from mino_nexus.platform.settings import (
@@ -363,7 +325,6 @@ class RouterProxy:
         return shot
 
     def notify_scout_cancel_run(self, run_id: str = "") -> None:
-        """通知 Scout 结束 run：清幂等缓存并回收 Web 环境（best-effort）。"""
         _run_sync(self.notify_scout_cancel_run_async(run_id))
 
     async def notify_scout_cancel_run_async(self, run_id: str = "") -> None:
@@ -388,7 +349,6 @@ class RouterProxy:
         )
         await self._send_with_retry(node, P.MsgType.EXECUTE, req, req.timeout_sec)
 
-    # ---------------- 异步实现 ----------------
 
     async def dispatch_async(
         self,
@@ -401,8 +361,6 @@ class RouterProxy:
         started = _now_iso()
         t0 = time.time()
 
-        # N0 复用当前 session，后续 N2 在同一守卫上加入绑定事务。
-        # 观察也可能带副作用前置（如开启浏览器），因此持久化失效后不再派发。
         from mino_nexus.records.eventlog.writer import active_writer
 
         session_writer = active_writer()
@@ -430,7 +388,6 @@ class RouterProxy:
                     'capability_id': event.capability_id,
                     'phase': str(getattr(cursor, 'phase', '') or ''),
                     'bound_phases': bound_phases})
-            # Stop the ordinary loop; a failed dispatch cannot be recovered into Do.
             raise
 
         if self.execution_mode == "v5":
@@ -486,8 +443,6 @@ class RouterProxy:
                     return _fail(event, started, t0, reason, executor_used='router_proxy', local_reason=reason,
                         raw_response={'execution': {'execution_started': 'no', 'phase': 'binding', 'reason_code': reason}})
             ctx = kwargs.get("ctx") or self.run_context
-            # 本地能力里还会再 dispatch（例如 relogin → read_web_auth）。
-            # 放在线程里，事件循环才能接着把这次 EXECUTE 发给 Scout。
             local_result = await asyncio.to_thread(
                 _dispatch_local_in_runtime,
                 event,
@@ -635,7 +590,6 @@ class RouterProxy:
         register_inputs(req.device_hint)
         SLog.i(TAG, f"[{req.run_id}] dispatch cap={req.capability_id} step={req.step_idx} purpose={_DIAGNOSTIC_PURPOSES[purpose]} order={order} impl={(impl or {}).get('id')}")
         from mino_nexus.casework import run_write_safety
-        # Unknown capabilities are conservatively writes; only known framework reads are exempt.
         from mino_nexus.contract.binding import effect_class
         is_write = effect_class(req.capability_id) != "read"
         try:
@@ -718,7 +672,6 @@ class RouterProxy:
             res = await self._send_once(node, P.MsgType.EXECUTE, req, available, pad_sec=0)
         except Exception:
             res = None
-        # A read can be retried once, only inside its original deadline/window.
         if res is None and cap in reads:
             left = min(control.remaining(), available - (time.monotonic() - monotonic_start))
             if left > .05:
@@ -788,7 +741,6 @@ class RouterProxy:
                              purpose='plan_action', logical_seq=event.seq)
         if await asyncio.to_thread(self._task_aborted) or time.time() >= float(event.params['deadline_ts']):
             return _fail(event, started, t0, 'otp_wait_stopped', executor_used='router_proxy')
-        # Revalidate parent/child and generations before accepting a late result.
         try:
             await asyncio.to_thread(self._binding_projection, parent, opts)
             await asyncio.to_thread(self._binding_projection, event, opts)
@@ -801,7 +753,6 @@ class RouterProxy:
             code = str((res.data or {}).get('code') or (res.extra or {}).get('code') or '')
             if not re.fullmatch(r'[0-9]{4,8}', code):
                 return _fail(event, started, t0, 'otp_result_invalid', executor_used='router_proxy')
-            # Only the awaiting local parent receives the code; logs/model results do not.
             child[2]['code'] = code
             from mino_nexus.core.secret_redaction import remember
             remember(code)
@@ -817,7 +768,6 @@ class RouterProxy:
         step_idx: int,
         projection: dict | None = None,
     ) -> EventResult:
-        """具名插件能力。参数里没有密钥，密钥在执行节点自己的保险库。"""
         node, why = await asyncio.to_thread(get_registry().resolve, self.sn)
         if node is None:
             return _fail(event, started, t0, why, executor_used="router_proxy")
@@ -866,7 +816,6 @@ class RouterProxy:
         return _event_result_from(event, res, started, node=node, request=req)
 
     async def _dispatch_internal_flow(self, event: PlanEvent, started: str, t0: float) -> EventResult:
-        """hierarchy / screenshot 是程序取证，不走能力目录，失败也不把意图判死。"""
         from mino_nexus.catalog.skill_channel import canonical_cap
 
         kind = {
@@ -967,7 +916,6 @@ class RouterProxy:
             platform=_device_platform(self.sn, node),
             **_binding_wire_fields(projection),
         )
-        # 截图每轮都要走；observe 单独用更紧的 pad，且不重试（重试会把一步拖到 ~40s+）。
         res = await self._send_once(
             node, P.MsgType.EXECUTE, req, timeout_sec, pad_sec=_OBSERVE_PAD_SEC,
         )
@@ -997,16 +945,8 @@ class RouterProxy:
             )
         return shot
 
-    # ---------------- 选路 ----------------
 
     def _plan_route(self, event: PlanEvent, node: NodeSession) -> tuple[list[str], dict[str, Any]]:
-        """算这台 sn 的 executor_order + 选中的 implementation。
-
-        screenshot / hierarchy 是协议框架指令，不进能力目录，所以 observe 不走这里。
-        选路函数仍是同一个：executors_for_device(sn) —— 只看这台设备，不看节点上其它插件。
-
-        只接受明确执行器或唯一可用实现；缺失、歧义和失败都不换路。
-        """
         plat = _device_platform(self.sn, node)
         if plat == "ios" and str(event.capability_id or "") == "clear_app_cache":
             raise NoRouteError("not_supported:iOS 没有清应用数据的通道")
@@ -1031,7 +971,6 @@ class RouterProxy:
             if "desktop" in available_now and not any(
                     str(getattr(impl, "executor", "")) in available_now
                     for impl in cap.implementations or []):
-                # Transition: a pre-2026-11 Scout only advertises `desktop`.
                 cap = cap.model_copy(update={"implementations": [
                     impl.model_copy(update={"executor": "desktop"})
                     for impl in cap.implementations or []]})
@@ -1067,11 +1006,6 @@ class RouterProxy:
         return out, impl_dict
 
     def _device_hint(self, node: NodeSession) -> dict[str, Any]:
-        """注入 Scout 执行时需要但不该回查的东西。
-
-        消解了上游 `driver → server` 那 11 处 `DeviceService` 反查
-        （MIGRATION.md §1 E1 附近）。
-        """
         dev = node.devices.get(self.sn)
         plat = _device_platform(self.sn, node)
         hint: dict[str, Any] = {"platform": plat, "execution_mode": self.execution_mode}
@@ -1109,7 +1043,6 @@ class RouterProxy:
             hint["password"] = password
         return hint
 
-    # ---------------- 发送与重试 ----------------
 
     async def _send_once(
         self,
@@ -1144,7 +1077,6 @@ class RouterProxy:
     async def _send_with_retry(
         self, node: NodeSession, mtype: P.MsgType, payload: Any, timeout_sec: float
     ) -> Optional[P.Result]:
-        """协议 §6：超时后按同键重发一次；Scout 有幂等缓存，不会重复操作设备。"""
         res = await self._send_once(node, mtype, payload, timeout_sec)
         if res is not None:
             return res
@@ -1152,9 +1084,6 @@ class RouterProxy:
             return None
         SLog.w(TAG, f"[{node.node_id}] {mtype.value} 超时，按同键重发一次（Scout 侧幂等）")
         return await self._send_once(node, mtype, payload, timeout_sec)
-
-
-# ---------------- 小工具 ----------------
 
 
 from mino_nexus.contract.executors import executors_for_platform  # noqa: E402,F401

@@ -1,4 +1,3 @@
-"""Bounded, coalesced last-use telemetry; never participates in authentication."""
 from threading import Lock
 
 from sqlalchemy import bindparam, or_, update

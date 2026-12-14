@@ -1,7 +1,3 @@
-"""AppIntel 信息基座：三渠道（Nav / Knowledge / Doc）统一检索与 context-pack 编排。
-
-设计稿 docs/专题/AppIntel信息基座.md
-"""
 from __future__ import annotations
 
 import time
@@ -81,7 +77,6 @@ def _resolve_project_id(app_id: str, project_id: str = "") -> str:
 
 
 def wiki_refs_for_state(fsm: dict[str, Any], state_id: str) -> list[str]:
-    """收集 state 级与 guards 内嵌的 wiki_ref。"""
     sid = str(state_id or "").strip()
     if not sid or not fsm:
         return []
@@ -178,7 +173,6 @@ def context_pack_for_step(
     scripted_check: bool = False,
     doc_limit: int = 3,
 ) -> ContextPack:
-    """跑批每步编排：知识 + 文档，wiki_first 下知识充足则跳过 doc。"""
     from mino_nexus.ai.knowledge_hint import (
         build_index_text,
         pick_auto_knowledge_body,
@@ -290,7 +284,6 @@ def context_pack_http(
     policy: str = "wiki_first",
     budgets: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    """HTTP /context-pack：用 intent 字符串检索，不依赖 RunContext。"""
     from mino_nexus.knowledge import doc_match as dm
     from mino_nexus.knowledge import doc_store as ds
     from mino_nexus.knowledge.knowledge_match import match_knowledge
@@ -359,7 +352,6 @@ def search(
     project_id: str = "",
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    """统一检索：返回 AppIntelEntry 逻辑视图列表。"""
     aid = str(app_id or "").strip()
     query = str(q or "").strip()
     if not aid or not query:
@@ -458,7 +450,6 @@ def route_plan(
     project_id: str = "",
     use_live: bool = True,
 ) -> dict[str, Any]:
-    """路径规划 + 沿途 wiki_ref 摘要。"""
     aid = str(app_id or "").strip()
     fsm, source = nav_route.load_fsm_doc(aid, project_id=project_id, use_live=use_live)
     if not fsm:
@@ -492,7 +483,6 @@ def graph(
     depth: int = 1,
     project_id: str = "",
 ) -> dict[str, Any]:
-    """以 nav 节点为中心的子图：邻接边 + 挂接知识 + 额外 links。"""
     aid = str(app_id or "").strip()
     fsm = nav_store.read_raw(aid) or {}
     if not fsm:
@@ -592,7 +582,6 @@ def gaps(
     app_id: str,
     project_id: str = "",
 ) -> dict[str, Any]:
-    """缺口扫描：无 wiki_ref 的 state、文档/知识空库等。"""
     aid = str(app_id or "").strip()
     pid = _resolve_project_id(aid, project_id)
     fsm = nav_store.read_raw(aid) or {}
@@ -665,7 +654,6 @@ def ask(
     kinds: str = "nav,knowledge,doc",
     limit: int = 8,
 ) -> dict[str, Any]:
-    """检索 + LLM 问答，返回 answer 与 citations。"""
     from mino_nexus.platform.llm.client import call_chat_plain, resolve_regression_provider
     from mino_nexus.platform.llm.render import render
 
@@ -722,9 +710,6 @@ def ask(
         "citations": citations,
         "meta": {"dispatch_id": meta.get("dispatch_id")},
     }
-
-
-# ---------------- links ----------------
 
 
 def list_links(
@@ -808,9 +793,6 @@ def add_link(
         }
     finally:
         db.close()
-
-
-# ---------------- proposals ----------------
 
 
 def list_proposals(
@@ -926,7 +908,6 @@ def create_proposal(
 
 
 def log_context_pack(writer, pack: ContextPack) -> None:
-    """写入 session log：intel/context_pack。"""
     if writer is None:
         return
     try:

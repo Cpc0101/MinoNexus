@@ -1,5 +1,3 @@
-"""First-case context from the locked source and existing project quality data."""
-
 from copy import deepcopy
 from json import dumps
 
@@ -127,7 +125,6 @@ def build(state, view, *, source, db, args, workflow_summary=None):
             sources = by_entry[ref.entry_id].setdefault('references', [])
             if len(sources) < 3:
                 sources.append({'kind': ref.source_kind, 'ref': ref.source_ref[:240]})
-    # Preserve the exact source and plan identities even when a tool budget omits their content.
     source_bytes = _bytes(original['text'])
     authored = {'text_hash': original['text_hash'], 'source_read_id': source['read_id'],
                 'content_hash': source['content_hash'], 'source_ref': source['source']['reference'],

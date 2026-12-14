@@ -1,9 +1,4 @@
-# !/usr/bin/env python
 # -*-coding:utf-8 -*-
-"""Agent 决策坐标：出站 EXECUTE 保持 0–1000 千分比，由 Scout 按分辨率换像素。
-
-Nexus 在派单前不得把千分比换成像素，否则 Scout 会再换算一次（Web 1280×800 上必偏）。
-"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -46,7 +41,6 @@ def _px_to_milli(v: Any, dim: int) -> Any:
 
 
 def prepare_xy_params_for_execute(params: dict[str, Any], width: int, height: int) -> dict[str, Any]:
-    """规范化 agent 决策坐标，供 EXECUTE 发给 Scout（协议要求 0–1000 千分比）。"""
     if not isinstance(params, dict):
         return params
     for kx, ky in _PAIRS:
@@ -69,11 +63,6 @@ def prepare_xy_params_for_execute(params: dict[str, Any], width: int, height: in
 
 
 def milli_to_viewport_px(x: Any, y: Any, width: int, height: int) -> Optional[tuple[int, int]]:
-    """与 Scout `to_viewport_xy` 同一规则。
-
-    两边都在 0–1000 且视口宽 > 1000 时，按千分比换成像素；否则视为已经是像素。
-    设备回执里的坐标是换算后的像素，不要再套一次本函数。
-    """
     xv, yv = _as_float(x), _as_float(y)
     if xv is None or yv is None or width <= 0 or height <= 0:
         return None
@@ -94,7 +83,6 @@ def landing_matches_sent(
     height: int,
     tol_px: int = 28,
 ) -> bool:
-    """派单千分比换成视口像素后，和设备回执像素比。回执不再换算。"""
     sent = milli_to_viewport_px(sent_x, sent_y, width, height)
     rx, ry = _as_float(pixel_x), _as_float(pixel_y)
     if sent is None or rx is None or ry is None:
@@ -104,7 +92,6 @@ def landing_matches_sent(
 
 
 def apply_xy_params(params: dict[str, Any], width: int, height: int) -> dict[str, Any]:
-    """千分比 → 截图像素。仅用于 Nexus 本地消费；**不要**在 EXECUTE 出站前调用。"""
     if not isinstance(params, dict):
         return params
     for kx, ky in _PAIRS:
@@ -123,7 +110,6 @@ def apply_xy_params(params: dict[str, Any], width: int, height: int) -> dict[str
 
 
 def lift_selector_target(params: dict[str, Any]) -> dict[str, Any]:
-    """selector_text / description / 字符串 target 写入 params.target，Scout 才能用层级点到控件。"""
     if not isinstance(params, dict):
         return params
     raw_target = params.get("target")

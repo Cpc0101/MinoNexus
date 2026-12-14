@@ -1,4 +1,3 @@
-"""Durable dispatch and result index; execution evidence remains on the Scout."""
 from sqlalchemy import Boolean, Column, Integer, JSON, String
 
 from mino_nexus.core.database import Base

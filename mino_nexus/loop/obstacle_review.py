@@ -1,4 +1,3 @@
-"""Only a fresh, independent expected-result proof may supersede an overlay report."""
 from __future__ import annotations
 
 import hashlib
@@ -53,7 +52,7 @@ def review_expected_overlay(cursor: Any, ctx: Any, shot: Any, *, writer: Any, ki
     candidate = review_candidate(cursor, ctx, shot, writer, kind)
     if candidate is None:
         return False
-    cursor.obstacle_expected_review_attempt = candidate["key"]  # one read-only model call per attempt
+    cursor.obstacle_expected_review_attempt = candidate["key"]
     from mino_nexus.loop.vision_assert import vision_assert_checkpoints
     result = vision_assert_checkpoints(
         expectation=candidate["expected"],

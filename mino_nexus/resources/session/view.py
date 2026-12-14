@@ -1,7 +1,3 @@
-"""会话在 prompt 里的呈现：登录态、账号线索、紧凑字段。
-
-纯读 `ctx` 属性 + 本域解析函数，因此 `ai` 与 `loop` 都能直接用它构造上下文。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -75,7 +71,6 @@ def build_accounts_json(ctx: Any) -> dict[str, Any]:
 
 
 def execution_context_session_line(ctx: Any) -> str:
-    """供 decide/assert 的紧凑登录态字段（与 session_block 互补）。"""
     from mino_nexus.resources.accounts.session_match import normalize_device_session
 
     fact = dict(getattr(ctx, "session_fact", None) or {})

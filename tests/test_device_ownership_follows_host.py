@@ -1,4 +1,3 @@
-"""实体手机不归账号所有：插在哪台 Scout 上，谁都能看到并使用。"""
 from __future__ import annotations
 
 import asyncio
@@ -32,7 +31,6 @@ def _patch_store(monkeypatch, devices: dict[str, dict]) -> None:
     def fake_remember(sn: str, **kwargs):
         row = dict(devices.get(sn) or {"sn": sn})
         row.update({k: v for k, v in kwargs.items() if v not in ("", None)})
-        # 实体设备的 owner 强制为空，且清扫历史脏值。
         if kwargs.get("platform") in {"android", "ios", "adb", "wda"}:
             row["owner_user_id"] = ""
             row["owner_name"] = ""
@@ -77,15 +75,12 @@ def test_physical_device_moves_with_host_and_drops_account_owner(monkeypatch):
     assert PHONE.sn in node_b.devices
     rows = {row["sn"]: row for row in reg.devices()}
     assert rows[PHONE.sn]["node_id"] == "nodeb"
-    # 实体设备不写账号归属，历史脏值被清空。
     assert devices[PHONE.sn]["owner_user_id"] == ""
     assert devices[PHONE.sn]["owner_name"] == ""
-    # 旧节点上的残留立刻让位，避免同一台手机挂在两个节点。
     assert PHONE.sn not in node_a.devices
 
 
 def test_offline_iphone_stays_on_current_host_without_account_owner(monkeypatch):
-    """WDA 没起来 / iPhone 离线时，也要在当前插着的节点下出现。"""
     devices = {
         IPHONE.sn: {
             "sn": IPHONE.sn,
@@ -170,7 +165,6 @@ def test_device_store_clears_owner_for_physical_device(monkeypatch):
     assert row["owner_user_id"] == ""
     assert row["owner_name"] == ""
     assert row["current_scout_id"] == "nodeb"
-    # 公开视图同样不得泄露归属。
     assert device_store.public_device(root["devices"][PHONE.sn])["owner_user_id"] == ""
 
 
@@ -355,8 +349,6 @@ def test_debug_control_node_allows_physical_but_not_other_web_node(monkeypatch):
     assert debug_cases._owned_by_node_account(other, "owner-a", WEB_SLOT.sn) is False
 
 
-# --- Scout 线路 owner：Scout 只认节点认证账号，Nexus 记录仍属于使用者 ---
-
 def _physical_row(owner="user-b", platform="android", sn=PHONE.sn):
     return {
         "owner_user_id": owner, "sn": sn, "platform": platform, "node_id": "node-a",
@@ -377,13 +369,11 @@ def test_wire_owner_follows_node_account_for_physical_only():
     web = _physical_row(platform="web", sn=WEB_SLOT.sn)
     assert wire.wire_owner(web, node) == "user-b"
 
-    # 平台可能只在载荷、摘要或顶层出现。
     assert wire.is_physical_record({"payload": {"platform": "ios"}}) is True
     assert wire.is_physical_record({"summary": {"platform": "android"}}) is True
     assert wire.is_physical_record({"platform": "wda"}) is True
     assert wire.is_physical_record({"platform": "web"}) is False
 
-    # 节点 owner 缺失时不动本地 owner，避免把记录送进空账号。
     assert wire.wire_owner(phone, SimpleNamespace(owner_user_id="")) == "user-b"
     assert wire.target_owner(PHONE.sn, "android", "user-b", node) == "owner-a"
     assert wire.target_owner(WEB_SLOT.sn, "web", "user-b", node) == "user-b"
@@ -396,10 +386,8 @@ def test_normalize_incoming_maps_only_node_account_to_local_user():
     node = SimpleNamespace(owner_user_id="owner-a")
     incoming = {"session_id": "session-1", "owner_user_id": "owner-a", "summary_version": 2}
     assert wire.normalize_incoming(phone, incoming, node)["owner_user_id"] == "user-b"
-    # 已经是本地 owner 的载荷保持不变。
     local = {"session_id": "session-1", "owner_user_id": "user-b"}
     assert wire.normalize_incoming(phone, local, node) is local
-    # Web 槽不跨账号。
     web = _physical_row(platform="web", sn=WEB_SLOT.sn)
     assert wire.normalize_incoming(web, incoming, node) is incoming
 
@@ -498,7 +486,6 @@ def test_debug_control_uses_node_owner_on_wire_and_maps_result_back(monkeypatch)
 
 
 def test_script_dispatch_legacy_path_sends_node_owner(monkeypatch):
-    """旧 Scout（没有记录 API）也必须显式带节点账号，否则空 owner 会被拒。"""
     from mino_nexus.casework import run_store, run_write_safety, script_workspace
     from mino_nexus.contract import ownership, step_pointer
     from mino_nexus.loop import script_dispatch

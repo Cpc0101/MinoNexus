@@ -1,9 +1,3 @@
-"""页面/控件语义清理：把旧 case_flow 长句降级为页面状态或缺口。
-
-只处理 `meta.page_source == "case_flow"` 的记录；采集页、人工页不动。
-默认 dry-run，只有显式 apply 才写库。删除不是策略：错误页标
-`semantic_status=rejected`，旧控件保留但 Workbench 不再把它当元素。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -42,8 +36,6 @@ def _plan(db, app_id: str) -> dict[str, Any]:
         meta = row.meta or {}
         name = str(meta.get("display_name") or "").strip()
         sem = analyze_clause(name)
-        # 已修复过的状态可能 display_name 已经是短名，业务状态保存在
-        # meta.variant；不能用重新分析短名得到的空 variant 覆盖它。
         variant = str(meta.get("variant") or sem.variant or "")
         item: dict[str, Any] = {
             "state_id": row.state_id,

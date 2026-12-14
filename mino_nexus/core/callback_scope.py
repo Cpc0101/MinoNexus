@@ -1,4 +1,3 @@
-"""Optional callback transaction fence; ordinary requests have no transport scope."""
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 

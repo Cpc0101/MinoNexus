@@ -1,4 +1,3 @@
-"""Application knowledge reviews and diagnostic impact; no device operations."""
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -79,7 +78,6 @@ def impact(project_id: str, app_id: str, state_id: str, version: str = Query(def
 def revalidate(project_id: str, app_id: str, state_id: str, body: Revalidation):
     raise HTTPException(status_code=410, detail="用例复检与编译已移除；请在 Scout 调试并提交固定版本执行")
 
-# Project resources use a separate prefix; application scope cannot confer ownership.
 resource_router = APIRouter(prefix='/project/{project_id}/account-facts', dependencies=[Depends(current_session)])
 
 class FactDecision(StrictBody):
@@ -108,7 +106,6 @@ def compile_metrics(project_id: str, app_id: str, platform: str = Query(default=
 
 @router.get("/coverage")
 def coverage(project_id: str, app_id: str, include_events: bool = Query(default=True)):
-    """新覆盖口径：业务意图闭合率（主）+ 事件×渠道可达性。"""
     from mino_nexus.casework import coverage as svc_coverage
     if include_events:
         return call(svc_coverage.summary, project_id, app_id)
@@ -214,7 +211,6 @@ def intent_options(project_id: str, app_id: str, domain: str = Query(default='',
 
 @router.post('/intent-choice')
 def intent_choice(project_id: str, app_id: str, body: IntentChoiceBody):
-    """用现有 LLM/VLM 做意图判断，替代 Jev/Laya 的本地决策模型。"""
     from mino_nexus.ai import intent_router
     choice = intent_router.choose_intent(
         question=body.question, app_id=app_id,

@@ -1,4 +1,3 @@
-"""用例指针的骨架：按步骤编号对齐 do/check（编译期与资源域共用，不碰设备）。"""
 from __future__ import annotations
 
 import re
@@ -9,7 +8,6 @@ from mino_nexus.core.case_text import parse_numbered_items_rules, spec_lines
 
 _OBSERVE_PREFIXES = ("查看", "观察", "确认屏", "检查屏", "目视", "看", "等待")
 _WAIT_THEN_ACT_RE = re.compile(r"等待.{0,16}(后|再).{0,12}(点击|输入|滑动|打开|进入|勾选)")
-
 
 
 @dataclass
@@ -24,7 +22,6 @@ _NUMBER_PREFIX = re.compile(r"^\s*\d+[.、．)\）]")
 
 
 def _numbered_column_map(case: dict[str, Any], key: str, raw_key: str) -> dict[int, str]:
-    """步骤/预期按编号对齐；缺号留空，禁止用「下一行预期」顶替中间步骤。"""
     raw = str(case.get(raw_key) or "").strip()
     if raw:
         parsed = parse_numbered_items_rules(raw)
@@ -61,7 +58,6 @@ def _numbered_column_map(case: dict[str, Any], key: str, raw_key: str) -> dict[i
 
 
 CASE_WALL_SEC_PER_UNIT = 30
-# 实测一个操作步 = 点击决策 + 回看确认（各一次模型调用）≈ 40–90s，校验步 ≈ 45s。
 CASE_DO_STEP_WEIGHT = 2
 CASE_CHECK_STEP_WEIGHT = 1.5
 
@@ -79,7 +75,6 @@ def count_precondition_units(precondition: str) -> int:
 
 
 def build_seq_nodes(case: dict[str, Any]) -> list[SeqNode]:
-    """按用例步骤编号建指针：步骤 n 做完才验同号预期。"""
     steps_map = _numbered_column_map(case, "steps", "steps_raw")
     expected_map = _numbered_column_map(case, "expected", "expected_raw")
     if not steps_map and not expected_map:
@@ -116,7 +111,6 @@ _NAV_CLEAR_CAPS = frozenset({
 
 
 def compute_case_wall_budget_sec(case: dict[str, Any]) -> int:
-    """墙钟预算：前置条数×30 + 操作步号×60 + 校验步数×45（与操作步数同号）。"""
     prep = count_precondition_units(str(case.get("precondition") or ""))
     nodes = build_seq_nodes(case)
     do_units = max((node.n for node in nodes), default=0)

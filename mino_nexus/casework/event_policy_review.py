@@ -1,4 +1,3 @@
-"""Admin-reviewed recovery/guard migration with CAS and immutable review receipts."""
 from copy import deepcopy
 import json
 from sqlalchemy import text

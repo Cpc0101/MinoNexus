@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable contracts for resource admission: scoped fencing and concurrency.
-
-Covers the failure modes that used to stall a whole Scout node:
-
-* a Web lane's unknown write fences only its own case/unit, not other lanes,
-  other runs, or the node;
-* an unattributable write stays conservative;
-* a physical device keeps SN-wide fencing because it has one console;
-* a finished task's stale device lease is reaped instead of blocking forever;
-* free lanes on one Scout admit several tasks at once;
-* two devices attached to the same Scout admit concurrently;
-* a full lane pool refuses with a structured, retryable admission result.
-"""
 from __future__ import annotations
 
 import os
@@ -80,7 +67,6 @@ def check_scoped_fencing() -> None:
 
 
 def check_legacy_attempt_attribution() -> None:
-    """A pre-fencing Web entry joins through the case's Scout attempt ID."""
     from mino_nexus.records.write_state import blocking_actions, case_attempt_scopes
     doc = {"cases": [
         {"case_id": "c1", "execution_unit_id": "u1", "attempt_id": "att-1"},
@@ -100,7 +86,6 @@ def check_legacy_attempt_attribution() -> None:
                              web=True, attempt_scopes=scopes)
     assert other == [doc["write_safety"]["orphan"], doc["write_safety"]["noid"]], \
         "another lane must not inherit an attempt it never produced"
-    # Without the map nothing is attributable; the conservative path is unchanged.
     assert blocking_actions(doc, sn=SN_ISO, case_id="c2", execution_unit_id="u2", web=True) == [
         doc["write_safety"]["legacy"], doc["write_safety"]["orphan"],
         doc["write_safety"]["noid"]]
@@ -141,7 +126,6 @@ def check_admission_block() -> None:
 
 
 def check_api_refusal_payload() -> None:
-    """Refusals must carry the exact conflict and capacity through HTTP detail."""
     import inspect
     from mino_nexus.api import rCaseRunner
     from mino_nexus.core.database import session_scope
@@ -214,11 +198,6 @@ def check_lane_claim() -> None:
 
 
 def check_cross_package_web_lease() -> None:
-    """A foreign package's isolated Web lease must not fence this lane.
-
-    Reproduces CR261201090631687: an isolated overseas run kept a lease row on
-    the same Web SN and blocked a domestic run before the lane-scoped fix.
-    """
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.resource_ops import DeviceResourceLease
     with session_scope() as db:
@@ -294,7 +273,6 @@ def _admit(doc):
 
 
 def check_stale_reservation_reaped() -> None:
-    """A terminal holder's lane row is reaped; protected/live holders keep theirs."""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.device_reservation import DeviceReservation
     from mino_nexus.resources.device_admission import reap_terminal_reservations
@@ -320,7 +298,6 @@ def check_stale_reservation_reaped() -> None:
             "a terminal run's isolated write must not leak lane capacity"
     assert holders == {"run-gc-live"}, holders
 
-    # The isolation fence survives independent of the reclaimed lane token.
     from mino_nexus.records.write_state import protected
     with session_scope() as db:
         assert protected("run-gc-protected", db=db) is True
@@ -333,7 +310,6 @@ def check_stale_reservation_reaped() -> None:
     assert rows == {f"web:{sn}:lane:1": "run-gc-live",
                     f"web:{sn}:lane:0": "run-gc-new"}, rows
 
-    # A vanished run row is an orphan, not a live holder.
     with session_scope() as db:
         db.merge(DeviceReservation(resource_key="device:ghost-dev", run_id="run-gone-forever"))
         reap_terminal_reservations(db)
@@ -342,7 +318,6 @@ def check_stale_reservation_reaped() -> None:
 
 
 def check_dependency_facts_lane_scoping() -> None:
-    """Readiness facts must never widen one lane's fence to the whole Scout."""
     from mino_nexus.casework.execution_binding_runtime import _dependency_facts, _web_lane_state
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.execution_resource import ExecutionResource

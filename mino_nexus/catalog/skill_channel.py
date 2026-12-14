@@ -1,4 +1,3 @@
-"""技能 / 基座分界，以及渠道上做不到的步骤。"""
 from __future__ import annotations
 
 from typing import Any
@@ -9,7 +8,6 @@ from mino_nexus.contract.business_event_contract import RETIRED as RETIRED_BUSIN
 
 V5_EXCLUDED_IDS = frozenset({"human_input_text", "persona_subtask", "hitl", "ai_persona", "signal_ask_human"})
 
-# 平台入口和抽象提供面。留在目录里供 Console 查看，不进模型菜单。
 BASE_ENTRY_IDS = frozenset({
     "adb",
     "ios_wda",
@@ -36,7 +34,6 @@ BASE_ENTRY_IDS = frozenset({
     "vlm",
 })
 
-# 程序自己派发，规划追加时允许，不要求出现在 case 菜单。
 PROGRAM_CAPS = frozenset({
     "tap_target",
     "input_target",
@@ -91,10 +88,8 @@ SYSTEM_ONLY_IDS = frozenset({
     "probe_device_state",
 })
 
-# 程序直接派到设备、不进用例菜单的系统动作。启动时按这份声明入库。
 SYSTEM_DEVICE_IDS = frozenset({"wake_screen", "dismiss_keyguard", "probe_device_state"})
 
-# 程序内部流转的取证通道。不是暴露给模型的能力，目录生命周期不能把意图判死。
 INTERNAL_FLOW_IDS = frozenset({
     "hierarchy",
     "screenshot",
@@ -104,14 +99,7 @@ INTERNAL_FLOW_IDS = frozenset({
 })
 
 
-
-
-
-
-
-
 def system_device_dispatch(cap_id: str) -> bool:
-    """唤醒、解锁、取证由程序直接派，不经过用例菜单和绑定菜单。"""
     return canonical_cap(cap_id) in SYSTEM_DEVICE_IDS
 
 
@@ -122,7 +110,6 @@ def is_program_caller(cap_id: str) -> bool:
 
 
 def capability_enabled(cap_id: str) -> bool:
-    """未启用或已废弃的模型技能不派。内部取证和 caller=system 不读目录生命周期。"""
     cap = canonical_cap(cap_id)
     if cap in INTERNAL_FLOW_IDS:
         return True
@@ -132,10 +119,8 @@ def capability_enabled(cap_id: str) -> bool:
 
     row = get_capability(cap)
     if row is None:
-        # 目录没有这一行时不拦：观察通道没有目录行，拦了会把带 hierarchy 的意图整条判死。
         return True
     if str(getattr(row, "caller", "") or "") == "system" or system_device_dispatch(cap):
-        # 系统能力由代码声明版本合同。Workbench 改 lifecycle 不能把程序派发静默关掉。
         return True
     if getattr(row, "enabled", True) is False:
         return False
@@ -143,7 +128,6 @@ def capability_enabled(cap_id: str) -> bool:
 
 
 def capability_ui_coverable(cap_id: str) -> bool:
-    """当前产品能否把这条事件计入 UI 自动化覆盖。目录没有这一行时不拦。"""
     cap = canonical_cap(cap_id)
     if not cap:
         return False
@@ -159,7 +143,6 @@ _OBSERVE_VALUES = frozenset({"exec", "visual_each_run", "program"})
 
 
 def capability_observe(cap_id: str) -> str:
-    """编译 observe：目录 payload.observe，否则 program caller → program，其余 exec。"""
     cap = canonical_cap(cap_id)
     if not cap:
         return "exec"
@@ -179,12 +162,6 @@ def capability_observe(cap_id: str) -> str:
 
 
 def capability_dispatch_ok(cap_id: str) -> bool:
-    """派发前只问：能力是否启用、生命周期是否 active。
-
-    ``ui_coverable`` 是覆盖统计字段，不是权限：把它拿来拦派发会让「手能点、目录也声明了
-    实现」的合法事件永远发不出去（规划 §4 / §6）。平台是否支持由 binding / EXECUTE 的
-    platform 合同判断，不在这一层重复收窄。
-    """
     cap = canonical_cap(cap_id)
     if cap.startswith("guard.") or cap in V5_EXCLUDED_IDS or cap in RETIRED_BUSINESS_EVENTS:
         return False
@@ -194,23 +171,16 @@ def capability_dispatch_ok(cap_id: str) -> bool:
 
 
 def phase_allows(cap_id: str, phase: str) -> bool:
-    """阶段只缩 prompt，不进派发权限（规划 §3）。
-
-    保留函数是为了兼容旧调用点；``prep`` / ``do`` / ``check`` 不再作为准入门。
-    模型菜单仍用 ``menu_caller_ok`` 按阶段裁剪，程序派发只看平台能力与应用声明。
-    """
     del cap_id, phase
     return True
 
 
 def menu_caller_ok(cap: Any, phase: str) -> bool:
-    """阶段不再裁剪模型能调用的事件。prep/do/check 只保留在用例存储里。"""
     del phase
     return cap.caller == "case" and cap.lifecycle == "active" and cap.enabled
 
 
 def canonical_cap(cap_id: str) -> str:
-    """IDs are exact; former aliases are not rewritten."""
     return str(cap_id or "").strip()
 
 
@@ -246,9 +216,8 @@ def milestone_cap_ids(row: dict[str, Any]) -> list[str]:
 
 
 def apply_channel_skip(row: dict[str, Any], platform: str) -> bool:
-    """渠道不支持：可选节点 skipped，必填节点失败并保持诊断，不伪造完成。"""
     if row.get('requirement') == 'conditional':
-        return False  # Applicability is observed by the program before capability admission.
+        return False
     restored = False
     if row.get("status") == "skipped" and row.get("skip_reason") == "channel_absent" and not row.get("optional"):
         row["status"] = "pending"
@@ -273,7 +242,6 @@ def apply_channel_skip(row: dict[str, Any], platform: str) -> bool:
     row["evidence"] = "当前渠道缺少必需能力，请在 Workbench 核对目录版本与平台" if not row.get("optional") else "channel_absent"
     row["skipped_by" if row.get("optional") else "failed_by"] = "channel"
     return True
-
 
 
 def rewrite_milestone_aliases(raw: dict[str, Any]) -> dict[str, Any]:
@@ -305,9 +273,6 @@ def milestone_caps_registered(
         from mino_nexus.catalog.exec_classes import LOCAL_EXECUTOR_IDS
         from mino_nexus.contract.executor_sets import LOCAL_EXECUTORS
 
-        # 本地 executor（vlm/internal/hitl/ai_persona）不经 Scout，目录里本来就不声明
-        # implementations。用"有没有 Scout 实现"判它会把人挡住：confirm_login_state
-        # 就是这么被永久 blocked 的。
         local = cap in LOCAL_EXECUTORS or cap in LOCAL_EXECUTOR_IDS or cap.startswith(("recover_", "signal_"))
         if local:
             return capability_dispatch_ok(cap) and channel_supports(cap, platform)
@@ -320,8 +285,6 @@ def milestone_caps_registered(
         if is_program_caller(cap) or system_device_dispatch(cap):
             if not allow_program:
                 return False
-        # 菜单只缩 prompt。能力目录有实现、平台也声明支持，就不该因为「没进当前阶段
-        # 菜单」被判成整案不可执行（规划 §3/§4）。
         return channel_supports(cap, platform)
 
     primary: list[str] = []
@@ -334,7 +297,6 @@ def milestone_caps_registered(
         for item in (raw.get("exec_caps") or [])
         if str(item or "").strip()
     ] if isinstance(raw.get("exec_caps"), list) else []
-    # nav_target 是导航策略名，不是目录能力。这一步能不能做，看 exec_caps。
     if "nav_target" in primary and (
         str(raw.get("tier") or "") == "policy" or raw.get("nav_target") or extras
     ):
@@ -343,25 +305,12 @@ def milestone_caps_registered(
             return False
     if primary and not all(_cap_ok(cap) for cap in primary):
         return False
-    # exec_caps 是这一步可选的动作，渠道上有其中一个即可，不要因为 press_key 仅安卓就把整步丢掉。
     if extras and not any(_cap_ok(cap) for cap in extras):
         return False
     return True
 
 
-
-
-
 def _ensure_core_execution_rows(db: Any) -> int:
-    """Register missing built-in primitives used by ordinary compiled plans.
-
-    Existing rows, including disabled rows and custom implementations, remain
-    authoritative. Declaring an implementation does not bypass Scout admission.
-
-    这份声明必须覆盖"编译产物里可能成为必填项"的原语：准入按目录判
-    `catalog_capability_missing`，漏一个就等于该用例永远跑不了。缺 `input_text`
-    会让所有要打字的用例在 72ms 内 `execution_started: no` 结束。
-    """
     from mino_nexus.models.catalog import CatalogEntry
     from mino_nexus.catalog.tool_schema import PARAM_DEFAULTS, schema_to_param_rows
 
@@ -370,16 +319,12 @@ def _ensure_core_execution_rows(db: Any) -> int:
         ("press_key", "按键", "case", "adb", "key_event", ["android"]),
         ("launch_app", "启动被测应用", "program", "adb", "app_launch_native", ["android"]),
         ("lease_account", "筛选并租用账号", "program", "internal", "", ["mac", "win", "android", "web"]),
-        # 以下原语 Scout adb 已原生实现（按 capability_id 分派，low_level 留空），
-        # 只是 Nexus 侧一直没登记，于是编译能过、准入必挂。
         ("input_text", "输入文本", "case", "adb", "ui_input_text", ["android"]),
         ("multi_tap", "连续点击", "case", "adb", "ui_native_input", ["android"]),
         ("long_press_element", "长按元素", "case", "adb", "ui_native_input", ["android"]),
         ("swipe_direction", "按方向滑动", "case", "adb", "ui_native_input", ["android"]),
         ("swipe_element_to_element", "两点滑动", "case", "adb", "ui_native_input", ["android"]),
         ("kill_app", "结束被测应用", "case", "adb", "app_force_stop", ["android"]),
-        # 程序派发但从不进模型菜单的观测/管理原语。缺行时 add() 对 optional 静默丢弃，
-        # prep 程序照旧派发，最后由阶段门报成"超出阶段"——真正的病是目录缺行。
         ("get_app_version", "读取应用版本", "system", "adb", "read_system_data", ["android"]),
         ("close_app", "关闭被测应用", "system", "adb", "app_force_stop", ["android"]),
     )
@@ -424,7 +369,6 @@ def _system_device_implementation(eid: str, platforms: list[str], low_level: dic
 
 
 def _ensure_system_device_rows(db: Any) -> int:
-    """唤醒、解锁、取证必须有实现。缺行就补上，已有行补上缺失的实现。"""
     from mino_nexus.models.catalog import CatalogEntry
 
     specs = (
@@ -505,7 +449,6 @@ def _ensure_system_device_rows(db: Any) -> int:
 
 
 def _ensure_program_rows(db: Any) -> int:
-    """程序能力在启动时注册及同步版本合同，不依赖 Workbench 手工升级。"""
     from mino_nexus.models.catalog import CatalogEntry
 
     specs = (
@@ -537,7 +480,6 @@ def _ensure_program_rows(db: Any) -> int:
                 "device_hint_template": {"execution_mode": "agent"}}
             if eid == "clear_app_cache":
                 fields["channel_contract_version"] = 4
-                # 2026-10-22：能力就是 pm clear，清数据与缓存；旧的清缓存别名已删除。
                 implementation["low_level"] = {"kind": "shell",
                     "shell": "pm clear --user current {package}",
                     "summary": "清除目标应用数据与缓存，应用回到未登录初态"}
@@ -570,25 +512,7 @@ def _ensure_program_rows(db: Any) -> int:
     return n
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 def _ensure_web_playwright_rows(db: Any) -> int:
-    """为 Web 补齐 tap_element / launch_app 的 Playwright 实现。
-
-    Scout 的 playwright_executor 已经原生支持 tap_element 和 launch_app；但目录长期只
-    声明 android/adb，导致 Web 编译产物在准入阶段报 event_platform_unsupported。
-    这里只补 Web 平台和 playwright 实现，不改 Android 现有实现，也不降低 Scout 准入。
-    """
     from mino_nexus.models.catalog import CatalogEntry
 
     specs = (
@@ -628,7 +552,6 @@ def _ensure_web_playwright_rows(db: Any) -> int:
 
 
 def register_program_capabilities() -> dict[str, Any]:
-    """启动同一注册器；仅处理已声明的程序能力，不修改业务目录。"""
     from mino_nexus.catalog import registry as catalog
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.catalog import CatalogEntry

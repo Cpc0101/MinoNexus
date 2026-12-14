@@ -1,4 +1,3 @@
-"""模型用量账本与账号内聚合。未知成本与零成本严格区分。"""
 from __future__ import annotations
 from datetime import datetime, timezone
 import uuid
@@ -6,7 +5,6 @@ from sqlalchemy import func
 
 
 def begin_attempt(*, provider: dict, meta: dict, kind: str = "chat", model: str = "", attempt: int = 1) -> str:
-    """先落 pending 再发请求；崩溃/记录失败仍有未知用量记录，不能漏成免费。"""
     from mino_nexus.platform.identity import require_user_id
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.model_usage import ModelUsage

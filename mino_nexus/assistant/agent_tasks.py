@@ -1,4 +1,3 @@
-"""Observe execution, not model thoughts or Scout test verdicts."""
 from mino_nexus.contract.agent_question_policy import internal_question, business_fields
 from mino_nexus.contract.agent_task_policy import lifecycle, record_lifecycle
 from copy import deepcopy
@@ -13,12 +12,7 @@ from mino_nexus.models.agent_workflow import AgentWorkflow
 ACTIVE = {"running", "waiting_tool"}
 TERMINAL = {"completed", "failed", "cancelled"}
 STATUSES = ACTIVE | TERMINAL | {"waiting_user", "paused"}
-# An external agent runs its own model and tools locally; Nexus only sees explicit
-# events. A long reasoning/tool step is not death, so liveness uses a wide grace
-# that depends on what the agent last reported.
 GRACE_SECONDS = {"running": 600, "waiting_tool": 90}
-# Start timestamps are bounded independently of the runtime heartbeat; a
-# crashed client can leave an unmatched receipt indefinitely.
 IN_FLIGHT_CEILING_SECONDS = 6 * 3600
 
 
@@ -27,7 +21,6 @@ def now():
 
 
 def _call_open(call, current):
-    """An open call counts only inside the ceiling; unparseable timestamps do not."""
     started = call.get("started_at")
     if not started:
         return False
@@ -49,8 +42,6 @@ def view(row, db=None, *, include_presentation=True):
     seen = datetime.fromisoformat(state["last_heartbeat_at"].replace("Z", "+00:00"))
     age = max(0, (current - seen).total_seconds())
     grace = GRACE_SECONDS.get(state["status"])
-    # bound(..., heartbeat=True) pulses while Nexus processes an MCP call.
-    # An unmatched start receipt without that pulse is not a live worker.
     stale = state["status"] in ACTIVE and grace is not None and age > grace
     in_flight, unconfirmed = [], []
     for call in state.get("active_calls", {}).values():
@@ -73,8 +64,6 @@ def view(row, db=None, *, include_presentation=True):
     runtime_status = (task_lifecycle if task_lifecycle in {"ended", "paused", "not_started"}
                       else "waiting_agent" if stale and state["source"] == "external_agent" else status)
     from mino_nexus.contract.agent_startup import startup_protocol
-    # Startup announcement is no longer a hard gate blocking the first business tool call.
-    # startup_delivered remains accepted and recorded for backward compatibility.
     requires_startup = False
     return {**state, "presentation": presentation, "task_id": row.task_id, "project_id": row.project_id, "revision": row.revision,
             "board_url": board_url, "board_url_source": config['source'],
@@ -100,11 +89,6 @@ def view(row, db=None, *, include_presentation=True):
 
 
 def _design_not_required(db, owner, state, phase):
-    """A linked, sealed workflow with every script implemented turns analysis into a rerun.
-
-    Phase reporting is only a declaration; the workflow's own next_actions decide
-    whether design work is really pending for any unit.
-    """
     if phase not in {"analysis", "case_design", "authoring"}:
         return ""
     if phase == "authoring" and state.get("intent") == "full":
@@ -159,7 +143,6 @@ def _append(db, row, event_id, payload, timestamp):
 
 
 def _activity_payload_matches(previous, payload):
-    # Older phase events included a server-generated dependency graph in the receipt.
     return (previous is not None and
             {k: v for k, v in previous.payload.items() if k != 'activity_dependencies'} == payload)
 
@@ -232,9 +215,6 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
             else:
                 if plan is not None and row.state.get("activity_plan") != plan:
                     stored = row.state.get("activity_plan") or []
-                    # An execute_only re-registration may narrow a legacy plan by
-                    # dropping the design stages it no longer performs. Any other
-                    # difference still conflicts: the plan is otherwise immutable.
                     if not (intent == "execute_only" and stored
                             and plan == [step for step in stored if step not in {"analysis", "case_design", "authoring"}]):
                         raise ValueError("Agent task activity plan differs")
@@ -243,16 +223,11 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
                     row.updated_at = timestamp
                 if graph is not None and row.state.get("activity_dependencies") != graph:
                     raise ValueError("Agent task activity dependencies differ")
-                # Intent only tightens. A task registered as execute_only never
-                # re-enters design, so a later start call cannot widen it.
                 if intent == "execute_only" and row.state.get("intent") != "execute_only":
                     row.state = {**row.state, "intent": "execute_only"}
                     row.revision += 1
                     row.updated_at = timestamp
                 if intent == "execute_only" and row.state.get("phase") in {"analysis", "case_design", "authoring"}:
-                    # The design position of a legacy task is no longer true once
-                    # the task is execute_only; its action text described the
-                    # dropped work, so clear it rather than replay it as history.
                     steps = row.state.get("activity_plan") or [""]
                     row.state = {**row.state, "phase": steps[0],
                                  "current_action": "", "next_action": ""}
@@ -273,7 +248,6 @@ def create(owner, task_id, title, project_id="", source="external_agent", scope=
             'created_at': row.state['started_at'], 'task_record_exists': True,
             'project_bound': bool(row.project_id), 'new_task_created': created,
             'execution_or_verdict_proven': False}}
-    # Inventory uses separate readers and the node registry; never hold the registration writer.
     return _attach_readiness(owner, receipt, bool(include_readiness))
 
 
@@ -830,11 +804,10 @@ def tool_begin(owner, task_id, call_id, name, label, *, allow_paused=False, args
             if row.state["status"] == "paused" and not bound_stop:
                 raise PausedBeforeTool("agent_task_stop_target_not_bound")
             if name == "debug.case.close" and (args or {}).get("review_unknown", False) is not False:
-                bound_stop = False  # Explicit review can authorize resource reuse; it is not just a stop.
+                bound_stop = False
         if row.state["status"] == "paused" and not (allow_paused or bound_stop):
             raise PausedBeforeTool("agent_task_paused")
         state = deepcopy(row.state)
-        # A full board must still have admission for original stop requests.
         if len(state["active_calls"]) >= _ACTIVE_CALL_LIMIT + (_STOP_CALL_RESERVE if bound_stop else 0):
             raise ValueError("Agent active call limit reached")
         _append(db, row, call_id + ":start", {"kind": "tool_started", "tool": name, "call_id": call_id, "summary": label}, timestamp)
@@ -846,7 +819,6 @@ def tool_begin(owner, task_id, call_id, name, label, *, allow_paused=False, args
 
 
 def retire_server_calls():
-    """Clear dead server-local call slots, recording uncertainty instead of success."""
     timestamp = now()
     with session_scope() as db:
         db.execute(sql("BEGIN IMMEDIATE"))

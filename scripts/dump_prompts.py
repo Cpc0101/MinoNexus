@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""从 llm_jobs 表导出 job 配置到指定目录。"""
 from __future__ import annotations
 
 import json

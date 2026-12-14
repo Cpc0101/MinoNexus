@@ -1,4 +1,3 @@
-"""Shared persisted capability contract for catalog writes and reads."""
 def validate_capability_payload(payload, *, platforms, lifecycle):
     from mino_nexus.core.platform_contract import platform_set
     from mino_nexus.catalog.tool_schema import params_schema_for

@@ -1,4 +1,3 @@
-"""Exercise pure projections; no production database or device access."""
 import copy
 import sys
 from pathlib import Path

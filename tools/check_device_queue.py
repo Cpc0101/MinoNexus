@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise durable device admission and the real Nexus workers with synthetic devices."""
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -152,7 +151,6 @@ def main():
             isolated = submit("request-isolated", ["A"])
             assert isolated["waiting_resources"][0]["reason_code"] == "resource_isolated"
             assert not any(rid == isolated["task_id"] for rid, _, _ in marks)
-            # Emulate the committed result of the separate stop-evidence transaction.
             with session_scope() as db:
                 fence = db.get(ExecutionResource, "device:A")
                 fence.state, fence.epoch = "released", 2

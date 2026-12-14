@@ -1,4 +1,3 @@
-"""Two independent Scout processes, actual report RPC routing, render, download and reconnect."""
 from __future__ import annotations
 import argparse
 from dataclasses import asdict
@@ -44,7 +43,6 @@ class Peer:
         from mino_nexus.core import protocol as P
         with self.lock:
             self.calls.append((request.capability_id, dict(request.params)))
-            # Serialize the real protocol shape across the process boundary.
             wire = json.loads(json.dumps(asdict(request)))
             self.child.stdin.write(json.dumps({'capability': wire['capability_id'], 'params': wire['params']}) + '\n')
             self.child.stdin.flush()
@@ -98,7 +96,6 @@ def main(renderer, html_output=None):
                         registry._nodes[node] = NodeSession(node_id=node, owner_user_id='report-owner', send=peer.send)
                     db.add(run_store._run_row({'run_id': 'multi-report', 'owner_user_id': 'report-owner', 'app_id': 'fixture',
                         'status': 'done', 'platform': 'web', 'cases': cases}))
-                # Original source node unavailable: represent that instance as broken, not server-side PASS.
                 registry._nodes['two'].send = None
                 partial = reports.generate('multi-report')
                 assert partial['source_count'] == 1 and partial['missing_units'] == ['u-two']
@@ -126,7 +123,6 @@ def main(renderer, html_output=None):
                     assert {next(label['value'] for label in result['labels'] if label['name'] == 'executionUnitId') for result in results} == {'u-one', 'u-two'}
                     assert b'never-store-response-secret' not in b''.join(bundle.read(name) for name in bundle.namelist() if name.endswith('.json'))
                     assert len(bundle.read('index.html')) > 100000
-                # Full report remains immutable while the original evidence node disconnects again.
                 registry._nodes['two'].send = None
                 assert reports.generate('multi-report')['report_id'] == complete['report_id']
                 registry._nodes['one'].send = None
@@ -144,14 +140,12 @@ def main(renderer, html_output=None):
                 else: raise AssertionError('wrong file receipt accepted')
                 peers[0].fault = ''
                 for fault, code in [('file', 'report_source_contract_invalid'), ('stage', 'report_stage_contract_invalid'), ('manifest', 'report_manifest_invalid')]:
-                    # A source outage changes report binding and exercises the full generation path.
                     registry._nodes['two'].send = None
                     peers[0].fault = fault
                     try: reports.generate('multi-report')
                     except ValueError as exc: assert str(exc) == code, str(exc)
                     else: raise AssertionError('invalid ' + fault + ' receipt accepted')
                 peers[0].fault = ''; registry._nodes['two'].send = peers[1].send
-                # Durability check: clear in-memory task cache, then download via the persisted anchor.
                 run_store._LIVE.clear()
                 assert run_store.get('multi-report')['allure_report'] == complete
                 rendered_html = b''.join(reports.read('multi-report', 'index.html')[1])

@@ -1,4 +1,3 @@
-"""从 mino_nexus/prompts/ 加载 prompt。文件 + git 是唯一真源。"""
 from __future__ import annotations
 
 import hashlib
@@ -32,7 +31,6 @@ class Repo:
 
 
 def prompts_dir() -> Path:
-    """开发树和 wheel 都从包内的 prompts/ 读。"""
     located = Path(__file__).resolve().parent.parent / "prompts"
     if located.is_dir():
         return located
@@ -71,7 +69,6 @@ def _entry_files(directory: Path) -> list[Path]:
 
 
 def _max_mtime(root: Path) -> str:
-    # 文件路径与内容一起参与，能检测删除、旧时间戳恢复及非最大 mtime 文件修改。
     return content_sha256(_entry_files(root), root=root)
 
 

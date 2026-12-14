@@ -1,4 +1,3 @@
-"""Paired runtime page localization and independent human labels; no model self-scoring."""
 from copy import deepcopy
 from sqlalchemy import text
 from mino_nexus.core.database import session_scope
@@ -65,7 +64,6 @@ def listing(project_id, app_id, *, platform='', build='', limit=50, offset=0):
         query = db.query(SessionEvent, SessionMeta).join(SessionMeta, SessionEvent.session_id == SessionMeta.session_id).filter(
             SessionMeta.owner_user_id == actor, SessionMeta.app_id == app_id,
             SessionMeta.finished_at.isnot(None), SessionEvent.type == EVENT).order_by(SessionMeta.started_at.desc(), SessionEvent.seq.desc())
-        # Scope filters are enforced in SQL before paging or statistics.
         if platform:
             query = query.filter(SessionEvent.payload['platform'].as_string() == platform)
         if build:
@@ -87,7 +85,6 @@ def listing(project_id, app_id, *, platform='', build='', limit=50, offset=0):
             group['case_ids'].add(item['case_id'])
             for mode in ('baseline', 'reviewed'):
                 prediction = item[mode] or {}
-                # Ambiguous and abstaining recognizers cannot be counted as correct labels.
                 if prediction.get('ambiguous') or str(prediction.get('chosen') or '') != item['expected_state_id']:
                     group[mode + '_errors'] += 1
         summaries = []

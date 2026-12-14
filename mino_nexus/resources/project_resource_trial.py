@@ -1,4 +1,3 @@
-"""Studio 试筛：Claim + 选号 + 机态缺口。"""
 from __future__ import annotations
 
 from typing import Any

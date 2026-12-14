@@ -1,16 +1,3 @@
-"""页面入口档案：从运行观察/用例/常识得到的「怎么进入某一页」。
-
-设计稿：docs/架构/V8/页面入口图谱与可达性调度-20261026.md
-
-和 `nav_fsm_edges` 的分工：
-- `nav_fsm_edges` 是已发布的路线图合同，运行时规划最短路；
-- `nav_page_entries` 是入口证据/工作集，允许来自未跑过的用例、只成功过一次的
-  跳转、通用常识。它不是第二份页面目录，`target_state_id` 仍指向
-  `nav_fsm_states.state_id`。
-
-本版按产品要求**不做人工审核**：抽取后直接 `active` 可用；失败只降置信度/
-标 stale，不需要审批。也没有导入导出接口。
-"""
 from __future__ import annotations
 
 from sqlalchemy import (
@@ -49,7 +36,6 @@ class NavPageEntry(Base):
     app_id = Column(String, index=True, nullable=False, default="")
     project_id = Column(String, index=True, nullable=False, default="")
 
-    # 空 from 表示任意页（deeplink/冷启动/常识入口）；空 target 表示只记了目标名。
     from_state_id = Column(String, nullable=False, default="")
     target_state_id = Column(String, nullable=False, default="")
     target_label = Column(String, nullable=False, default="")
@@ -57,14 +43,12 @@ class NavPageEntry(Base):
     platform = Column(String, nullable=False, default="")
     build_scope = Column(String, nullable=False, default="")
     source_kind = Column(String, nullable=False, default="case")
-    # active / stale / rejected。没有 candidate/published 的人工闸门。
     status = Column(String, nullable=False, default="active")
     confidence = Column(Float, nullable=False, default=0.5)
 
     trigger = Column(JSON, nullable=False, default=dict)
     preconditions = Column(JSON, nullable=False, default=dict)
     expect = Column(JSON, nullable=False, default=dict)
-    # 目标页的 DOM 结构指纹（v2）。用例推导可能为空，采集/到达后自动补。
     fingerprint = Column(JSON, nullable=False, default=dict)
 
     success_count = Column(Integer, nullable=False, default=0)
@@ -119,7 +103,6 @@ class NavPageGap(Base):
     target_state_id = Column(String, nullable=False, default="")
     from_state_id = Column(String, nullable=False, default="")
     platform = Column(String, nullable=False, default="")
-    # target_only / no_entry / trigger_not_visible / arrival_mismatch / fingerprint_drift
     kind = Column(String, nullable=False, default="no_entry")
     status = Column(String, nullable=False, default="open")
     detail = Column(Text, nullable=False, default="")

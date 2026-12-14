@@ -1,4 +1,3 @@
-"""Durable, attempt-scoped verification holds for Scout receipts."""
 from __future__ import annotations
 
 import time
@@ -31,7 +30,6 @@ def fences(db, receipt):
 
 
 def note(snapshot, *, reason=""):
-    """Start on an observed history gap, then escalate by its original deadline."""
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(ScoutRecord, snapshot["session_id"])
@@ -43,12 +41,10 @@ def note(snapshot, *, reason=""):
         if context.get("scoped_store") and (not context.get("record_store_id")
                 or not (row.summary_version > 0 or fence.get("outstanding") is True)):
             return False
-        # Legacy admissions have no durable never-submitted fence. A missing
-        # record cannot authorize replay or imply that cancellation succeeded.
         now = time.time()
         previous = active(context)
         if reason and (row.summary_version != snapshot["summary_version"] or row.updated_at != snapshot["updated_at"]):
-            return False  # A later receipt beat the negative lookup to durable storage.
+            return False
         if not previous and not reason:
             return False
         state = dict(previous or {"state": "verifying", "started_at": now, "deadline_at": now + VERIFY_SECONDS})
@@ -67,7 +63,6 @@ def note(snapshot, *, reason=""):
 
 
 def confirm(db, receipt, summary, *, terminal):
-    """Clear only this verification hold; actual unknown writes stay isolated."""
     context = receipt.context or {}
     verification = active(context)
     if not verification:

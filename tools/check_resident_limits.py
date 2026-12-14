@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Synthetic concurrency and retention checks with an isolated Nexus database."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -168,7 +167,6 @@ def check_run_cache():
         assert run_store.get("history-89")["fixture_payload"] == "snapshot-89"
         assert run_store.get("history-large")["cases"][0]["engine_steps"] == [
             {"thumb": "/static/fixture.png"}, {"thumb": ""}]
-        # Simulate a cold cache/restart without changing the committed scope.
         with run_store._LOCK:
             run_store._LIVE.clear()
         active = run_store.running_index()

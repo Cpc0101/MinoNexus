@@ -1,9 +1,3 @@
-"""SQLite 迁移。新表只补不改；已下线的 trace / baseline / 用例评审表会删除。
-
-页面入口层（nav_page_*）和用例页面引用（nav_case_*）各一组新表。
-迁移在严格 schema 校验之前执行；迁移失败必须直接拒绝启动，
-不能带着半套表继续跑。
-"""
 from __future__ import annotations
 
 from sqlalchemy import inspect
@@ -48,8 +42,6 @@ QUALITY_TABLES = ('product_features', 'project_requirements', 'requirement_revis
     'quality_context_packs', 'quality_context_reads', 'quality_evaluations', 'workflow_reports', 'workflow_wakes', 'workflow_sheet_writebacks', 'task_sheet_results',
     'quality_standards', 'quality_standard_defaults', 'quality_artifacts', 'native_deliveries')
 
-# Additive tables must include every table introduced after the deployed baseline.
-# Existing databases repair them in place before strict schema validation.
 ADDITIVE_TABLES = NAV_ENTRY_TABLES + NAV_CASE_TABLES + CASE_SCRIPT_TABLES + OAUTH_TABLES + ("scout_record_index", "project_members", "agent_workflows", "agent_tasks", "agent_task_events") + ACCOUNT_DATA_TABLES + WEB_AUTH_TABLES + ASSET_TABLES + DEFECT_TABLES + QUALITY_TABLES + RECONCILIATION_TABLES
 
 RETIRED_TABLES = (
@@ -64,7 +56,6 @@ def _user_version(conn) -> int:
 
 
 def _backup_before_account_scope(engine: Engine) -> None:
-    """追加账号字段前生成 SQLite 一致备份，不覆盖历史备份。"""
     database = engine.url.database
     if not database or database == ":memory:":
         return
@@ -92,7 +83,6 @@ def _backup_before_account_scope(engine: Engine) -> None:
 
 
 def apply_additive_migrations(engine: Engine, metadata) -> None:
-    """把旧库补到当前版本。新表只创建；已下线表直接删除。"""
     _backup_before_account_scope(engine)
     with engine.begin() as conn:
         version = _user_version(conn)
@@ -110,7 +100,6 @@ def apply_additive_migrations(engine: Engine, metadata) -> None:
                 columns = {column["name"] for column in inspect(conn).get_columns("assistant_notification_delivery")}
                 if "plan_hash" not in columns:
                     conn.exec_driver_sql("ALTER TABLE assistant_notification_delivery ADD COLUMN plan_hash VARCHAR NOT NULL DEFAULT ''")
-                    # The old pending state did not distinguish an expired claim from an interrupted send.
                     conn.exec_driver_sql("UPDATE assistant_notification_delivery SET state='uncertain', "
                                          "last_error='legacy_delivery_outcome_unknown', lease_until=0, lease_token='' "
                                          "WHERE state='pending' AND coalesce(attempts, 0)>0")
@@ -145,8 +134,6 @@ def apply_additive_migrations(engine: Engine, metadata) -> None:
                 )
             conn.exec_driver_sql(f"PRAGMA user_version = {SCHEMA_VERSION}")
             version = SCHEMA_VERSION
-        # Same-generation databases may lack additive tables; newer generations
-        # are rejected above rather than downgraded or stripped of new data.
         for name in ASSET_TABLES + DEFECT_TABLES + QUALITY_TABLES + RECONCILIATION_TABLES + ("oauth_refresh_rotations",):
             metadata.tables[name].create(bind=conn, checkfirst=True)
         missing = [name for name in ADDITIVE_TABLES if name not in inspect(conn).get_table_names()]

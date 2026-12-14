@@ -1,8 +1,3 @@
-"""FastAPI 应用。
-
-UI（Console / Studio）只打这里。Scout 走 `WS /node`。
-登录与运行态的契约见 `docs/接口/HTTP.md`。`/debug/*` 仍是脚手架。
-"""
 from __future__ import annotations
 
 import asyncio
@@ -67,8 +62,6 @@ async def lifespan(app: FastAPI):
     from mino_nexus.core.mdns import configure_proxy_bypass, register_beacon, unregister_beacon
     from mino_nexus.core.platform_runtime import file_lock
 
-    # A cancelled await does not kill its worker. Keep the OS lock until process
-    # exit so a successor cannot retire claims while an old worker still runs.
     ownership = file_lock(data_dir() / ".nexus-server.lock", blocking=False)
     try:
         ownership.__enter__()
@@ -148,8 +141,6 @@ async def lifespan(app: FastAPI):
         while True:
             try:
                 await asyncio.to_thread(expire_runs)
-                # Reclaim expired terminal holdings with persisted stop proofs
-                # before fetching slower missing evidence from Scout.
                 await asyncio.to_thread(reap_expired_account_leases)
                 await asyncio.to_thread(repair_terminal_resources)
                 from mino_nexus.loop.workflow_wakes import tick
@@ -195,13 +186,6 @@ async def lifespan(app: FastAPI):
             SLog.w(TAG, f"SQLite WAL checkpoint deferred: {type(exc).__name__}")
 
 
-# ---------------- 请求模型 ----------------
-# 必须**模块级**定义。本文件有 `from __future__ import annotations`，函数注解是字符串，
-# FastAPI 拿模块 globals 去 eval —— 定义在 create_app() 内部会 NameError，
-# 整个服务起不来。
-# 别再挪回函数里。
-
-
 class ObserveBody(BaseModel):
     sn: str
     kind: str = "screenshot"
@@ -217,8 +201,6 @@ class ExecuteBody(BaseModel):
     expected_executor: str = ""
     fallback_executors: list[str] = []
     step_idx: int = 1
-    # 每次调用换一个 run_id：Scout 对 (run_id, step_idx) 做幂等，
-    # 固定值会让第二次起全部命中缓存、回上一次的结果。
     run_id: str = ""
 
 
@@ -291,7 +273,6 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     def health() -> dict[str, Any]:
-        """无 Scout 也必须能起、能答（ARCHITECTURE.md §6）。"""
         cat = catalog.health_summary()
         nodes = get_registry().nodes()
         return {
@@ -310,16 +291,11 @@ def create_app() -> FastAPI:
 
     @app.get("/devices")
     def devices(sess: dict = Depends(current_session)) -> dict[str, Any]:
-        """连通性来自 Scout 上报，不是 Nexus 自己探的（CLAUDE.md §6）。"""
         from mino_nexus.resources.ui_devices import ui_devices
         return {"devices": ui_devices()}
 
     @app.get("/capabilities")
     def capabilities(sn: str = "", sess: dict = Depends(current_session)) -> dict[str, Any]:
-        """能力菜单 = Nexus 目录 ∩ 该节点上报的 executor。
-
-        不带 sn 时返回目录全集；带 sn 时返回这台设备实际能干什么。
-        """
         caps = catalog.list_capabilities()
         if not sn:
             return {
@@ -350,7 +326,6 @@ def create_app() -> FastAPI:
             "catalog_total": len(caps),
         }
 
-    # ---------------- 调试脚手架 ----------------
 
     @app.post("/debug/observe")
     async def debug_observe(body: ObserveBody) -> dict[str, Any]:

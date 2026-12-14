@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Production queue and lease transactions with a synthetic execution boundary."""
 import os
 from pathlib import Path
 import sys
@@ -102,7 +101,7 @@ def main():
                 assert db.get(DeviceReservation, "device:A") is None
             queued = start("waiting")
             independent = run_store.put(doc("independent", "other"))
-            assert independent["status"] == "queued"   # The device is not held until the bundle commits.
+            assert independent["status"] == "queued"
             join(start("independent"))
             assert [event[0] for event in seen] == ["independent"]
             assert clear_leases_for_run(project, "original-holder") == 1

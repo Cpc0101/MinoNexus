@@ -1,16 +1,3 @@
-"""Settle runs whose Scout worker generation is demonstrably gone.
-
-A debug run keeps its device and account leases forever when the Scout process
-that owned its record dies: no terminal record is ever written, so no
-projection can settle the run. Lease TTL expiry is deliberately not treated as
-proof anywhere else, so expiry alone must not settle it either.
-
-The only safe evidence is a reachable node whose current ``scout_process_generation``
-differs from the generation stamped on the record. That says the process holding
-the attempt is gone; it says nothing about business data, so a run that still has
-unresolved write actions keeps its isolation and only the stop-proof path can
-release it.
-"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -28,7 +15,6 @@ def _epoch(value: Any) -> float:
 
 
 def retired_records(doc: dict[str, Any] | None) -> tuple[list[dict[str, Any]], str]:
-    """Return (retired non-terminal records, reason). An empty list means no proof."""
     from mino_nexus.resources import scout_record_store as records
     from mino_nexus.resources.node_registry import get_registry
 
@@ -39,8 +25,6 @@ def retired_records(doc: dict[str, Any] | None) -> tuple[list[dict[str, Any]], s
     rows = [row for row in all_rows if row.get("status") not in records.TERMINAL]
     if not all_rows:
         return [], "no_live_record"
-    # A worker can finish writing its terminal record right after the run doc was
-    # read; the projection then never fires and the run stays "running".
     if not rows:
         return [], "records_terminal"
     now = datetime.now(timezone.utc).timestamp()
@@ -84,7 +68,6 @@ def retired_records(doc: dict[str, Any] | None) -> tuple[list[dict[str, Any]], s
 
 
 def settle_terminal(task_id: str) -> dict[str, Any]:
-    """Settle a live run whose Scout records are all terminal already."""
     from mino_nexus.casework import run_store
     from mino_nexus.casework.run_write_safety import protected
     from mino_nexus.resources import scout_record_store as records
@@ -97,9 +80,6 @@ def settle_terminal(task_id: str) -> dict[str, Any]:
     rows = records.for_task(task_id)
     if not rows or any(row.get("status") not in records.TERMINAL for row in rows):
         return {"task_id": task_id, "finalized": False, "reason_code": "records_still_open"}
-    # A sealed summary is Scout's own durable final word. A terminal row that was
-    # never sealed (retired worker, or a record closed after its worker died) has no
-    # stop proof that can ever arrive, so it must not be settled on that evidence.
     unsealed = [str(row.get("session_id") or "") for row in rows
                 if (row.get("summary") or {}).get("sealed") is not True]
     if unsealed:
@@ -124,7 +104,6 @@ def settle_terminal(task_id: str) -> dict[str, Any]:
 
 
 def finalize(task_id: str, retired: list[dict[str, Any]]) -> dict[str, Any]:
-    """Mark a proven-dead run terminal and settle whatever can be settled."""
     from mino_nexus.casework import run_store
     from mino_nexus.casework.run_write_safety import protected, unresolved
     from mino_nexus.resources import scout_record_store as records

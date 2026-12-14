@@ -1,4 +1,3 @@
-"""Cooperative yield and lease checks shared by bounded execution pulses."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -7,7 +6,7 @@ GROUPS_PER_PULSE = 4
 
 
 class ExecutionYield(BaseException):
-    """Unwind a pulse without turning a wait or retired claim into a case failure."""
+    pass
 
 
 @contextmanager

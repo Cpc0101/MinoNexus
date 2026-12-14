@@ -1,14 +1,3 @@
-"""Scout 节点接入：`WS /node`。
-
-与上游 MiniOrangeServer 的关系：上游 `server/websocket/device_manager.py`（1,623 行）
-同时干三件事 —— UI observers 广播、ClawNode 连接管理、adb 通道分叉。拆分后：
-  - UI observers 广播        → `mino_nexus/api/ws/observers.py`
-  - ClawNode 连接管理        → **MinoScout** 的 `clawnode/`
-  - **Scout 节点接入 → 本文件**（新写）
-
-这一层只做搬运：收帧 → 交 NodeRegistry / 唤醒等待者；发帧 → 等应答。
-选路与业务在 `loop/router_proxy.py`。
-"""
 from __future__ import annotations
 
 import asyncio
@@ -41,7 +30,6 @@ MAX_PENDING_REQUESTS = 256
 LATE_RECEIPT_WINDOW_SEC = 900
 MAX_LATE_IDENTITIES = 512
 
-# 协议 §1
 MAX_FRAME_BYTES = 32 * 1024 * 1024
 MAX_PENDING_HEARTBEAT_DEVICES = 4096
 MAX_PENDING_DEVICE_BYTES = MAX_FRAME_BYTES
@@ -60,7 +48,6 @@ def _now_iso() -> str:
 
 
 class _HeartbeatBatch:
-    """One generation's latest snapshot and the last complete manifest for each changed SN."""
 
     def __init__(self, binding: dict):
         self.binding = binding
@@ -69,8 +56,6 @@ class _HeartbeatBatch:
         self.device_bytes = 0
 
     def add(self, incoming: P.Heartbeat) -> None:
-        # Enforce the identity constraint before folding; duplicates within a wire
-        # frame are invalid, while a later frame may legitimately update that SN.
         seen = set()
         for device in incoming.device_delta:
             if not isinstance(device.sn, str) or not device.sn or device.sn in seen:
@@ -100,7 +85,6 @@ class _HeartbeatBatch:
 
 
 class NodeConnection:
-    """一条 Scout 连接。负责编解码、请求-应答配对、超时。"""
 
     def __init__(self, ws: Any):
         self.ws = ws
@@ -121,7 +105,6 @@ class NodeConnection:
         self._pending_heartbeat: _HeartbeatBatch | None = None
         self._closed = False
 
-    # ---------------- 对外：发请求等应答 ----------------
 
     @property
     def ready_for_requests(self) -> bool:
@@ -134,11 +117,6 @@ class NodeConnection:
         *,
         timeout: float = 30.0,
     ) -> Optional[P.Result]:
-        """发一条 N→S 请求并等它的 RESULT。超时返回 None。
-
-        协议 §6：调用方（RouterProxy）负责按同一 `(run_id, step_idx)` 重发一次；
-        agent 可重取；V5 正编号写请求禁止网络重发，丢结果按 effect_unknown 终结。
-        """
         if self._closed or not math.isfinite(timeout) or timeout <= 0:
             return None
         if self._registering:
@@ -174,7 +152,6 @@ class NodeConnection:
                 identity["action_ref"] = deepcopy(payload.params.get("action_ref"))
             self._request_identities[env.msg_id] = identity
         try:
-            # One budget covers socket backpressure and the response wait.
             async with asyncio.timeout(timeout):
                 await self._writer.send(json.dumps(P.dumps(env), ensure_ascii=False), current=self._is_current)
                 return await fut
@@ -197,7 +174,6 @@ class NodeConnection:
                 self._request_identities.pop(env.msg_id, None)
 
     def _retain_late_identity(self, receipt_id):
-        # End of waiting, not original send time, starts the reconciliation window.
         identity = self._request_identities.pop(receipt_id, None)
         if identity is not None:
             now = time.monotonic()
@@ -225,7 +201,6 @@ class NodeConnection:
         finally:
             self._reconciling.discard(receipt_id)
 
-    # ---------------- 收帧 ----------------
 
     async def on_text(self, raw: str) -> None:
         try:
@@ -235,7 +210,6 @@ class NodeConnection:
             await self.close_transport(code=1008, reason="protocol_version_unsupported")
             return
         except P.UnknownMessageType as exc:
-            # 协议 §7：未知 type 记 warn 并忽略，不可关连接
             SLog.w(TAG, f"[{self.node_id}] 未知消息类型 {exc}，忽略（协议 §7）")
             return
         except Exception as exc:
@@ -250,12 +224,9 @@ class NodeConnection:
             if live is None or live.send != self.request:
                 await self.close_transport(code=1008, reason="节点会话已失效")
                 return
-            # 任意已验证的上行帧都证明连接还活着。Scout 的心跳线程可能被设备
-            # 探测拖慢，但 RESULT / 框架事件仍在流动，不能因此判节点离线。
             if env.type is not P.MsgType.HEARTBEAT:
                 get_registry().note_seen(self.node_id, send=self.request)
 
-        # RESULT 是应答，交给等待者
         if env.type is P.MsgType.RESULT:
             receipt_id = env.reply_to or ""
             identity = self._request_identities.get(receipt_id) or self._expired_requests.get(receipt_id)
@@ -264,7 +235,6 @@ class NodeConnection:
                 return
             fut = self._waiters.get(receipt_id)
             if fut is None or fut.cancelled():
-                # A cancelled future may be observed before request()'s finally runs.
                 self._retain_late_identity(receipt_id)
                 late = self._expired_requests.get(receipt_id)
                 if late is not None and late["expires"] >= time.monotonic() and receipt_id not in self._reconciling:
@@ -302,8 +272,6 @@ class NodeConnection:
             if incoming.node_id != self.node_id:
                 return
             binding = self._binding(live)
-            # Check each wire frame *before* merging it. Otherwise a later valid
-            # epoch could inadvertently authenticate an older frame's device delta.
             for reported, expected in ((incoming.node_connection_generation, binding["connection_generation"]),
                                        (incoming.scout_process_generation, binding["process_generation"])):
                 if (reported and reported != expected) or (incoming.execution_binding_version == 1 and not reported):
@@ -316,9 +284,6 @@ class NodeConnection:
             if type(incoming.executor_snapshot_version) is not int or incoming.executor_snapshot_version != 1 or incoming.executors is None:
                 await self.close_transport(code=1008, reason="executor_snapshot_version_required")
                 return
-            # Validate the capability declaration from each original frame, not
-            # one synthesized from an older revision and a newer executor list.
-            # Device identities have a separate count/byte budget in the batch.
             from mino_nexus.core.platform_contract import PlatformContractError, validate_platform_announcement
             try:
                 validate_platform_announcement(dataclasses.replace(incoming, device_delta=[]), fallback_host=live.host)
@@ -334,8 +299,6 @@ class NodeConnection:
             try:
                 self._pending_heartbeat.add(incoming)
             except OverflowError:
-                # REGISTER after reconnect supplies a full manifest. Never silently
-                # evict a tombstone and leave an unplugged device routable.
                 await self.close_transport(code=1013, reason="device_delta_capacity_reregister")
                 return
             except ValueError:
@@ -347,7 +310,6 @@ class NodeConnection:
                 self._heartbeat_task.add_done_callback(self._worker_done)
             return
         elif env.type is P.MsgType.EXECUTE:
-            # Callbacks may issue RPCs back to this socket; RESULT must keep flowing.
             if len(self._inbound_tasks) >= 64 or len(self._callback_workers) >= 64:
                 req = env.payload
                 await self._reply_result(env, P.Result(
@@ -392,7 +354,6 @@ class NodeConnection:
                 SLog.w(TAG, f"[{binding['node_id']}] heartbeat persistence pending; receive pump remains active")
                 from mino_nexus.core.bounded_workers import log_default_worker_stacks
                 log_default_worker_stacks()
-                # Keep at most one unfinished heartbeat worker per connection.
                 revoked.set()
                 try:
                     await asyncio.shield(worker)
@@ -475,7 +436,6 @@ class NodeConnection:
         except Exception as exc:
             SLog.e(TAG, f"[{binding['node_id']}] inbound request={env.msg_id} failed: {type(exc).__name__}")
         finally:
-            # Canceling the await does not stop a Python thread or release its resources.
             revoked.set()
 
     def _handle_inbound(self, env: P.Envelope, node_id: str) -> P.Result:
@@ -498,7 +458,6 @@ class NodeConnection:
             )
         outcome = get_registry().node_event(req, node_id=node_id)
         if not outcome.handled:
-            # 收到但没处理必须说清楚，不能回 PASS 让 Scout 以为事件已被消费。
             reason = outcome.reason or f"Nexus 未处理 {cap}"
             SLog.w(TAG, f"[{node_id}] 拒绝 {cap}：{reason}")
             return P.Result(
@@ -596,8 +555,6 @@ class NodeConnection:
             owner_user_id=owner_user_id,
             node_connection_generation=session.node_connection_generation,
         ))
-        # Report recovery is best-effort. A local report index failure must never
-        # tear down the live node WebSocket and interrupt every in-flight run.
         try:
             from mino_nexus.loop.allure_reports import recover_for_node
             recover_for_node(assigned, owner_user_id)
@@ -617,8 +574,6 @@ class NodeConnection:
             type=P.MsgType.REGISTERED, msg_id=_msg_id(), ts=_now_iso(),
             payload=payload, reply_to=req_env.msg_id,
         )
-        # A rejected applicant was never the registry's current connection. Send
-        # its negative ACK on its own socket; all positive ACKs stay epoch-fenced.
         current = self._is_current if payload.accepted else None
         await self._writer.send(json.dumps(P.dumps(env), ensure_ascii=False), current=current)
 
@@ -657,7 +612,7 @@ class NodeConnection:
             from mino_nexus.core.wait_signals import signals
             signals.publish(("node", self.node_id))
         if replaced:
-            return  # The registry already published the successor.
+            return
         if loop is None:
             self._disconnect()
         else:
@@ -677,13 +632,7 @@ class NodeConnection:
                 SLog.w(TAG, f"[{self.node_id}] close drain pending={len(unfinished)}; worker stop unconfirmed")
 
 
-# ---------------- FastAPI 路由 ----------------
-
-
 def register_routes(app: Any) -> None:
-    # 注意：WebSocket 必须**模块级** import。本文件用了
-    # `from __future__ import annotations`，注解是字符串，FastAPI 会拿模块 globals
-    # 去 eval —— 函数内 import 会让它 NameError（踩过一次）。
     @app.websocket("/node")
     async def node_endpoint(ws: WebSocket) -> None:  # pragma: no cover - 需要真连接
         await ws.accept()

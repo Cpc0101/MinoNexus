@@ -1,4 +1,3 @@
-"""设备锁屏密码。明文落盘，跟 SMTP 一样，不另做加密。"""
 from __future__ import annotations
 
 from typing import Any

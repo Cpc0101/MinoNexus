@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline task projection contracts. Compare the printed digest to --legacy-root <old checkout>."""
 from __future__ import annotations
 
 import argparse

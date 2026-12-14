@@ -1,30 +1,3 @@
-"""函数可能「掉出末尾」返回 None 的静态检查（只读）。
-
-`check_globals` 管没导入的名字，`check_calls` 管参数对不上，这个管第三种：
-**函数声明了自己返回什么，但某条路径走到最后没有 return** —— 调用方拿到 None，
-再取属性就是 `AttributeError: 'NoneType' object has no attribute ...`。
-
-2026-10-22 的 `apply_turn_prior` 就是这样：末尾那句 `return PriorFlow(cont=True)`
-被误缩进进了 `if input_guard == "reask":` 分支，正常路径掉出函数返回 None，
-调用方 `_prior.leave` 直接崩，而静态检查全绿、编译也全绿。
-
-判定方式（保守）：
-
-- 只检查有返回注解、且注解不是 `None` / `Optional[...]` / `... | None` 的函数；
-- 从函数体最后一条语句往回看，如果它（以及嵌套的 if/else 两边）都以
-  `return` / `raise` / `while True` / `sys.exit` 结束，就不算；
-- 否则报「可能掉出末尾」。
-
-故意不做的判断：`try/finally` 里 return 的复杂情形、生成器、`yield`。
-这些不猜，宁可不报。
-
-用法：
-
-    python3 tools/check_returns.py          # 有问题 exit 1
-    python3 tools/check_returns.py -v       # 打印扫描规模
-
-只读，不导入目标模块，不执行任何业务代码。
-"""
 from __future__ import annotations
 
 import ast
@@ -50,7 +23,6 @@ def _returns_none_only(annotation: ast.AST | None) -> bool:
 
 
 def _terminates(stmts: list[ast.stmt]) -> bool:
-    """这一串语句执行完是否一定不会继续往下。"""
     for st in reversed(stmts):
         if isinstance(st, (ast.Return, ast.Raise)):
             return True
@@ -78,7 +50,6 @@ def _terminates(stmts: list[ast.stmt]) -> bool:
 
 
 def _protocol_methods(tree: ast.AST) -> set[int]:
-    """找出 Protocol 类里的方法（它们用 `...` 声明形状，没有实现，也就不会掉出末尾）。"""
     out: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
@@ -107,11 +78,11 @@ def scan() -> list[tuple[str, str]]:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             if id(node) in protocol_methods:
-                continue  # Protocol 的 ... 存根永远不会被调用，不按「掉出末尾」报
+                continue
             if _returns_none_only(node.returns):
                 continue
             if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node)):
-                continue  # 生成器：yield 之后返回 None 是正常语义
+                continue
             body = [st for st in node.body if not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant) and isinstance(st.value.value, str))]
             if not body or _terminates(body):
                 continue

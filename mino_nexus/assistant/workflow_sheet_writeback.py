@@ -1,4 +1,3 @@
-"""Historical writeback receipts and pure spreadsheet address helpers; no provider IO."""
 import re
 from mino_nexus.contract.quality import digest
 from mino_nexus.core.database import session_scope
@@ -28,7 +27,6 @@ def receipt_identity(owner, workflow_id, case_id, source_read_id, receipt_set_ha
 
 
 def sync_native_uncertainty(db, owner, state):
-    """Project retained uncertain rows into the frozen native receipt ledger."""
     from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
     from mino_nexus.contract.native_reconciliation import legacy_context
     rows = db.query(WorkflowSheetWriteback).filter_by(

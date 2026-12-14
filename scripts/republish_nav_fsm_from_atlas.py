@@ -1,13 +1,3 @@
-"""一次性：把 published `v1` 从 Atlas 重发一遍，让 `page.sk*` 带着 display_name 落库。
-
-背景见 docs/9月16日-用例执行调用fsmnavigate能力异常.md §0.8：`nav_fsm_states` 以前没有
-meta 列，发布时 display_name / aliases 被丢掉；同时 `v1` 里还留着上一代 `page.tab_*`
-占位节点，与骨骼节点互不连通，`fsm_navigate` 因此只会 BACK。
-
-    python scripts/republish_nav_fsm_from_atlas.py <app_id> [--write]
-
-不带 `--write` 只做对照打印，不落库。
-"""
 from __future__ import annotations
 
 import argparse

@@ -1,4 +1,3 @@
-"""Bounded, read-only applicability gate. No absence inference from an empty/partial tree."""
 from mino_nexus.resources.step_requirements import contract, condition_complete
 
 
@@ -20,8 +19,6 @@ def classify(nodes, observation):
         if ctrl.get('checked') is None or not node_flag(ctrl, 'checked_known'):
             return 'unknown', 'checked_state_unknown'
         return ('satisfied', 'observed_checked_state') if node_flag(ctrl, 'checked') else ('required', 'observed_unchecked_state')
-    # This fact is collected over a complete, visible semantic form, independently
-    # of the compact viewport node list. It does not cover custom/native renderers.
     scope = observation.get('form_controls') or {}
     if (observation.get('truncated') is False and observation.get('missing') == []
             and scope.get('version') == 1 and scope.get('snapshot_id') == snapshot
@@ -61,7 +58,6 @@ def gate(row, state, cursor, ctx, proxy, *, turn_seq, writer=None):
         return finish('blocked', 'applicability_unknown')
     row['condition_last_turn'] = turn_seq
     row['condition_reads'] = int(row.get('condition_reads') or 0) + 1
-    # Clear the previous observation first; capture failure cannot reuse it.
     ctx.nav_hierarchy_nodes = []
     ctx.observation_contract = {}
     try:
@@ -85,8 +81,6 @@ def gate(row, state, cursor, ctx, proxy, *, turn_seq, writer=None):
         'form_controls': observation.get('form_controls') or {},
     }
     visual_proof = {}
-    # 原生自绘控件可能没有 checkable 语义。只对完整观察中唯一显式候选看图，
-    # 正向证明存在与实际状态；截图缺失/不可见仍 unknown，绝不证明不适用。
     if (resolution == 'unknown' and target is not None and observation.get('snapshot_id')
             and observation.get('truncated') is False and observation.get('missing') == []
             and str(getattr(ctx, 'platform', '') or '').lower() in {'android', 'web'}):
@@ -119,8 +113,6 @@ def gate(row, state, cursor, ctx, proxy, *, turn_seq, writer=None):
         return finish('pass', reason, done=True)
     if resolution == 'required':
         row['status'] = 'in_progress'
-        # Applicability is known. The regular bound dispatch must enforce all
-        # current availability/caller/phase rules; no binding is created here.
         write_state(cursor, state)
         if writer:
             writer.append('requirement/condition', {'milestone_id': row['id'], 'resolution': 'required',

@@ -1,4 +1,3 @@
-"""Explicit Web lane retirement; original Scout verdicts remain immutable."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -34,7 +33,6 @@ _PROJECTION_SCAN_NEXT_AT: float = 0.0
 
 
 def request_projection_repair() -> None:
-    """Wake the next terminal projection scan immediately after a failed live projection."""
     global _PROJECTION_SCAN_NEXT_AT
     _PROJECTION_SCAN_NEXT_AT = 0.0
 
@@ -151,9 +149,6 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
             if run_store.task_is_live(doc) or not run.finished_at:
                 raise ValueError("task_still_running")
             indexed = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=actor).all()
-            # Legacy Scout records can carry an empty attempt_id (SQLite permits
-            # multiple NULLs in a unique column). session_id is the primary key and
-            # is the stable identity for comparing the refreshed snapshots.
             snapshots = {row["session_id"]: row for row in rows}
             if len(indexed) != len(snapshots):
                 raise ValueError("resource_resolution_conflict")
@@ -212,7 +207,6 @@ def _commit(task_id: str, actor: str, rows: list[dict], proofs: list[dict], *, r
 
 
 def _action_matches(action: dict, by_attempt: dict[str, dict], sns: set[str]) -> bool:
-    """Bind stop evidence to an action without inventing an attempt for legacy rows."""
     attempt_id = str(action.get("attempt_id") or "")
     if attempt_id:
         row = by_attempt.get(attempt_id)
@@ -225,12 +219,6 @@ def _owns_epoch(resource, indexed) -> bool:
 
 
 def _never_dispatched(resource, indexed, doc) -> bool:
-    """Release only an admission allocation that never reached a Scout worker.
-
-    A crash between the resource transaction and dispatch leaves a durable row
-    without any ScoutRecord. The case must also still be untouched, and no
-    unresolved write may be attributable to the device.
-    """
     from mino_nexus.records.write_state import unresolved
 
     unit_id = str(getattr(resource, "execution_unit_id", "") or "")
@@ -268,7 +256,6 @@ def _never_dispatched_proof(resource) -> dict:
 
 
 def settle_terminal_task(task_id: str, owner: str) -> None:
-    """Atomic compensation including legacy leases left after a terminal projection."""
     from sqlalchemy import text
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.run import AppRegressionRun
@@ -282,7 +269,7 @@ def settle_terminal_task(task_id: str, owner: str) -> None:
             return
         doc = deepcopy(run.payload or {})
         if doc.get("resource_resolution"):
-            return  # Keep the original durable decision and its audit IDs.
+            return
         indexed = db.query(ScoutRecord).filter_by(task_id=task_id, owner_user_id=owner).all()
         if not indexed:
             return
@@ -321,7 +308,6 @@ _PENDING_RECEIPT_CURSOR = ""
 
 
 def repair_orphaned_receipts() -> None:
-    """Reconcile originals even when the coordinator skipped a failed case row."""
     from mino_nexus.platform.identity import execution_user
     from mino_nexus.loop.scout_record_tasks import receive, _project_capacity_wait
     from mino_nexus.loop.scout_record_proxy import _request, RecordReadError
@@ -336,8 +322,6 @@ def repair_orphaned_receipts() -> None:
         _PENDING_RECEIPT_CURSOR = row["session_id"]
         with execution_user(row["owner_user_id"]):
             try:
-                # This path cannot submit or cancel. Concurrent original replies
-                # are serialized by the same durable watermark validation.
                 result = _request(row, "record.status", timeout=2)
                 receive(row["node_id"], result, verified_lookup=True)
             except Exception as exc:
@@ -350,7 +334,6 @@ def repair_orphaned_receipts() -> None:
 
 
 def repair_terminal_resources() -> None:
-    """Settle persisted proofs and recover missing Web stops from the original Scout."""
     global _PROJECTION_SCAN_NEXT_AT
     from mino_nexus.platform.identity import execution_user
     from mino_nexus.loop.scout_record_tasks import project
@@ -382,8 +365,6 @@ def repair_terminal_resources() -> None:
                     f"projection retry session={row['session_id']} version={row['summary_version']}: "
                     f"{type(exc).__name__}({exc}) attempt={attempts} next_retry_sec={int(delay)}",
                 )
-        # Avoid scanning large app_regression_runs JSON payloads every 2s when idle
-        # or when every pending row is already backed off.
         if not projected_any:
             _PROJECTION_SCAN_NEXT_AT = now + _PROJECTION_IDLE_SCAN_SEC
     for row in records.terminal_records_for_settlement():

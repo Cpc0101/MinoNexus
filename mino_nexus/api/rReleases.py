@@ -1,4 +1,3 @@
-"""Scout 安装包：可选代理 GitHub manifest，本机不存二进制。"""
 from __future__ import annotations
 
 import json
@@ -20,7 +19,6 @@ _DEFAULT_MANIFEST = "https://github.com/pengchengluoyi/MinoScout/releases/latest
 
 
 def _ssl_context() -> ssl.SSLContext | None:
-    """框架自带的 Python 往往没有系统根证书，urllib 访问 GitHub 会直接 CERTIFICATE_VERIFY_FAILED。"""
     try:
         import certifi
     except ImportError:
@@ -79,7 +77,6 @@ def _row(item: dict, version: str, os_name: str) -> dict:
 
 
 def pick_item(manifest: dict, os_name: str, arch_name: str) -> dict | None:
-    """Accept items[] , a single-entry object, or a legacy {os:{arch:{}}} map."""
     if not isinstance(manifest, dict):
         return None
     want_os = _norm_os(os_name)
@@ -174,7 +171,6 @@ def scout_meta(
     arch: str = Query("", description="arm64|x64"),
     _sess: dict = Depends(current_session),
 ):
-    """Release 已开但 manifest/安装包未齐时 packaging=true，供 Studio Web 端展示「正在打包」。"""
     manifest_url = _manifest_url()
     repo = _github_repo(manifest_url)
     os_name = _norm_os(os_query) or "darwin"
@@ -226,7 +222,6 @@ def scout_latest(
     arch: str = Query("", description="arm64|x64"),
     _sess: dict = Depends(current_session),
 ):
-    """Thin proxy of MINO_SCOUT_MANIFEST_URL. No local blobs, no data-dir hosting."""
     manifest_url = _manifest_url()
     if not manifest_url:
         raise HTTPException(

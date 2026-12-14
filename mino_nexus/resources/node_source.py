@@ -1,4 +1,3 @@
-"""入站消息的来源校验：节点归属、渠道与插件快照。"""
 from __future__ import annotations
 
 from typing import Any

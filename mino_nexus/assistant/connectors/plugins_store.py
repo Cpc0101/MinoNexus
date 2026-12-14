@@ -1,11 +1,3 @@
-"""集成插件（飞书 / 禅道 / IM）。
-
-- Console：`plugin_policies` —— 客户端是否展示、是否启用。不存密钥。
-- Studio：`user_plugin_secrets` —— 当前登录用户自己的 key。
-- 执行任务时按发起用户的 user_id 取 key，不共用 settings。
-
-能力目录在 catalog_entries，不在这个模块。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -192,12 +184,6 @@ def _normalize_user_root(raw: Any) -> dict[str, Any]:
     return root
 
 
-
-
-
-
-
-
 def _settings_root() -> dict[str, Any]:
     root = ss._root()
     if not isinstance(root.get("integrations"), dict):
@@ -211,7 +197,6 @@ def _settings_root() -> dict[str, Any]:
 
 
 def _load_user(user_id: str = "") -> dict[str, Any]:
-    """插件密钥不再从 `user_plugin_secrets` 读。旧行留在表里，等运维备份后清理。"""
     del user_id
     return _empty_user_root()
 
@@ -515,7 +500,6 @@ def list_robot_integrations(user_id: str = "") -> list[dict[str, Any]]:
 
 
 def resolve_lark_credentials(bot_id: str = "", user_id: str = "") -> dict[str, str]:
-    """服务端拉飞书 API 用，含 app_secret。"""
     rows = _robot_rows(user_id)
     found = None
     bid = str(bot_id or "").strip()
@@ -608,13 +592,11 @@ def get_gmail_app_password(user_id: str = "") -> str:
 
 
 def get_gmail_inbox_address(user_id: str = "") -> str:
-    """用户插件配置的 IMAP 收件箱（与 app_password 同一账号，优先于项目 env gmail_inbox）。"""
     raw = _raw_plugin_config("gmail_otp", user_id)
     return str(raw.get("inbox_address") or raw.get("address") or "").strip()[:200]
 
 
 def first_configured_gmail_inbox() -> str:
-    """不再扫描别的登录用户的收件箱。Gmail 参数在执行那台 Scout 上。"""
     return ""
 
 

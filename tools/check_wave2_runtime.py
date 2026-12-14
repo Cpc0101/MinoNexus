@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable DB, process-exit, recovered receipts and WS admission checks."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -74,8 +73,6 @@ async def lifespan_child(*, block, block_update=False):
         for live in (*rMcp.request_pools(), rOAuth.token_pool()):
             assert await live.run(lambda: True, timeout=1, label="lifespan-admission")
         if block_update:
-            # Never release this thread. The child process must still exit under
-            # the outer hard timeout, without disposing SQLite under the worker.
             started = threading.Event()
             def stuck_update_phase():
                 started.set()
@@ -97,7 +94,6 @@ async def lifespan_child(*, block, block_update=False):
     else:
         raise AssertionError("pool admitted a shutdown request")
 
-    # Recovery retires old claims; it may only run in a new owning process.
     try:
         async with lifespan(app):
             raise AssertionError("same interpreter started a successor after shutdown")

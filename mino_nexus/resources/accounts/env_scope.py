@@ -1,4 +1,3 @@
-"""账号可用环境范围；租约与登录证据仍绑定单个执行环境。"""
 from __future__ import annotations
 
 import re

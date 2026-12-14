@@ -1,4 +1,3 @@
-"""内置 resource_transition_rules（空库灌种一次，之后以库为准）。"""
 from __future__ import annotations
 
 from datetime import datetime, timezone

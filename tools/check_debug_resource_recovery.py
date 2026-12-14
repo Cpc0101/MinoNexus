@@ -1,4 +1,3 @@
-"""Disposable recovery contracts; never operates devices or the real database."""
 import os
 import sys
 import tempfile
@@ -87,7 +86,7 @@ def main():
                      patch.object(debug_cases, '_call', return_value=summary) as control, \
                      patch.object(debug_cases, '_close_state', side_effect=[{'state': 'stopping'}, {'state': 'closed'}]):
                     assert debug_cases._close(row)['state'] == 'closed'
-                    assert control.call_args.args[1] == 'record.status'  # terminal-unsealed must not return early
+                    assert control.call_args.args[1] == 'record.status'
                 current, verified = evidence.fetch_stop_evidence(row)
                 assert current['summary']['sealed']
                 assert not records.web_stop_proof_valid(current, proof)
@@ -109,7 +108,7 @@ def main():
                 with patch.object(evidence, '_request', return_value=bad):
                     reject(lambda: evidence.audit_writes(current), 'recovery_write_outcome_unknown')
                 saved = records.save_resource_stop('attempt', verified)
-                assert records.web_stop_recovery_candidate(saved)  # lost commit is recoverable
+                assert records.web_stop_recovery_candidate(saved)
                 result = reconcile_task_resources('task')
                 assert not protected('task')
                 with session_scope() as db:
@@ -123,7 +122,6 @@ def main():
                     assert resource.state == 'released' and resource.epoch == 2
                 assert records.stop_evidence_confirmed(records.get('attempt'))
                 assert reconcile_task_resources('task') == result
-            # A late unknown receipt must not be hidden by an earlier pass for the same write.
             late_row = deepcopy(current); late_row['summary']['last_event_seq'] = 3
             late_page = deepcopy(page); late_page.update(high_watermark=3, next_seq=3)
             late_page['items'].append({'seq': 3, 'type': 'tool/result', 'payload': {
@@ -131,7 +129,6 @@ def main():
             with patch.object(evidence, '_request', return_value=late_page):
                 reject(lambda: evidence.audit_writes(late_row), 'recovery_write_outcome_unknown')
                 assert evidence.audit_writes(late_row, review_unknown=True)['unknown_write_actions'] == 1
-            # Byte-limited pages and local waits reproduce the original Scout ledger.
             wait_payload = {'capability_id': 'wait', 'executor_used': 'core', 'status': 'pass',
                             'data': {}, 'elapsed_ms': 600, 'error': '', 'reason_code': '', 'action_seq': 93}
             wait_row = deepcopy(current); wait_row['summary']['last_event_seq'] = 3
@@ -156,8 +153,6 @@ def main():
             changed_wait['items'].append({'seq': 4, 'type': 'tool/result', 'payload': {**wait_payload, 'capability_id': 'tap'}})
             with patch.object(evidence, '_request', return_value=changed_wait):
                 reject(lambda: evidence.audit_writes(changed_wait_row, review_unknown=True), 'recovery_write_evidence_required')
-            # Real Scout checkout/OTP/observe results share a sequence with writes.
-            # None may discharge an open device action, even when successful.
             auxiliary = [
                 {'capability_id': 'checkout', 'executor_used': 'scout', 'action_seq': 0, 'data': {}},
                 {'capability_id': 'wait', 'executor_used': 'core', 'action_seq': 1, 'data': {}},
@@ -176,7 +171,6 @@ def main():
                 bad = deepcopy(aux_page); bad['items'][1]['payload']['data']['execution_control'] = {'stop_run': True}
                 with patch.object(evidence, '_request', return_value=bad):
                     reject(lambda: evidence.audit_writes(aux_row, review_unknown=True), 'recovery_write_evidence_required')
-            # A timed-out mailbox receipt borrows the previous action number.
             failed_otp = deepcopy(aux_page)
             failed_otp['items'][1]['payload'].update(capability_id='otp', executor_used='core',
                 status='blocked', error='otp_mail_not_received', reason_code='otp_environment_unavailable',
@@ -235,7 +229,6 @@ def main():
                 db.add(PoolAccount(id='review-account', project_id='project', lease={'run_id': 'review-attempt'}))
                 db.add(DeviceResourceLease(sn='web-node', package_id='https://example.invalid', run_id='review-task', project_id='project'))
             def review_request(row, capability, params=None, **kwargs):
-                # The synchronous Scout proxy must run off the HTTP event-loop thread.
                 try:
                     asyncio.get_running_loop()
                 except RuntimeError:
@@ -288,15 +281,11 @@ def main():
                         assert not records.web_stop_proof_valid(row, wrong), invalid
                     valid = deepcopy(reviewed_proof); valid['resource_stop']['process_tree_stop']['process_group'] = None
                     assert records.web_stop_proof_valid(row, valid)
-                    # Even with an old valid receipt saved, recovery must fetch a fresh
-                    # RPC: a now-unconfirmed tree cannot release an expired lease.
                     records.save_resource_stop(row['session_id'], reviewed_proof)
                     review_proof['resource_stop']['process_tree_stop']['process_tree_stopped'] = False
                     reject(lambda: asyncio.run(confirm_baseline('review-task')), 'stop_evidence_required')
                     review_proof['resource_stop']['process_tree_stop']['process_tree_stopped'] = True
                     assert protected('review-task')
-                # An open write has no receipt; explicit review retains that unknown,
-                # while automatic reconciliation and debug.close remain blocked.
                 open_page = deepcopy(review_page)
                 open_page['items'][1] = {'seq': 2, 'type': 'run/finished', 'payload': {}}
                 with patch.object(evidence, '_request', return_value=open_page):
@@ -361,8 +350,6 @@ def main():
                     assert resource.state == 'released' and resource.epoch == 2
                     assert db.query(DeviceResourceLease).count() == 1
                     assert db.query(DeviceResourceLease).first().run_id == 'other-task'
-            # One stopped worker and one later sealed admission rejection share a
-            # batch. Neither an expired lease nor execution_started=no alone proves stop.
             batch_worker = {**identity, 'task_id': 'batch-task', 'run_id': 'batch-task',
                             'session_id': 'batch-worker', 'attempt_id': 'batch-worker'}
             batch_admission = {**batch_worker, 'session_id': 'batch-admission',
@@ -428,8 +415,6 @@ def main():
                     with session_scope() as db:
                         db.get(ScoutRecord, 'batch-admission').summary = {**admission_summary, field: value}
                     reject(lambda: reconcile_task_resources('batch-task', review_unknown=True), 'stop_evidence_required')
-                    # Commit independently enforces the same predicate even if a
-                    # caller bypasses fetch or the sealed admission facts change.
                     reject(lambda: _commit('batch-task', 'owner', records.for_task('batch-task'), [],
                                            review_unknown=True), 'stop_evidence_required')
                     with session_scope() as db:
@@ -462,9 +447,6 @@ def main():
                 assert not batch_calls
             print('PASS: atomic interrupted-worker + admission-only batch recovery; no admission browser RPC; '
                   'started/isolated admission rejected by fetch and commit; rollback; frozen outcomes; idempotence')
-            # Admission allocated a row, then the process crashed before any
-            # ScoutRecord existed. Only the untouched-case + no-unresolved-write
-            # proof may release that exact unit; a started case still conflicts.
             from mino_nexus.loop.scout_resource_resolution import _commit, _never_dispatched
             untouched = {'case_id': 'untouched', 'execution_unit_id': 'unit-untouched', 'status': 'fail',
                          'execution_started': None, 'failure_stage': None, 'attempt_id': None,

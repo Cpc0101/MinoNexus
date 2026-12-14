@@ -1,11 +1,9 @@
-"""计划用到的逻辑块摘要：只让相关块变更使编译失效。"""
 from __future__ import annotations
 
 from typing import Any
 
 
 def block_dependencies(plan: dict[str, Any], app_id: str) -> dict[str, str]:
-    """只摘要本计划用到的逻辑块（含应用覆盖），不使无关块修改失效。"""
     import hashlib
     import json
 

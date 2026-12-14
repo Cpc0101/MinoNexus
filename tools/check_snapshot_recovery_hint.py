@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pure projection smoke: terminal task isolation remains an explicit recovery gap."""
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

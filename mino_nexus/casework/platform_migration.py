@@ -1,10 +1,3 @@
-"""Read-only I04 migration preflight. No ORM, model calls, or write operation.
-
-Only recognized platform fields are projected. Author text, secrets, historical
-session evidence and complete JSON documents are never returned in the report.
-Suggestions are not an executable migration: revisions and live references must
-be switched together after N1/N2 acceptance and an operator-reviewed preflight.
-"""
 from __future__ import annotations
 
 from collections import Counter
@@ -20,7 +13,6 @@ _KNOWN = set(_ALIASES) | {"desktop", "pc", "mobile", "移动端", "ios", "iphone
                          "server", "any", "all", "mixed", "other", "playwright", ""}
 _SKIP = {"password", "token", "secret", "api_key", "secrets", "channel_secrets", "plugins",
          "params", "schema", "properties", "input_schema", "output_schema"}
-# Explicit inventories, not SELECT *: unrelated account data is never read.
 _TABLES = {
     "tasks": ("status",), "case_compile_jobs": ("status",),
     "apps": ("platforms", "env"), "projects": ("env",),
@@ -50,7 +42,6 @@ def _safe_value(value):
 
 
 def suggest_platform(value, *, authoritative_host=None, windows_channel=False, android_only=False) -> dict:
-    """Offline-only interpretation with explicit evidence for ambiguous aliases."""
     old = _safe_value(value)
     if not isinstance(value, str):
         return {"old": old, "state": "blocked", "reason": "platform_not_string"}
@@ -95,7 +86,6 @@ def _walk(value, path, findings, *, depth=0):
     for key, child in value.items():
         if not isinstance(key, str) or key.lower() in _SKIP or any(s in key.lower() for s in ("password", "secret", "token", "credential")):
             continue
-        # Arbitrary map keys can contain user text. Do not print them.
         label = key if key in _PLATFORM_FIELDS | _SN_FIELDS | {"host", "os", "channels", "runtime_capabilities", "device_targets", "resource_key"} else "*"
         field = f"{path}.{label}"
         if key == "platform_scope":
@@ -114,8 +104,6 @@ def _walk(value, path, findings, *, depth=0):
             members = _decoded(child)
             if not isinstance(members, list):
                 findings.append({"field": field, "state": "blocked", "reason": "platform_array_required"})
-                # Legacy apps used a comma string; report each token without
-                # changing its scope or interpreting Mobile as Android.
                 members = child.split(",") if isinstance(child, str) else []
             for index, member in enumerate(members):
                 suggestion = suggest_platform(member)
@@ -141,7 +129,6 @@ def _walk(value, path, findings, *, depth=0):
                     findings.append({"field": f"{field}[{index}].key", "state": "blocked", "reason": "device_reference_requires_atomic_switch"})
                 _walk(target, f"{field}[{index}]", findings, depth=depth + 1)
         elif key == "resource_key" and isinstance(child, str):
-            # desktop:* is a resource domain, not a target platform alias.
             continue
         elif key == "host" and isinstance(child, dict):
             system = child.get("os")
@@ -158,7 +145,6 @@ def _walk(value, path, findings, *, depth=0):
 
 
 def audit_database(database_path: str | Path) -> dict:
-    """Read one consistent SQLite snapshot; do not migrate or copy the DB."""
     source = Path(database_path).resolve(strict=True)
     if not source.is_file():
         raise ValueError("database_file_required")
@@ -193,7 +179,6 @@ def audit_database(database_path: str | Path) -> dict:
                     if document.get("status") in _ACTIVE_WORK[table]:
                         findings.append({"state": "blocked", "reason":
                             "active_compile_prevents_cutover" if table == "case_compile_jobs" else "active_task_prevents_cutover"})
-                # Completed runs are immutable evidence, not migration targets.
                 if table == "app_regression_runs":
                     payload = _decoded(document.get("payload"))
                     if document.get("status") in ("running", "queued"):
@@ -224,8 +209,6 @@ def audit_database(database_path: str | Path) -> dict:
                 else:
                     for column, value in document.items():
                         parsed = _decoded(value)
-                        # apps.platforms is deliberately stored as a comma string;
-                        # nested platform arrays still require the array contract.
                         if table == "apps" and column == "platforms" and isinstance(value, str):
                             parsed = value.split(",") if value else [""]
                         if column in ("platform", "platforms", "platforms_json") or column in _SN_FIELDS:
@@ -243,11 +226,6 @@ def audit_database(database_path: str | Path) -> dict:
 
 
 def _run_unresolved(payload):
-    """Use the durable action ledger, not immutable case failure summaries.
-
-    Legacy runs without a ledger keep the conservative recursive check. A
-    present but malformed ledger fails closed. No result or lease is changed.
-    """
     ledger = payload.get("write_safety") if isinstance(payload, dict) else None
     if ledger is None or ledger == {}:
         return _unresolved(payload)
@@ -277,13 +255,10 @@ def _run_unresolved(payload):
                 return True
         else:
             return True
-    # Only per-case summaries are immutable projections. Independent top-level
-    # isolation/unknown state must not be hidden by a recovered action ledger.
     return _unresolved({k: v for k, v in payload.items() if k not in {"write_safety", "cases"}})
 
 
 def _unresolved(payload):
-    """Treat write intents conservatively without importing storage services."""
     if isinstance(payload, dict):
         if payload.get("state") == "recovered" and payload.get("stop_confirmed") is True:
             return False

@@ -1,4 +1,3 @@
-"""节点列表、归属过滤、Scout 安装凭证与节点指令（EXECUTE node.stop 等）。"""
 from __future__ import annotations
 
 import asyncio
@@ -77,7 +76,6 @@ class NodePluginCallBody(BaseModel):
 
 
 class ChannelProgramBody(BaseModel):
-    """把渠道程序安装转成节点下载中心已有请求。不接收临时地址，Nexus 不保存安装包。"""
     model_config = ConfigDict(extra='forbid')
     node_id: str = Field(min_length=1, max_length=128)
     tool_id: Literal['chromium', 'adb.keyboard', 'appium']
@@ -87,7 +85,6 @@ class ChannelProgramBody(BaseModel):
 
 
 class PluginInstallBody(BaseModel):
-    """插件安装/更新任务；不接收下载地址或密钥。"""
     model_config = ConfigDict(extra='forbid')
     node_id: str = Field(min_length=1, max_length=128)
     plugin: Literal['cli.feishu', 'cli.meego']
@@ -169,7 +166,6 @@ def read_figma(body: FigmaReadBody, sess: dict = Depends(current_session)):
 
 
 class CaseApiReadBody(BaseModel):
-    """MCP 读取用例服务 API；配置里的密钥仍只留在节点上。"""
     model_config = ConfigDict(extra='forbid')
     project_id: str = Field(min_length=1, max_length=100)
     operation: Literal['projects', 'sessions', 'cases'] = 'cases'
@@ -178,7 +174,6 @@ class CaseApiReadBody(BaseModel):
 
 
 class ImSendBody(BaseModel):
-    """向已上报的 IM 渠道发一条文本。渠道和机器人实例由服务端按节点配置校验。"""
     model_config = ConfigDict(extra='forbid')
     channel: str = Field(min_length=1, max_length=64)
     node_id: str = Field(default='', max_length=128)
@@ -207,7 +202,6 @@ async def execute_cli(body: CliCommandBody, sess: dict = Depends(current_session
 
 @router.post('/case-api/read')
 def read_case_api(body: CaseApiReadBody, sess: dict = Depends(current_session)):
-    """读取用例服务 API 的项目/会话/用例。只读，不触发导入或写第三方。"""
     from mino_nexus.casework.case_import_sources import read as read_source
 
     operation = 'read' if body.operation == 'cases' else body.operation
@@ -226,7 +220,6 @@ def read_case_api(body: CaseApiReadBody, sess: dict = Depends(current_session)):
         table = rows[:body.limit + 1]
         data = {**data, 'table': table, 'total_rows': total,
                 'returned_rows': max(0, len(table) - 1), 'truncated': total > body.limit}
-        # MCP 客户端对超大 JSON 很敏感；保留表头，按整行减半直到 240KB 以内。
         while len(table) > 2 and size(data) > 240_000:
             table = table[:max(2, len(table) // 2)]
             data = {**data, 'table': table, 'returned_rows': len(table) - 1, 'truncated': True}
@@ -245,7 +238,6 @@ def read_case_api(body: CaseApiReadBody, sess: dict = Depends(current_session)):
 
 
 def _im_route(channel: str) -> tuple[str, str, str, str]:
-    """(kind, plugin_id, 节点渠道名, Scout 渠道名)。映射真源在 platform.im_channels。"""
     from mino_nexus.platform.im_channels import im_route
 
     try:
@@ -284,7 +276,6 @@ def list_runtime_assets(
     data = ui_assets()
     scouts = data.get("scouts") or []
     scouts = filter_nodes(scouts, sess, studio_id=studio_id)
-    # studio 元信息也可能夹带其他账号设备；只根据本人 Scout 重建关联清单。
     owned_ids = {str(row.get("node_id") or "") for row in scouts}
     visible_studios = []
     for studio in data.get("studios") or []:
@@ -313,8 +304,6 @@ def list_runtime_assets(
 def create_install_token(request: Request, response: Response, sess: dict = Depends(current_session)):
     if is_development():
         from mino_nexus.api.scout_install import development_installation
-        # Validate the source checkout before issuing any credential. No remote
-        # release lookup, production bootstrap or copying production identities.
         development_installation("")
         tok = issue(user_id=str(sess.get("user_id") or ""))
         response.headers["Cache-Control"] = "no-store"
@@ -355,7 +344,6 @@ async def create_slot_node_token(
     rotate: bool = Query(default=False),
     sess: dict = Depends(current_session),
 ):
-    """为固定 16 位逻辑槽位预签发或轮换长期 NodeCredential（用于外部托管宿主，避免一次性安装码冲突）。"""
     from mino_nexus.resources.runtime_tokens import issue_slot_node_credential
 
     owner = str(sess.get("user_id") or "")
@@ -383,7 +371,6 @@ async def revoke_node_token(node_id: str, sess: dict = Depends(current_session))
 
 @router.delete("/nodes/{node_id}")
 async def delete_node(node_id: str, sess: dict = Depends(current_session)):
-    """解绑当前账号自己的 Scout；跨账号节点一律按不存在处理。"""
     nid = sanitize_id(node_id)
     row = await asyncio.to_thread(_delete_node, nid, sess)
     await _close_node_connection(nid, reason="Scout 已由账号解绑")
@@ -425,7 +412,6 @@ def _delete_node(nid, sess):
             if sanitize_id(str(device.owner_user_id or "")) == uid:
                 db.delete(device)
             else:
-                # 不跨账号删除设备身份；只解除它与当前节点的关联。
                 device.node_id = ""
                 device.studio_id = ""
                 extra = dict(device.extra or {})
@@ -451,7 +437,6 @@ def patch_node(
 ):
     nid = sanitize_id(node_id)
     _node_row_for_session(nid, studio_id="", sess=sess)
-    # 本轮没有节点转移/共享流程，不能通过 PATCH 继承旧账号本地社交凭据。
     if body.owner_user_id is not None and body.owner_user_id != str(sess.get("user_id") or ""):
         raise HTTPException(status_code=409, detail="本版本不支持节点转移账号")
     if body.studio_id is not None:
@@ -464,14 +449,11 @@ async def claim_legacy_node(node_id: str, sess: dict = Depends(current_session))
     from mino_nexus.resources.node_claim import claim
     nid = sanitize_id(node_id)
     await asyncio.to_thread(claim, nid, sess)
-    # Re-register with the persisted credential owner; previous plugin state is
-    # not accepted as proof of an account identity.
     live = get_registry().get_node(nid)
     if live is not None:
         live.owner_user_id = str(sess["user_id"])
     await _close_node_connection(nid, reason="历史节点已认领，请重新注册")
     return ok({"node": await asyncio.to_thread(stored_node, nid)})
-
 
 
 def _node_row_for_session(
@@ -649,7 +631,6 @@ def _require_supported_provider(kind: str, plugin_id: str) -> None:
         raise HTTPException(status_code=410, detail=retired())
 
 
-
 def _require_supported_capability(capability_id: str, params: dict[str, Any]) -> None:
     if capability_id.startswith(('plugin.cli.', 'plugin.mcp.')):
         _require_supported_provider('cli', capability_id.rsplit('.', 1)[-1])
@@ -801,7 +782,6 @@ def _plugin_status_row(row: dict[str, Any], tools: dict[str, Any] | None, tools_
 
 @router.get('/plugins/status')
 async def plugin_status(node_id: str = Query(default=''), sess: dict = Depends(current_session)):
-    """插件安装/配置状态；指定 node_id 时同时刷新下载中心的安装项。只读。"""
     from mino_nexus.resources import node_tools as service
 
     rows = filter_nodes(await asyncio.to_thread(ui_nodes), sess, studio_id='')
@@ -816,7 +796,6 @@ async def plugin_status(node_id: str = Query(default=''), sess: dict = Depends(c
         nid = str(row.get('node_id') or '')
         tools = None
         tools_error = ''
-        # node_tools 只允许 owner 读取安装合同；管理员查看他人节点时只返回插件快照。
         if node_id and nid and str(row.get('owner_user_id') or '') == uid:
             try:
                 tools = await service.tools(nid, uid)
@@ -830,7 +809,6 @@ async def plugin_status(node_id: str = Query(default=''), sess: dict = Depends(c
 
 @router.post('/channel-programs/install', status_code=202)
 async def install_channel_program(body: ChannelProgramBody, sess: dict = Depends(current_session)):
-    """安装或更新渠道程序。请求转给该节点下载中心，Nexus 不下载安装包。"""
     import re
     import uuid
     from mino_nexus.resources import node_tools as service
@@ -911,7 +889,6 @@ async def call_node_plugin(
     studio_id: str = Query(default=""),
     sess: dict = Depends(current_session),
 ):
-    """把插件调用原样转给节点。不做能力白名单：Scout 不认识会自己回 FAIL。"""
     await asyncio.to_thread(_node_row_for_session, node_id, studio_id=studio_id, sess=sess)
     cap = str(body.capability_id or "").strip()
     if not cap:
@@ -1080,7 +1057,6 @@ def sync_node_repo_apps(
     x_mino_node_id: str = Header(default="", alias="X-Mino-Node-Id"),
     x_mino_node_token: str = Header(default="", alias="X-Mino-Node-Token"),
 ):
-    """由已认证本机 Scout 同步已提交的 config.yaml 应用清单，免除 Agent 手工调用 repo_apps_sync。"""
     from mino_nexus.platform.identity import execution_user
     from mino_nexus.resources import repo_apps
     from mino_nexus.resources.runtime_tokens import authenticate_node_credential

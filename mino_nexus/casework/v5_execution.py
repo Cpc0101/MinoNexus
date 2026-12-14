@@ -1,4 +1,3 @@
-"""Shared monotonic budget and immutable first stop reason."""
 from __future__ import annotations
 
 import threading

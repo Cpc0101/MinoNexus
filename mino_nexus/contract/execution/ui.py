@@ -1,8 +1,3 @@
-"""UI 几何/控件识别渠道：安卓 accessibility hierarchy vs Web DOM 节点。
-
-Nexus 侧禁止用 `android.widget.EditText` 语义去匹配 Web DOM；调用方只传 channel，
-具体规则在 `ui_sms_request`（安卓）与 `ui_dom`（Web）中分流。
-"""
 from __future__ import annotations
 
 from enum import Enum

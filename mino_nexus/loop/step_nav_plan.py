@@ -1,4 +1,3 @@
-"""用例单步导航计划（assist 级摘要，不替代 fsm_navigate 每 turn 重规划）。"""
 from __future__ import annotations
 
 import re
@@ -15,7 +14,6 @@ _NAV_TARGET_RE = re.compile(
 
 
 def instruction_nav_target(instruction: str, expected: str = "") -> str:
-    """从步骤原文/预期抽导航目标口语（不写 App 词表）。"""
     text = str(instruction or "").strip()
     if not text and not str(expected or "").strip():
         return ""
@@ -60,7 +58,6 @@ def build_step_nav_plan_hint(
     precondition: str = "",
     ctx: Any = None,
 ) -> str:
-    """规划最短路并格式化为 prompt 一行；失败则查页面入口档案。"""
     from mino_nexus.loop.nav_session_fork import (
         detect_guest_tab_login_fork,
         format_guest_tab_fork_hint,

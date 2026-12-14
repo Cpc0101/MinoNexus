@@ -1,10 +1,3 @@
-"""读模型脱敏工具：只做展示层裁剪，不能替代「不查询/不返回」。
-
-约束：
-- 账号密码、OTP、渠道密钥、设备 session_key 等凭证字段一律不进入 MCP。
-- 手机号/邮箱默认掩码；保留末 4 位/域名，供人工核对。
-- 递归处理日志 detail 等自由结构，避免嵌套字段绕过。
-"""
 from __future__ import annotations
 
 import re
@@ -16,8 +9,6 @@ SECRET_KEYS = frozenset({
     "authorization", "session_key", "storage_state", "credential",
     "credentials", "channel_secrets", "api_key", "apikey", "private_key",
     "client_secret", "install_token", "mcp_token",
-    # 日志 detail 里的收件地址/账号标识也按 PII 丢弃；facet 的
-    # address 是状态枚举（filled/none），不在此列。
     "phone", "email", "username", "inbox", "to_address", "from_address",
     "account_ident", "identity_hint",
 })
@@ -32,11 +23,6 @@ def is_secret_key(key: Any) -> bool:
 
 
 def mask_ident(value: Any) -> tuple[str, str]:
-    """返回 (掩码值, 末四位)。手机号/邮箱/其它账号标识统一掩码。
-
-    其它标识也保留末四位而不是原样返回：账号标识可能是用户名，不能因为
-    不是手机号/邮箱就泄漏。
-    """
     text = str(value or "").strip()
     if not text:
         return "", ""
@@ -54,7 +40,6 @@ def mask_ident(value: Any) -> tuple[str, str]:
 
 
 def redact(value: Any, *, _depth: int = 0, scrub: bool = False) -> Any:
-    """递归丢弃凭证键；不改原对象。`scrub=True` 时同时掩码自由文本里的手机号/邮箱。"""
     if _depth > 12:
         return None
     if isinstance(value, dict):
@@ -87,7 +72,6 @@ _EMAIL_IN_TEXT = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
 def scrub_text(value: Any, limit: int = 500) -> str:
-    """把自由文本里的手机号/邮箱替换成掩码，保留可读上下文。"""
     raw = str(value or "")[: max(1, int(limit))]
 
     def _phone(match: re.Match[str]) -> str:

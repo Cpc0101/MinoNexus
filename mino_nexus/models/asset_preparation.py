@@ -1,4 +1,3 @@
-"""Shared resource preparation claims; never execute or generate on Nexus."""
 from sqlalchemy import Column, String, Integer
 from sqlalchemy.types import JSON
 from mino_nexus.core.database import Base

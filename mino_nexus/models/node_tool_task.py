@@ -1,4 +1,3 @@
-"""Nexus projection; Scout receipts remain the installation authority."""
 from sqlalchemy import Column, String, JSON, Float, UniqueConstraint
 from mino_nexus.core.database import Base
 

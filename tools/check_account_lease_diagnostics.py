@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable SQLite lease and debug projection smoke; no services or target UI."""
 import os
 import sys
 import tempfile
@@ -129,7 +128,6 @@ def main():
                     'all': [{'facet': 'account_id', 'op': 'eq', 'value': 'a'}]}})
             assert refused is None and error == 'resource_account_lease_held'
             assert tx.claim_failure_detail()['request_session_id'] == 'new-session'
-            # Full wire failure uses the same typed diagnostic, without credentials.
             admission = SimpleNamespace(ctx=new, case={}, project_id='p', app_id='app', run_id='new',
                 session_id='new-session', case_id='case', owner_user_id='owner', node_id='node', lock=__import__('threading').Lock())
             params = {'run_id': 'new', 'session_id': 'new-session', 'requirements': {

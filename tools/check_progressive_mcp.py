@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline MCP wire/guard/byte-budget smoke with an isolated synthetic database."""
 from __future__ import annotations
 
 import asyncio

@@ -1,4 +1,3 @@
-"""Disposable retention protection, atomic recheck, clock and concurrency fixtures."""
 import ast
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -69,7 +68,6 @@ def scenario(root, concurrent=False):
         assert protected<=present
         assert ('eligible' in present)==concurrent
         assert ('eligible' in run_store._LIVE)==concurrent
-        # Schedule tests use real cleanup, controlled monotonic time and the same lock.
         clock=[100.0]
         real_trim=run_store._trim_runs
         with patch.object(run_store,'time',SimpleNamespace(monotonic=lambda:clock[0],perf_counter=time.perf_counter)),patch.object(run_store,'_trim_runs',wraps=real_trim) as sweep:
@@ -129,14 +127,12 @@ def independent_boundaries():
             with factory() as db:return db.get(AppRegressionRun,rid) is not None
         with patch.object(database,'engine',engine),patch.object(database,'SessionLocal',factory),patch.object(database,'ensure_db'):
             seed()
-            # Reach the unprotected suffix through two bounded protected batches.
             run_store._trim_runs();assert run_store._TRIM_CURSOR==100
             run_store._trim_runs();assert run_store._TRIM_CURSOR==200
             actual=run_store._retention_refs;calls=[0]
             def new_reference(conn, ids):
                 refs=actual(conn,ids);calls[0]+=1
                 if calls[0]==1:
-                    # A different committed writer changes references after the read snapshot.
                     with factory.begin() as db:
                         db.add(AgentWorkflow(owner_user_id='owner',workflow_id='new',state={'task_contexts':{'r0200':{}}},revision=1,updated_at='fixture'))
                         row=db.get(AppRegressionRun,'r0201');row.payload={**row.payload,'write_safety':{'original':{'state':'pending','sn':'fixture'}}}
@@ -159,7 +155,6 @@ def independent_boundaries():
                 writer.rollback()
             assert present('r0200')
             assert run_store._LOCK.acquire(blocking=False);run_store._LOCK.release()
-            # A busy global lock is skipped, not waited upon.
             held=threading.Event();release=threading.Event()
             def lock_owner():
                 with run_store._LOCK:held.set();assert release.wait(3)
@@ -252,7 +247,6 @@ def json_safety_and_policy():
                 with patch.object(run_store,'_retention_refs',side_effect=change):run_store._trim_runs()
                 assert calls[0]==2 and 'a-target' in names(),label
         engine.dispose()
-    # Execute the actual nested policy function without starting app lifespan.
     source=(Path(__file__).resolve().parents[1]/'mino_nexus/app.py').read_text()
     tree=ast.parse(source)
     worker=next(n for n in ast.walk(tree) if isinstance(n,ast.AsyncFunctionDef) and n.name=='execution_policy_worker')

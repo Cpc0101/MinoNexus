@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""把一份 NavFSM 配置 JSON 写进本机 mino.db。
-
-    python scripts/nav_fsm_seed.py <app_id> path/to/nav_fsm.json [--dry-run]
-
-用途：walkthrough（设计稿 §8.4）做完后，一次性把实测值录进库。日常改配置走
-Studio 的 `PUT /nav-fsm/{app_id}`；这个脚本只是没有 UI 时的等价入口。
-
-**seed 前强制过 `validate_nav_fsm`**（§10.5 最后一句）：草稿里可以留 `__CALIBRATE__`，
-但那种草稿不许进库 —— 进了就会在跑批时被 load 挡下，白配一场。
-"""
 from __future__ import annotations
 
 import json

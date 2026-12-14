@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Real two-connection SQLite admission checks in a disposable data directory."""
 from __future__ import annotations
 
 import json
@@ -29,7 +28,6 @@ def main():
         from mino_nexus.resources import device_admission
         database.ensure_db()
         assert database.DB_PATH.parent.resolve() == Path(root).resolve()
-        # Synthetic stress envelope, not a claim about current production counts.
         count = 4000
         payload = {'cases': [], 'resource_queue': {}, 'padding': 'x' * 16384}
         with database.session_scope() as db:
@@ -56,8 +54,6 @@ def main():
                 removed += 1
             return removed
 
-        # Compare candidate selection against the original on real NULL/missing/live
-        # holders, protected terminal writes, and the keep-run exclusion.
         with database.session_scope() as db:
             for rid, status in [('null-state', None), ('empty-state', ''), ('queued-state', 'queued'),
                                 ('protected-state', 'done'), ('terminal-state', 'done'), ('keep-state', 'done')]:
@@ -66,7 +62,6 @@ def main():
                 db.add(DeviceReservation(resource_key='device:boundary:' + rid, run_id=rid))
             db.add(DeviceReservation(resource_key='device:boundary:missing', run_id='missing-state'))
             db.add(DeviceReservation(resource_key='web:boundary:lane:0', run_id='protected-state'))
-        # ORM column defaults replace None on insert; use actual SQL NULL explicitly.
         with database.session_scope() as db:
             from sqlalchemy import text
             db.execute(text("UPDATE app_regression_runs SET status=NULL WHERE run_id='null-state'"))
@@ -128,7 +123,6 @@ def main():
             try:
                 with ThreadPoolExecutor(max_workers=1) as pool, patch.object(device_admission, 'reap_terminal_reservations', writer_hook):
                     pending = pool.submit(waiter)
-                    # Actual durable run admission, including BEGIN, reservation and request receipt.
                     run_store._upsert_run(doc(f'new-{label}', f'req-{label}'))
                     pending.result(timeout=15)
             finally:
@@ -145,7 +139,6 @@ def main():
         assert results['after']['holder_selects'] < 10
         assert results['after']['reap_ms'] < results['before']['reap_ms']
 
-        # Concurrent retries share one receipt and one reservation, not two runs.
         with ThreadPoolExecutor(max_workers=2) as pool:
             requests = [doc(f'dedup-{i}', 'dedup-request') for i in range(2)]
             list(pool.map(run_store._upsert_run, requests))
@@ -154,7 +147,6 @@ def main():
             assert db.query(RunAdmission).filter_by(request_id='dedup-request').count() == 1
             assert db.query(AppRegressionRun).filter(AppRegressionRun.run_id.like('dedup-%')).count() == 1
             assert db.query(DeviceReservation).filter_by(run_id=requests[0]['run_id']).count() == 1
-        # A post-reservation fault rolls back admission, receipt and cleanup together.
         with database.session_scope() as db:
             db.add(DeviceReservation(resource_key='web:orphan:lane:0', run_id='orphan'))
         from mino_nexus.casework import task_sheet_outbox

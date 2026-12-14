@@ -1,7 +1,3 @@
-"""会话编排：按 CaseScene 租号 / 核对登录态 / 只走图上 logout 边。
-
-不扫被测 App 文案。退出只认 NavFSM `action_type=logout`。
-"""
 from __future__ import annotations
 
 import re
@@ -24,7 +20,6 @@ _LINE_NUM = re.compile(r"^\s*\d+[.)、．]\s*")
 
 
 def _account_session_hint_from_pre(pre: str) -> str:
-    """只认「账号登录态」行；设备登录态不作为号池 session 提示。"""
     for line in re.split(r"[\n\r]+", str(pre or "")):
         chunk = _LINE_NUM.sub("", line.strip())
         if not chunk or ("：" not in chunk and ":" not in chunk):
@@ -75,8 +70,6 @@ def account_need_from_case(
     lease_requirements = row.get("lease_requirements")
     if not isinstance(lease_requirements, dict):
         lease_requirements = (case or {}).get("lease_requirements") if isinstance((case or {}).get("lease_requirements"), dict) else {}
-    # A compiled resource contract separates device/session setup from account needs.
-    # Free-form guest/browser setup text must not force an account lease.
     has_account_constraints = any(lease_requirements.get(key) for key in ("all", "prefer"))
     if isinstance(rk, dict):
         account = rk.get("account") if isinstance(rk.get("account"), dict) else {}
@@ -85,7 +78,6 @@ def account_need_from_case(
         need_account = bool(session or profile or address or template_id or has_account_constraints
                             or required_session(scene=row) == "logged_in")
     else:
-        # Preserve legacy uncompiled cases until they have a structured contract.
         need_account = bool(session or pre or profile or address or template_id or has_account_constraints)
     return {
         "need_account": need_account,
@@ -132,7 +124,6 @@ def session_mismatch_reason(
 
 
 def ensure_case_account(ctx: Any, case: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
-    """开跑时按场景租号；ctx 上账号与当前前置不一致时由 lease_for_context 重选。"""
     scene = getattr(ctx, "case_scene", None) or {}
     need = account_need_from_case(case or {}, scene if isinstance(scene, dict) else {})
     if not need.get("need_account"):

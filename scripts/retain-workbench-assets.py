@@ -1,5 +1,3 @@
-"""Retain superseded fingerprinted Vite assets outside immutable releases."""
-
 import json
 import filecmp
 import os
@@ -69,7 +67,6 @@ def retain(previous_root, compatibility_root):
             finally:
                 Path(temp).unlink(missing_ok=True)
         os.utime(target, (now, now))
-    # Also age out files admitted by the legacy (8-or-more) suffix heuristic.
     for path in asset_files(destination, re.compile(r".+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$")):
         if now - path.stat().st_mtime > RETENTION_SECONDS:
             path.unlink()

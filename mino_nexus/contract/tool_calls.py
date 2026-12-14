@@ -1,4 +1,3 @@
-"""模型 tool-call 增量与决策字段的归一（协议形状，纯函数）。"""
 from __future__ import annotations
 
 import json
@@ -18,7 +17,6 @@ def merge_decision_visual_fields(
     *,
     content: str = "",
 ) -> dict[str, Any]:
-    """tool call 决策与正文 JSON 中的 screen_layout / vlm_hierarchy 合并（正文补全 tool 缺项）。"""
     if not isinstance(decision, dict):
         return decision
     extra: Optional[dict[str, Any]] = None
@@ -48,7 +46,6 @@ def decision_from_tool_calls(
     *,
     content: str = "",
 ) -> Optional[dict[str, Any]]:
-    """把 OpenAI tool_calls 收成 decide JSON。只取第一个 call。"""
     call = _first_tool_call(tool_calls)
     if call is None:
         return None
@@ -99,7 +96,6 @@ def decision_from_tool_calls(
 
 
 def merge_tool_call_deltas(acc: list[dict[str, Any]], deltas: Any) -> None:
-    """把流式 delta.tool_calls 拼进 acc（按 index）。"""
     rows = deltas if isinstance(deltas, list) else []
     for raw in rows:
         if not isinstance(raw, dict):
@@ -130,8 +126,6 @@ def merge_tool_call_deltas(acc: list[dict[str, Any]], deltas: Any) -> None:
             dest["arguments"] = str(dest.get("arguments") or "") + str(fn.get("arguments") or "")
 
 
-# 值里允许换行：doubao-lite 会把一段中文说明直接写在不带引号的 thought 里，
-# 一旦跨行，旧模式（排除 \n）就整条匹配不上（cr-42e45025fcee 的 api-1-212）。
 _LOOSE_VALUE_RE = re.compile(
     r'("(?:[A-Za-z_][A-Za-z0-9_]*)"\s*:\s*)(?![\[{"\d\-tfn])([^,{}\[\]]*?)(\s*[,}\]])',
     re.S,
@@ -140,13 +134,6 @@ _TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
 
 
 def _repair_loose_json(text: str) -> Optional[dict[str, Any]]:
-    """修常见的手写 JSON 缺陷后再解析。
-
-    实测 doubao-lite 会输出 ``{"thought":当前..., "milestones_append":[]}``
-    —— 值本身对，但**没加引号**，于是整条用例被判 ``model_parse``
-    （cr-9f7f478af02c 的 api-1-212/213）。这里只做两类无歧义修复：
-    给缺引号的字符串值补引号、去掉多出来的尾逗号；仍解析不了就返回 None。
-    """
     if not text:
         return None
     fixed = text.strip()
@@ -157,15 +144,10 @@ def _repair_loose_json(text: str) -> Optional[dict[str, Any]]:
     def _quote(match: "re.Match[str]") -> str:
         lead, value, tail = match.group(1), match.group(2), match.group(3)
         val = value.strip()
-        # 模型常见写法：**开头少引号、结尾有引号**（``"thought":文本"``）。
-        # 这时非贪婪值会把结尾那个引号一起吃进来，直接判「值里有引号」放弃修复 ——
-        # 于是整条用例 model_parse（cr-1dd866f93044 的 api-1-212/216）。
         if val.endswith('"'):
             val = val[:-1].rstrip()
         if not val or '"' in val:
             return match.group(0)
-        # 补引号之后必须是合法 JSON 字符串：原文里的换行/制表符要转义，
-        # 否则补了引号仍然解析失败（多行 thought 就是这种）。
         val = (val.replace("\\", "\\\\").replace("\n", "\\n")
                .replace("\r", "\\r").replace("\t", "\\t"))
         return f'{lead}"{val}"{tail}'
@@ -186,16 +168,13 @@ def _repair_loose_json(text: str) -> Optional[dict[str, Any]]:
 
 
 def _extract_first_json_object(text: str) -> Optional[dict[str, Any]]:
-    """从 LLM 文本里抠出第一个完整 JSON 对象（容错 Markdown / 思考链外泄）。"""
     if not text:
         return None
     text = text.strip()
-    # 直接尝试解析
     try:
         return json.loads(text)
     except Exception:
         pass
-    # 剥掉 ```json ... ``` 包裹
     if text.startswith("```"):
         text = re.sub(r"^```(?:json|JSON)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
@@ -203,7 +182,6 @@ def _extract_first_json_object(text: str) -> Optional[dict[str, Any]]:
             return json.loads(text)
         except Exception:
             pass
-    # 找第一个 { ... } 段
     match = _JSON_OBJECT_RE.search(text)
     if not match:
         return None
@@ -211,7 +189,6 @@ def _extract_first_json_object(text: str) -> Optional[dict[str, Any]]:
     try:
         return json.loads(candidate)
     except Exception:
-        # 进一步用栈匹配抠出第一个平衡 JSON
         depth = 0
         start = -1
         for i, ch in enumerate(text):

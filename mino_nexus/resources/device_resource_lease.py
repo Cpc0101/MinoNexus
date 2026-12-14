@@ -1,4 +1,3 @@
-"""设备 × App 跑批租约。"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -101,7 +100,6 @@ def acquire_device_lease(
 
 
 def release_device_lease(sn: str, package_id: str, run_id: str, *, attempt_id: str = "") -> int:
-    """释放单条 sn×package 租约（同 run 多机时勿整 run 删除）。"""
     s = str(sn or "").strip()
     p = str(package_id or "").strip()
     rid = str(run_id or "").strip()
@@ -134,7 +132,6 @@ def release_device_lease(sn: str, package_id: str, run_id: str, *, attempt_id: s
 
 
 def purge_expired_device_leases() -> int:
-    """Expiry alone cannot release remote work. Finalization/recovery owns release."""
     return 0
 
 

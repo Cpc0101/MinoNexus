@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Validate a native Scout stop receipt across the JSON wire in a disposable DB."""
 import json
 import os
 import sys

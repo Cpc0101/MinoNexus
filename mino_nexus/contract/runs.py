@@ -1,9 +1,3 @@
-"""跑批台账的只读查询端口。
-
-`resources` 需要知道"这台设备上还有没有在途任务"，但不该 import `casework`——
-用例台账在 `casework`，资源域只在下面。台账在 import 时把查询函数注册进来；
-未注册时按"没有在途任务"回答（此时也确实没有跑批）。
-"""
 from __future__ import annotations
 
 from typing import Any, Callable

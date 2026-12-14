@@ -1,4 +1,3 @@
-"""Persist Agent progress in Nexus SQL; no device or case actions."""
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
@@ -18,7 +17,6 @@ def operate(owner_user_id: str, workflow_id: str, operation: str, args: dict) ->
     try:
         return _operate(owner_user_id, workflow_id, operation, args, sync=False)
     except _NeedsReceiptSync:
-        # Recompute in a fresh writer transaction; never promote a stale WAL snapshot.
         return _operate(owner_user_id, workflow_id, operation, args, sync=True)
 
 
@@ -44,7 +42,6 @@ def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *
     if live_projection and (args.get('report_id') or args.get('cursor')):
         raise ValueError('workflow_execution_view_live_only')
     with session_scope() as db:
-        # Live projections can read a WAL snapshot without reserving the writer.
         db.execute(sql("BEGIN" if read_only else "BEGIN IMMEDIATE"))
         row = db.get(AgentWorkflow, (owner, workflow_id))
         old = deepcopy(row.state) if row else None
@@ -67,10 +64,6 @@ def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *
             source_read_id = text(args.get("source_read_id", ""), "source_read_id", 128, required=False)
             if not source_read_id:
                 raise ValueError("source_read_id is required")
-            # Every init, including an idempotent retry or a legacy-workflow
-            # upgrade, revalidates the successful receipt in the same immediate
-            # transaction. Explicit compatibility fields must agree instead of
-            # being silently replaced by cached workflow values.
             from mino_nexus.casework.case_sources import resolve_successful_read
 
             canonical = resolve_successful_read(source_read_id, owner, db=db)
@@ -91,8 +84,6 @@ def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *
                 supplied_source = workflow_source(args["source"])
                 if supplied_source != canonical["source"]:
                     raise ValueError("source does not match successful source read")
-            # Use only the validated receipt snapshot. The transition still
-            # compares it with any already-locked workflow identity.
             args = {**args, "source_read_id": canonical["read_id"],
                     "expected_units": expected_units, "source": canonical["source"],
                     "project_id": canonical["project_id"], "case_sources": canonical.get("case_sources", {})}
@@ -171,8 +162,6 @@ def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *
                          and c.get('session_id') == receipt.get('session_id')), {})
             control = (calibration.get('mapping') or {}).get('control')
             evidence = case.get('execution_evidence') or {}
-            # Formal trigger proof must include this control, and readback must
-            # carry the declared conditions. A receipt alone does not prove alias equivalence.
             results = evidence.get('obligation_results') or []
             proof = next((p for p in results if p.get('source_ref') == calibration.get('source_ref')
                           and p.get('status') == 'pass' and p.get('observation_id')

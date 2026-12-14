@@ -1,7 +1,3 @@
-"""助手的数据层：身份绑定、助手档案、调用轨迹、订阅、MCP token。
-
-不含任何「以某个用户身份执行」的逻辑；执行层单独设计。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -35,9 +31,6 @@ def mask_id(value: str) -> str:
     if len(v) <= 4:
         return v[:1] + "***" if v else ""
     return v[:2] + "***" + v[-2:]
-
-
-# ---------------- 绑定码 / 身份 ----------------
 
 
 def create_bind_code(user_id: str, *, node_id: str, channel: str, instance_id: str) -> dict[str, Any]:
@@ -76,7 +69,6 @@ def _route_args(channel: str, instance_id: str, node_id: str) -> str:
 
 def consume_bind_code(code: str, *, channel: str, tenant: str, sender_id: str,
                       instance_id: str = "", node_id: str = "") -> Optional[str]:
-    """同一事务校验归属、条件删除一次性码并创建映射；不可覆盖其他主人。"""
     from mino_nexus.models.assistant import ImBindCode, ImRouteIdentity, AssistantProfile
     from sqlalchemy import delete
     from sqlalchemy.exc import IntegrityError
@@ -88,7 +80,6 @@ def consume_bind_code(code: str, *, channel: str, tenant: str, sender_id: str,
             route = (profile.extra or {}).get("bind_code_route") if profile else None
             if route != {"node_id": node_id, "channel": channel, "instance_id": instance_id}:
                 return None
-            # DELETE RETURNING 同时校验与抢占。跨账号尝试不消耗该码。
             owner = db.execute(delete(ImBindCode).where(
                 ImBindCode.code == str(code or "").strip(), ImBindCode.user_id == uid,
                 ImBindCode.expires_at > now).returning(ImBindCode.user_id)).scalar_one_or_none()
@@ -109,7 +100,6 @@ def consume_bind_code(code: str, *, channel: str, tenant: str, sender_id: str,
 
 def bind_identity(user_id: str, *, channel: str, tenant: str, sender_id: str,
                   instance_id: str = "", node_id: str = "") -> str:
-    """用于明确维护操作或已验证的渠道登录本人关联，无法改写既有身份归属。"""
     from mino_nexus.models.assistant import ImRouteIdentity
     if _route_args(channel, instance_id, node_id) != user_id:
         raise PermissionError("该身份无法绑定")
@@ -144,14 +134,12 @@ def find_identity(channel: str, tenant: str, sender_id: str, *, instance_id: str
 
 
 class ImBindingError(PermissionError):
-    """绑定校验的固定原因码；不把身份或渠道凭据写进异常。"""
     def __init__(self, reason: str):
         super().__init__("社交绑定已失效")
         self.reason = reason
 
 
 def require_im_binding(user_id: str, channel: str, node_id: str, reply_ctx: dict[str, Any]) -> None:
-    """每次模型、工具和发送前复核同一绑定；解绑再绑定也不能复活旧请求。"""
     from mino_nexus.platform.identity import require_user_id
     from mino_nexus.resources.node_source import source_validation as _source_validation
     require_user_id(user_id)
@@ -165,8 +153,6 @@ def require_im_binding(user_id: str, channel: str, node_id: str, reply_ctx: dict
     if not reply_ctx.get("binding_key") or row["binding_key"] != reply_ctx["binding_key"]:
         raise ImBindingError("binding_changed")
     source_ctx = dict(reply_ctx)
-    # 旧版持久请求遗漏了固定渠道的 transport。只在绑定已验证后恢复路由标记；
-    # 真实入站仍由 gateway 严格校验，显式错误标记也不能被修正或绕过。
     if channel == "feishu_cli" and source_ctx.get("transport") in (None, ""):
         source_ctx["transport"] = "feishu_cli"
     source_owner, reason = _source_validation({"channel": channel, "node_id": node_id,
@@ -200,7 +186,6 @@ def list_identities(user_id: str, *, merge_accounts: bool = False) -> list[dict[
 
     with session_scope() as db:
         rows = db.query(ImRouteIdentity).filter(ImRouteIdentity.user_id == user_id).order_by(ImRouteIdentity.id).all()
-        # 同一账号重新登录可能更换机器人实例；保留路由记录，只合并管理视图。
         accounts = {}
         for row in rows:
             key = (row.channel, row.node_id, row.tenant, row.sender_id,
@@ -231,7 +216,6 @@ def delete_identity(user_id: str, identity_id: int) -> bool:
         from mino_nexus.models.assistant import AssistantSubscription
         db.query(AssistantSubscription).filter_by(user_id=user_id, channel=row.channel,
             sender_id=row.sender_id, node_id=row.node_id, status="active").update({"status": "cancelled"})
-        # 解绑账号时同时撤销该节点旧实例的绑定，避免旧登录恢复后重新生效。
         bindings = db.query(ImRouteIdentity).filter_by(user_id=user_id, channel=row.channel,
             node_id=row.node_id, tenant=row.tenant, sender_id=row.sender_id)
         if row.channel != "wechat":
@@ -242,9 +226,6 @@ def delete_identity(user_id: str, identity_id: int) -> bool:
     if left is None:
         revoke_assistant_token(user_id)
     return True
-
-
-# ---------------- 助手档案 ----------------
 
 
 def get_profile(user_id: str) -> dict[str, Any]:
@@ -279,9 +260,6 @@ def save_profile(user_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     return get_profile(user_id)
 
 
-# ---------------- 轮次轨迹 ----------------
-
-
 def _trace_value(value: Any) -> Any:
     from mino_nexus.core.secret_redaction import sanitize
 
@@ -305,7 +283,6 @@ def new_turn_id() -> str:
 
 
 def msg_seen(msg_key: str) -> bool:
-    """IM 会重投消息。同一个 msg_key 已有轨迹就视为重复。"""
     from mino_nexus.models.assistant import AssistantTurn
 
     if not msg_key:
@@ -444,9 +421,6 @@ def get_turn(user_id: str, turn_id: str) -> Optional[dict[str, Any]]:
         return out
 
 
-# ---------------- 订阅 ----------------
-
-
 def add_subscription(sub: dict[str, Any]) -> int:
     from mino_nexus.models.assistant import AssistantSubscription
 
@@ -552,9 +526,6 @@ def finish_subscription(sub_id: int) -> None:
             row.status = "done"
 
 
-# ---------------- MCP token（只存哈希） ----------------
-
-
 def _hash_token(token: str) -> str:
     return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
 
@@ -604,7 +575,6 @@ def revoke_mcp_token(user_id: str, token_id: int) -> bool:
 
 
 def resolve_api_token(token: str) -> Optional[str]:
-    """MCP token 或助手 token 有效，返回其主人的 user_id，并记最近使用时间。"""
     from mino_nexus.models.assistant import AssistantMcpToken
 
     if not is_api_token(token):
@@ -630,8 +600,6 @@ def flush_token_usage():
 
 
 def ensure_assistant_token(user_id: str) -> str:
-    """每个绑定过 IM 的用户一枚助手 token。明文只存在 assistant_profiles.extra（Nexus 自己的库），
-    表里只留哈希。有效就复用，被吊销或丢了就重新签发。"""
     from mino_nexus.models.assistant import AssistantMcpToken, AssistantProfile
 
     def reusable(db, profile):
@@ -684,7 +652,6 @@ def revoke_assistant_token(user_id: str) -> None:
 
 
 def create_probe_token(name: str = "maintenance") -> dict[str, Any]:
-    """Local maintenance credential; no user profile or business API access."""
     from mino_nexus.models.assistant import AssistantMcpToken
     token = "mino_probe_" + secrets.token_urlsafe(32)
     with session_scope() as db:
@@ -696,7 +663,6 @@ def create_probe_token(name: str = "maintenance") -> dict[str, Any]:
 
 
 def resolve_probe_token(token: str) -> bool:
-    """Read-only authentication: no last_used_at update or assistant token."""
     if not str(token or "").startswith("mino_probe_"):
         return False
     from mino_nexus.core.database import SessionLocal
@@ -709,7 +675,6 @@ def resolve_probe_token(token: str) -> bool:
 
 
 def _resolve_token_session(raw: str):
-    """助手 token / MCP token：权限等同其主人，可随时在 Workbench 吊销。"""
     if not is_api_token(raw):
         return None
     from mino_nexus.platform import auth_store

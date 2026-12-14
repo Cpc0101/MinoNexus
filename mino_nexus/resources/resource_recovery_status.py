@@ -1,4 +1,3 @@
-"""Owner-scoped recovery diagnostics; no credentials or mutable lease payloads."""
 from __future__ import annotations
 
 import time

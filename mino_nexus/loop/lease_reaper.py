@@ -1,4 +1,3 @@
-"""Expiry selects candidates; original stop evidence and epochs authorize settlement."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -62,11 +61,6 @@ def _release_in_transaction(db, *, task_id: str, aliases: set[str], projects: se
 def force_release_task_resources(task_id: str, *, reason: str, actor: str | None = None,
                                  request_id: str = "", verification_kind: str = "operator_force_release",
                                  expected_expiry_cutoff: float | None = None) -> dict[str, Any]:
-    """Release every holding owned by a task without touching its business verdict.
-
-    Both automatic and manual reclamation require a terminal task and durable
-    stop evidence. Expiry alone is not proof that a worker has stopped.
-    """
     from sqlalchemy import text
     from mino_nexus.casework import run_store
     from mino_nexus.core.database import session_scope
@@ -139,7 +133,6 @@ def force_release_task_resources(task_id: str, *, reason: str, actor: str | None
 
 
 def _resolve_task_id(lease_run_id: str) -> tuple[str, set[str], set[str]]:
-    """Return (task_id, aliases, project_ids) for a lease holder."""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.scout_record import ScoutRecord
 
@@ -157,11 +150,6 @@ def _resolve_task_id(lease_run_id: str) -> tuple[str, set[str], set[str]]:
 
 def reap_expired_account_leases(*, now: float | None = None, grace_sec: float = EXPIRED_LEASE_GRACE_SEC,
                                 limit: int = 64) -> list[dict[str, Any]]:
-    """Release expired account leases in bounded batches.
-
-    Expired candidates are rechecked under the write transaction. Live tasks,
-    renewed leases and holders without stop evidence remain occupied.
-    """
     from mino_nexus.casework import run_store
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.pool_account import PoolAccount
@@ -176,8 +164,6 @@ def reap_expired_account_leases(*, now: float | None = None, grace_sec: float = 
     cutoff = current_time - max(0.0, float(grace_sec))
     candidates: list[tuple[str, str]] = []
     with session_scope() as db:
-        # JSON expiry values are not portable SQL predicates across SQLite
-        # deployments. Scan the pool; bound successful reclamations per batch.
         for account in db.query(PoolAccount).all():
             lease = account.lease if isinstance(account.lease, dict) else {}
             lease_run_id = str(lease.get("run_id") or "").strip()
@@ -201,7 +187,6 @@ def reap_expired_account_leases(*, now: float | None = None, grace_sec: float = 
                     verification_kind="expired_lease_reaper", expected_expiry_cutoff=cutoff)
                 results.append({"task_id": task_id, "released": released})
             else:
-                # No indexed attempt means there is no durable stop evidence.
                 continue
         except Exception as exc:
             SLog.w(TAG, f"expired lease reap failed lease={lease_run_id[:16]} "

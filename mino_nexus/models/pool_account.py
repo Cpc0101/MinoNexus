@@ -1,4 +1,3 @@
-"""项目号池账号：规范化表 + 按 facet 可索引。"""
 from __future__ import annotations
 
 from sqlalchemy import Column, Index, Integer, String, Text
@@ -18,7 +17,6 @@ class PoolAccount(Base):
     phone = Column(String, default="")
     email = Column(String, default="")
     username = Column(String, default="")
-    # 保存 AES-GCM 密文；明文只在 Store 的单个字段读取边界出现。
     password = Column(Text, default="")
     otp = Column(Text, default="")
     kind = Column(String, default="mixed")

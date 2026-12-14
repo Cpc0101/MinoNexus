@@ -1,4 +1,3 @@
-"""业务知识条目。落 knowledge_entries。"""
 from __future__ import annotations
 
 import time

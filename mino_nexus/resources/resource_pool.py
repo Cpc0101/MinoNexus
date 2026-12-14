@@ -1,7 +1,3 @@
-"""测试账号资源池：Typed Facets、Requirement DSL、探针观测、Profile 模板。
-
-标签 tags 仅作一次性迁移输入，匹配与展示真源均为 facets。
-"""
 from __future__ import annotations
 
 import copy
@@ -9,7 +5,6 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Callable, Optional
 
-# --- Facet schema (v1) ---
 LIFECYCLE = frozenset({"unregistered", "registered", "unknown"})
 SESSION = frozenset({"logged_out", "logged_in", "guest", "unknown"})
 PROFILE_DATA = frozenset({"none", "filled", "unknown"})
@@ -46,7 +41,6 @@ FACET_LABELS: dict[str, dict[str, str]] = {
     },
 }
 
-# 补池 / 入库模板（Console 可选用 profile_id 初始化 facets）
 POOL_PROFILES: dict[str, dict[str, str]] = {
     "fresh_user": {
         "lifecycle": "unregistered",
@@ -136,7 +130,6 @@ def normalize_facets(raw: Any) -> dict[str, str]:
 
 
 def migrate_tags_to_facets(tags: list[Any], facets: dict[str, str] | None) -> dict[str, str]:
-    """旧 tags 一次性合并进 facets（仅填空位，不覆盖已有明确 facet）。"""
     out = normalize_facets(facets or {})
     blob = " ".join(str(t) for t in (tags or []) if str(t).strip())
     if not blob:
@@ -188,7 +181,6 @@ def format_facets_brief(facets: dict[str, str]) -> str:
     return " · ".join(parts) if parts else "未标注状态"
 
 
-# UI 列表/详情用的结构化展示（Console 可直接渲染 chip）
 FACET_UI_ORDER = (
     ("lifecycle", "注册"),
     ("session", "会话"),
@@ -239,8 +231,6 @@ def lease_display(lease: dict[str, Any] | None) -> dict[str, str]:
     }
 
 
-# --- Requirement DSL ---
-
 def _clause(facet: str, op: str, value: str) -> dict[str, str]:
     return {"facet": facet, "op": op, "value": str(value).strip().lower()}
 
@@ -250,7 +240,6 @@ def empty_requirements() -> dict[str, Any]:
 
 
 def relax_pool_session_for_device_login(req: dict[str, Any] | None) -> dict[str, Any]:
-    """租号时 session 硬约束降为 prefer（设备登录在 prep 完成）。"""
     import copy
 
     out = copy.deepcopy(req or empty_requirements())
@@ -278,7 +267,6 @@ def compile_requirements_from_text(
     want_address: bool = False,
     env: str = "",
 ) -> dict[str, Any]:
-    """从用例前置 / CaseScene 编译 Requirement DSL。"""
     pre = str(precondition or "").strip()
     req = empty_requirements()
     if env:
@@ -292,7 +280,6 @@ def compile_requirements_from_text(
 
     session = str(session_hint or "").strip().lower()
     if session == "logged_in":
-        # 设备侧要 logged_in；号池租号仍可选 logged_out/unknown，登录在 prep 完成
         req["prefer"].append(_clause("session", "eq", "logged_in"))
         if "lifecycle" not in pre and "注册" not in pre:
             req["prefer"].append(_clause("lifecycle", "eq", "registered"))
@@ -421,8 +408,6 @@ def _eval_clause(
     op = str(clause.get("op") or "eq").strip().lower()
     want = str(clause.get("value") or "").strip().lower()
     got = str(facets.get(facet) or "unknown").strip().lower()
-    # Missing facts never satisfy negative/absence requirements implicitly.
-    # Explicit eq unknown / in ...,unknown is still supported.
     if got == "unknown":
         return (op == "eq" and want == "unknown") or (
             op == "in" and "unknown" in {x.strip() for x in want.split(",")})
@@ -454,7 +439,6 @@ def _eval_clause(
 
 
 def account_facet_values_for_match(row: dict[str, Any] | None) -> dict[str, str]:
-    """租号 / 筛号匹配用：库内 facets 真源 + 五维归一（含模板扩展字段）。"""
     row = row if isinstance(row, dict) else {}
     stored = row.get("facets") if isinstance(row.get("facets"), dict) else {}
     core = account_facets(row)
@@ -464,7 +448,6 @@ def account_facet_values_for_match(row: dict[str, Any] | None) -> dict[str, str]
         v = str(val or "").strip().lower()
         if k and v:
             out[k] = v
-    # Identity comes from the account row, never from editable business tags.
     for key in ("id", "account_id", "phone", "email", "username", "env"):
         out[key] = str(row.get(key) or (row.get("id") if key == "account_id" else "") or "")
     return out
@@ -474,7 +457,6 @@ def merge_observed_facets(
     stored: dict[str, str],
     observed: dict[str, str] | None,
 ) -> dict[str, str]:
-    """探针观测覆盖 session；其余以池内登记为主。"""
     out = dict(stored) if isinstance(stored, dict) else normalize_facets(stored)
     obs = observed if isinstance(observed, dict) else {}
     for key in ("session",):
@@ -490,7 +472,6 @@ def _reference_score(
     *,
     field_defs: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[int, list[str]]:
-    """前置只参与排序。未满足的条款记 0，不把账号排除。"""
     reasons: list[str] = []
     score = 0
     for clause in requirements.get("all") or []:
@@ -517,7 +498,6 @@ def match_requirements(
     observed: dict[str, str] | None = None,
     field_defs: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[bool, int, list[str]]:
-    """硬约束 all 不满足则 reject；prefer 只影响得分。"""
     eff = merge_observed_facets(facets if isinstance(facets, dict) else {}, observed)
     defs = field_defs if isinstance(field_defs, dict) else {}
     reasons: list[str] = []
@@ -651,8 +631,6 @@ def pick_accounts_by_requirements(
     return scored[:48]
 
 
-# --- Facet 转移（用例执行写回号池）---
-
 _DYNAMIC_TRANSITION_SOURCES = frozenset({
     "case_pass",
     "probe",
@@ -758,8 +736,6 @@ def apply_facet_updates(
         key = str(key).strip()
         new_val = str(new_val).strip().lower()
         if key in static_ext:
-            # 形象这类静态号池字段只接受人工编辑和用例预期已证明的写回。
-            # 用例结束的模型推断不能把「已配置形象」写成「未配置形象」。
             numeric_fact = is_numeric_fact(defs_by_key.get(key))
             if source not in ("manual", "manual_console", "case_pass", "reset", "log_restore") and not (
                 numeric_fact and source == "ai_case_end"
@@ -818,7 +794,6 @@ def _expected_text(expected: Any) -> str:
 
 
 def infer_pass_effects(precondition: str, expected: Any) -> dict[str, str]:
-    """用例成功后的默认 facet 效应（可被 case.meta.facet_effects 覆盖）。"""
     exp_text = _expected_text(expected)
     blob = f"{precondition} {exp_text}"
     effects: dict[str, str] = {}
@@ -840,13 +815,11 @@ _PROFILE_SHAPE_PASS_CAMERA_RE = re.compile(r"进入拍摄|拍摄页", re.I)
 
 
 def _infer_profile_shape_pass_effects(expected: Any) -> dict[str, str]:
-    """用例 pass 且预期证明形象已保存时，写回号池形象 facet（与租号 field_7065t5 对齐）。"""
     from mino_nexus.resources.accounts.requirement_compile import PROFILE_SHAPE_FACETS
 
     exp = _expected_text(expected)
     if not exp.strip():
         return {}
-    # 仅「进到形象页」不算配置完成（如登录后停在选择形象页但未点完成）
     if not _PROFILE_SHAPE_PASS_SAVE_RE.search(exp):
         return {}
     if _PROFILE_SHAPE_PASS_CAMERA_RE.search(exp) or "保存成功" in exp:
@@ -870,12 +843,9 @@ def observe_session_from_probe(session_block: str) -> dict[str, str]:
     return {}
 
 
-# --- Lease TTL ---
-
 def lease_expired(lease: dict[str, Any], *, now: Optional[datetime] = None) -> bool:
     if not isinstance(lease, dict):
         return True
-    # Expiration describes the clock, not permission to clear a holder.
     exp = str(lease.get("expires_at") or "").strip()
     if not exp:
         return False
@@ -883,8 +853,6 @@ def lease_expired(lease: dict[str, Any], *, now: Optional[datetime] = None) -> b
         dt = datetime.fromisoformat(exp)
     except ValueError:
         return False
-    # Legacy leases have local timestamps without an offset; V5 leases use
-    # timezone-aware UTC timestamps. Normalize both before comparing.
     ref = (now or datetime.now().astimezone()).astimezone()
     return ref >= dt.astimezone()
 
@@ -941,12 +909,9 @@ def lease_blocks_other_holder(
     run_id: str,
     sn: str = "",
 ) -> bool:
-    """租约是否被其它 run 或同 run 其它设备占用。"""
     row = lease if isinstance(lease, dict) else {}
     if not str(row.get("run_id") or "").strip():
         return False
-    # TTL is a liveness signal, not proof that the holder stopped.
-    # Explicit release/reconciliation must clear the stored lease.
     rid = str(run_id or "").strip()
     other = str(row.get("run_id") or "").strip()
     if other != rid:

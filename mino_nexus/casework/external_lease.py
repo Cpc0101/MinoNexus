@@ -1,4 +1,3 @@
-"""外部执行的软租约：登记「谁、哪台、什么时间段」，冲突只提示不拒绝。"""
 from __future__ import annotations
 
 import time

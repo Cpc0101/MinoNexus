@@ -1,4 +1,3 @@
-"""请求、焦点、偏好和群策略。只有规范业务参数持久化。"""
 from __future__ import annotations
 import time
 import hashlib
@@ -328,7 +327,6 @@ def require_generation(origin: dict, generation: int) -> None:
         raise PermissionError('会话已被新消息打断，旧解析结果不再执行')
 
 
-
 def transfer(request_id: str, revision: int, origin: dict) -> dict:
     uid = require_user_id()
     lane = lane_for(uid, origin)
@@ -341,7 +339,6 @@ def transfer(request_id: str, revision: int, origin: dict) -> dict:
         _set_focus(db, uid, lane, request_id)
         row = db.get(Pending, request_id)
         return _view(row)
-
 
 
 def revise_scope(request_id: str, revision: int, modules: list[str]) -> dict:

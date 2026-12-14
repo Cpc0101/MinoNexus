@@ -1,4 +1,3 @@
-"""Verify manifest-based retention and post-deployment cleanup against disposable releases."""
 import json
 import os
 from pathlib import Path

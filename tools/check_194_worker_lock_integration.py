@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-""".194 durable-pulse integration: temporary SQLite, no service/device/API calls."""
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -81,7 +80,6 @@ def prepare(root):
         unknown=seed('unknown');claim=C.transition('unknown',C.current(unknown));assert C.allow_dispatch('unknown',claim)
         data=payload(unknown);records.register(node_id='synthetic',payload=data,context={})
         assert records.begin_legacy_submission(data['session_id'])==1
-        # The independent simulated end already executed once; its ACK was lost.
         (root/'executions').write_text('unknown\n')
         missing=seed('missing')
         with db.session_scope() as session:
@@ -114,8 +112,6 @@ def recover(root):
     from mino_nexus.models.run_reconciliation import RunReconciliation
     receipt=json.loads((root/'receipt.json').read_text())
     with execution_user(OWNER),adapters(root):
-        # A normal due pulse must not rely on startup scanning to fence a
-        # legacy plain script lacking positive admission evidence.
         run_reconciler.reconcile_now('missing')
         assert run_store.get('missing')['cases'][0]['execution_started']=='unknown'
         assert (root/'executions').read_text().splitlines()==['unknown']
@@ -130,8 +126,6 @@ def recover(root):
         def kickoff(_):
             with execution_user(OWNER):run_reconciler.reconcile_now('certified')
         with ThreadPoolExecutor(max_workers=3) as pool:list(pool.map(kickoff,range(3)))
-        # A concurrent schedule write may make the nonblocking checkpoint
-        # probe yield. Bounded original due-work pulses must then advance it.
         for _ in range(3):
             if not run_store.task_is_live(run_store.get('certified')):
                 break
@@ -148,7 +142,6 @@ def recover(root):
         assert set((root/'lookups').read_text().splitlines())=={receipt['unknown_attempt']+'\t'+'record.status'}
         assert records.get(receipt['unknown_attempt'])['context']['legacy_never_submitted'] is False
         assert run_store.task_is_live(run_store.get('unknown'))
-        # Retired .194 scheduling tokens cannot advance the #13 checkpoint.
         Q.schedule('unknown',wake=True);work=Q.claim(task_id='unknown');before=C.current(run_store.get('unknown'))
         with db.session_scope() as session:
             row=session.get(RunReconciliation,'unknown');row.claim_until=0
@@ -172,12 +165,10 @@ def multi_pulse(root):
     event.listen(db.engine,'before_cursor_execute',
                  lambda c,cur,sql,p,ctx,many:begins.append(sql) if sql=='BEGIN IMMEDIATE' else None)
     with execution_user(OWNER):
-        # 1. Idle claim must not acquire a SQLite writer lock.
         before=len(begins)
         assert Q.claim() is None
         assert len(begins)==before, f'idle claim took writer lock: {begins[before:]}'
 
-        # 2. Multi-case formal task across multiple async pulses.
         cases=[
             run_store.seed_case('multi',dict(case_id='c1',script_path='synthetic.py'),0,sn='dev-m'),
             run_store.seed_case('multi',dict(case_id='c2',script_path='synthetic.py'),1,sn='dev-m'),
@@ -185,7 +176,6 @@ def multi_pulse(root):
         run_store.put(dict(run_id='multi',owner_user_id=OWNER,status='running',durable_reconciliation=True,
             client_request_id='multi',request_digest='original-multi',sn='dev-m',sns=['dev-m'],platform='android',
             cases=cases,device_targets={'dev-m':dict(sn='dev-m',node_id='synthetic',platform='android')}))
-        # Non-wake schedule on an already-registered reconciliation row takes 0 writer locks.
         before=len(begins)
         Q.schedule('multi',wake=False)
         assert len(begins)==before, f'noop schedule took writer lock: {begins[before:]}'
@@ -226,26 +216,21 @@ def multi_pulse(root):
              patch('mino_nexus.loop.observe.agent_stream.emit_testing_task',side_effect=emits.append), \
              patch('mino_nexus.casework.run_resource_release.release_run_resource_holdings'), \
              patch.object(tasks,'wait_attempt',side_effect=fake_wait):
-            # Pulse 1: dispatches c1 only (execution_pending).
             run_reconciler.reconcile_now('multi')
             assert dispatched==['c1']
             assert run_store.task_is_live(run_store.get('multi'))
-            # Pulse 2: c1 still running -> c2 must NOT dispatch early.
             Q.schedule('multi',wake=True);run_reconciler.reconcile_now('multi')
             assert dispatched==['c1']
-            # Pulse 3: c1 seals as fail -> c2 dispatches once.
             sealed['c1']='fail'
             Q.schedule('multi',wake=True);run_reconciler.reconcile_now('multi')
             assert dispatched==['c1','c2']
             assert run_store.task_is_live(run_store.get('multi'))
-            # Pulse 4: c2 seals as skipped -> run finishes with accurate fail status (not hardcoded done).
             sealed['c2']='skipped'
             Q.schedule('multi',wake=True);run_reconciler.reconcile_now('multi')
             final=run_store.get('multi')
             assert not run_store.task_is_live(final) and final['status']=='fail', final['status']
             assert finishes and any(e.get('event')=='task_finished' and e.get('run_id')=='multi' for e in emits)
 
-            # 3. Fresh UI script run without client_request_id must execute, not fail as nexus_restarted.
             ui_case=run_store.seed_case('ui-no-req',dict(case_id='ui1',script_path='synthetic.py'),0,sn='dev-ui')
             ui_doc=run_store.put(dict(run_id='ui-no-req',owner_user_id=OWNER,status='running',
                 durable_reconciliation=True,sn='dev-ui',sns=['dev-ui'],platform='android',cases=[ui_case],
@@ -256,7 +241,6 @@ def multi_pulse(root):
             assert not run_store.task_is_live(ui_final) and ui_final['cases'][0]['status']=='skipped', ui_final
             assert ui_final['cases'][0].get('reason_code')!='nexus_restarted'
 
-            # 4. Mixed evidence: c1 crossed allow_dispatch with missing ScoutRecord -> isolated; c2 stays pending.
             mix_cases=[
                 run_store.seed_case('mix',dict(case_id='m1',script_path='synthetic.py'),0,sn='dev-mix'),
                 run_store.seed_case('mix',dict(case_id='m2',script_path='synthetic.py'),1,sn='dev-mix'),

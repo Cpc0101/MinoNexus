@@ -1,7 +1,3 @@
-"""一次运行只触发：告诉持有该设备的 Scout 跑哪条用例、用哪个仓库和提交。
-
-拉取仓库、定位脚本、读 config.yaml、执行都在 Scout，Nexus 不参与脚本仓库的执行，也不逐步决策。
-"""
 from __future__ import annotations
 
 import time
@@ -78,7 +74,6 @@ def dispatch_script_case(
             restore_leases_for_run(ctx, run_id)
     except Exception as exc:
         SLog.w(TAG, f"restore lease failed case={cid}: {exc!r}")
-    # Persist admission before the short ACK. Long execution belongs to Scout.
     from mino_nexus.resources.node_registry import get_registry
     node, node_reason = get_registry().resolve(sn)
     from mino_nexus.resources.device_admission import bundle_group_for
@@ -204,7 +199,6 @@ def dispatch_script_case(
                         case_id=cid,
                         sn=sn,
                         platform=effective_platform,
-                        # Scout 记录绑定节点认证账号；实体手机跨账号时线路用它。
                         owner_user_id=target_owner(
                             sn, effective_platform,
                             str(current_user_id() or doc.get("plugin_user_id") or ""), node),
@@ -304,7 +298,6 @@ def dispatch_script_case(
 
 def _device_hint(node: Any, sn: str, platform: str, env: str, app_id: str,
                 project_id: str = "") -> dict[str, Any]:
-    """Scout 读仓库里的 config.yaml；Nexus 只给环境、应用 id/key 和设备标识。"""
     hint: dict[str, Any] = {"env": env, "app_id": str(app_id or "")}
     try:
         from mino_nexus.resources import repo_apps
@@ -326,7 +319,6 @@ def _device_hint(node: Any, sn: str, platform: str, env: str, app_id: str,
 
 
 def _web_runtime_capability_error(node: Any, platform: str, requested: list[str]) -> str:
-    """Require a Scout contract that actually enforces ScriptRun.web_capabilities."""
     if platform != "web":
         return ""
     rows = getattr(node, "runtime_capabilities", None)
@@ -381,7 +373,6 @@ def list_requirement_scripts(
     requirement_id: str,
     run_id: str,
 ) -> list[dict[str, str]]:
-    """让持有设备的 Scout 列出 tests/<需求ID> 下的脚本。Nexus 不克隆仓库。"""
     from mino_nexus.resources.node_registry import get_registry
 
     node, reason = get_registry().resolve(sn)

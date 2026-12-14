@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Validate and atomically publish a Scout release manifest."""
 from __future__ import annotations
 
 import argparse

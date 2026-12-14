@@ -1,4 +1,3 @@
-"""Bounded workflow projections with revision/hash-stable section cursors."""
 from copy import deepcopy
 import base64
 import binascii
@@ -56,7 +55,6 @@ def _preview(value, limit=20):
 
 def compact(view, *, preview_limit=20, maximum=PAGE_BYTES):
     result = _preview(deepcopy(view), preview_limit)
-    # Reports are separate immutable SQL rows; their metadata is the only inline projection.
     result['reports'] = [{k: v for k, v in r.items() if k != 'snapshot'} for r in view.get('reports', [])[-preview_limit:]]
     values = sections(view)
     result['pages'] = {k: {'total': len(v), 'preview_limit': preview_limit, 'complete': len(v) <= preview_limit}
@@ -70,7 +68,6 @@ def compact(view, *, preview_limit=20, maximum=PAGE_BYTES):
         result['pages'] = {k: {'total': len(v), 'preview_limit': 3, 'complete': _preview(v, 3) == v} for k, v in values.items()}
         result['response_complete'] = False
     if _size(result) > maximum:
-        # Keep machine aggregate booleans/counters and identity, never claim the details were delivered.
         coverage = view.get('coverage', {})
         result = {k: deepcopy(view[k]) for k in ('workflow_id', 'scope', 'revision', 'updated_at', 'delivery_status', 'source_status', 'continuation',
             'budget_control', 'attempts_used', 'total_remaining', 'reference_total_remaining') if k in view}

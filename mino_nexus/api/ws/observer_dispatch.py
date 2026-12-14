@@ -1,4 +1,3 @@
-"""Bounded, lossy refresh notifications; durable execution data is read through HTTP."""
 from __future__ import annotations
 
 import asyncio
@@ -61,7 +60,6 @@ class ObserverDispatcher:
         event_type = str(payload.get("type") or "")
         data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
         run = str(data.get("task_id") or data.get("run_id") or "").split("::", 1)[0]
-        # An execution notice never inherits a physical device's shared visibility.
         device_notice = not run and event_type not in {"agent_step", "testing_task"}
         route = (run, str(data.get("node_id") or "") if device_notice else "",
                  str(data.get("sn") or "") if device_notice else "", publisher)
@@ -227,8 +225,6 @@ class ObserverDispatcher:
                 owners = await asyncio.to_thread(self._session_owners, tuple({client.token for client in candidates}))
             except Exception as exc:
                 SLog.w(TAG, f"实时会话核验暂不可用: {type(exc).__name__}")
-                # Keep the sockets, but withhold every frame until authorization succeeds.
-                # The next sweep retries even if no new notices arrive.
                 await asyncio.sleep(min(AUTH_SWEEP_SEC, 1.0))
                 continue
             for client in candidates:

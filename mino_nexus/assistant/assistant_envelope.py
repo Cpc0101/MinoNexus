@@ -1,4 +1,3 @@
-"""IM 入站归一化。平台能力需与适配器实测能力相交。"""
 from __future__ import annotations
 import hashlib
 import json

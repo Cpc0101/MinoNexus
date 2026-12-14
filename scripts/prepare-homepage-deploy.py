@@ -1,4 +1,3 @@
-"""Bind a homepage artifact and its deployment sources to a verified Workbench commit."""
 import base64
 import hashlib
 import importlib.util

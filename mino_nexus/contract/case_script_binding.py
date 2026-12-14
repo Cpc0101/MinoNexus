@@ -1,4 +1,3 @@
-"""Incremental fixed-revision script bindings without narrowing the source manifest."""
 from copy import deepcopy
 import re
 from pathlib import PurePosixPath

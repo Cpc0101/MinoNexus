@@ -1,4 +1,3 @@
-"""业务流逻辑块：从采集时序分段 + 边上流转驱动类型 + Studio 布局 hints。"""
 from __future__ import annotations
 
 import hashlib
@@ -7,7 +6,6 @@ from typing import Any
 
 DEFAULT_VERIFICATION = "verified"
 
-# 与 MinoStudio navRelationGraph WF_W / 行高对齐
 _LAYOUT_NODE_W = 260
 _LAYOUT_NODE_H = 520
 _LAYOUT_COL_STEP = 296
@@ -19,10 +17,8 @@ _LAYOUT_NAV_MAX_DX = 320
 _LAYOUT_NAV_MAX_DY = 56
 _LAYOUT_CANVAS_X0 = 48
 _LAYOUT_CANVAS_Y0 = 48
-# Studio 架构图 zoomToFit 前的虚拟画布中心（节点 bbox 质心对齐于此）
 _LAYOUT_CANVAS_CENTER_X = 640
 _LAYOUT_CANVAS_CENTER_Y = 420
-# 游离页相对主簇的最大纵向偏移（避免 _separate_rects 把页推到画布远端）
 _ORPHAN_MAX_BELOW_MAIN = 128.0
 _ORPHAN_ROW_STEP = 88.0
 
@@ -33,7 +29,6 @@ def _pick_display_blocks(
     max_count: int = 6,
     min_states: int = 2,
 ) -> list[dict[str, Any]]:
-    """画布展示用：优先多步、高频业务流，避免 9 列挤到画布右侧。"""
     rows = [b for b in blocks if len(b.get("state_ids") or []) >= min_states]
     if not rows:
         rows = list(blocks)
@@ -71,7 +66,6 @@ def infer_driver_for_nav_edge(
     meta: dict[str, Any],
     nav_action_types: dict[tuple[str, str], str],
 ) -> str:
-    """边上 transition.driver：结合 action_type、标签与 Atlas 观测默认。"""
     same = bool(src and src == dst)
     action_type = str(meta.get("action_type") or nav_action_types.get((src, dst)) or "tap")
     label = str(meta.get("action_label") or "")
@@ -137,7 +131,6 @@ def _semantic_flow_block_name(
 
 
 def refresh_atlas_wireframe_nav_hints(doc: dict[str, Any]) -> None:
-    """边 ↔ 线框 nav_to / from_hotspot_id 同步（build 末尾与 enrich 后调用）。"""
     from mino_nexus.navigation.atlas.nav_screen_registry import _annotate_wireframes_from_edges
 
     meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
@@ -149,7 +142,6 @@ def refresh_atlas_wireframe_nav_hints(doc: dict[str, Any]) -> None:
 
 
 def _read_atlas_flow_group_overrides(app_id: str) -> list[dict[str, Any]]:
-    """Console/草稿 meta.atlas_flow_groups → 展示块覆盖。"""
     if not str(app_id or "").strip():
         return []
     from mino_nexus.navigation.atlas import nav_calibration_store as calib
@@ -263,7 +255,6 @@ def _pair_meta_from_edges(
 
 
 def action_label_indicates_ui_back(label: str) -> bool:
-    """页面内返回控件（含「左上角返回箭头」）按返回语义，非前进 tap。"""
     raw = str(label or "").strip()
     if not raw:
         return False
@@ -290,7 +281,6 @@ def classify_nav_pair(
     nav_action_types: dict[tuple[str, str], str],
     pair_meta: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> str:
-    """forward | back | tab | weak — 用于逻辑块组成与块内排序权重。"""
     meta = (pair_meta or {}).get((src, dst)) or {}
     label = str(meta.get("action_label") or "")
     if action_label_indicates_ui_back(label):
@@ -324,7 +314,6 @@ def layout_left_right_pair(
     nav_action_types: dict[tuple[str, str], str],
     pair_meta: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> tuple[str, str] | None:
-    """架构图横轴：返回 ⇒ 返回到的页在左；其余跳转（含无操作/auto）⇒ 跳转前在左。"""
     kind = classify_nav_pair(src, dst, nav_action_types=nav_action_types, pair_meta=pair_meta)
     if kind == "tab":
         return None
@@ -342,7 +331,6 @@ def _collect_semantic_layout_constraints(
     pair_meta: dict[tuple[str, str], dict[str, Any]],
     include_timeline: bool = True,
 ) -> list[tuple[str, str, int]]:
-    """(before_left, after_right, weight)。"""
     out: list[tuple[str, str, int]] = []
     seen: set[tuple[str, str, int]] = set()
 
@@ -387,7 +375,6 @@ def order_states_in_flow_block(
     turn_cluster_ids: list[str] | None = None,
     include_timeline_constraints: bool = True,
 ) -> list[str]:
-    """块内从左到右：返回目标在左 > 跳转前在左（边 + 时间轴观测跳变）。"""
     sids = [str(s) for s in state_ids if str(s)]
     if len(sids) <= 1:
         return sids
@@ -434,7 +421,6 @@ def align_architecture_layout_x(
     nav_action_types: dict[tuple[str, str], str],
     turn_cluster_ids: list[str],
 ) -> None:
-    """全图节点 x：统一「跳转前 / 返回目标在左，跳转后 / 返回起点在右」。"""
     if not layout:
         return
     saved_y = {sid: int(pos.get("y") or 0) for sid, pos in layout.items()}
@@ -465,7 +451,6 @@ def align_layout_y_for_nav_pairs(
     edges: list[dict[str, Any]],
     nav_action_types: dict[tuple[str, str], str],
 ) -> None:
-    """有跳转关系的页对齐同一行（y），便于读 forward/返回 横排。"""
     if not layout:
         return
     pair_meta = _pair_meta_from_edges(edges)
@@ -502,7 +487,6 @@ def _nav_pairs_for_block_membership(
     edges: list[dict[str, Any]],
     nav_action_types: dict[tuple[str, str], str],
 ) -> list[tuple[str, str]]:
-    """Atlas 上凡可跳转（含返回/合成返回边）均参与成块；Tab 切换视为换流，不连块。"""
     pair_meta = _pair_meta_from_edges(edges)
     out: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
@@ -531,7 +515,6 @@ def _greedy_nav_chains_in_component(
     timeline_rank: dict[str, int],
     turn_cluster_ids: list[str] | None = None,
 ) -> list[list[str]]:
-    """在连通分量内按边观测次数贪心拼链，不要求 session 内连续点进。"""
     pair_meta = _pair_meta_from_edges(edges)
     weighted: list[tuple[int, str, str]] = []
     for ed in edges:
@@ -587,7 +570,6 @@ def _greedy_nav_chains_in_component(
             )
             chains.append(list(seed))
 
-    # 共享节点的链合并
     merged = True
     while merged:
         merged = False
@@ -708,7 +690,6 @@ def _longest_forward_chain_in_segment(
     nav_action_types: dict[tuple[str, str], str],
     pair_meta: dict[tuple[str, str], dict[str, Any]],
 ) -> list[str]:
-    """session 段中仅保留前向跳转 spine，削弱返回键造成的来回拉长。"""
     if len(segment) < 2:
         return list(segment)
     best: list[str] = []
@@ -739,7 +720,6 @@ def build_flow_blocks_hybrid(
     cluster_meta: dict[str, dict[str, Any]],
     atlas_state_ids: set[str],
 ) -> list[dict[str, Any]]:
-    """组成：Atlas 可跳转边（贪心成链）> session 仅计 session_hits。"""
     pair_meta = _pair_meta_from_edges(edges)
     timeline_rank = _timeline_state_rank(timeline, turn_cluster_ids)
     merged: dict[str, dict[str, Any]] = {}
@@ -805,7 +785,6 @@ def build_flow_blocks_hybrid(
                 matched = True
         if matched:
             continue
-        # 仅当 nav 图完全未覆盖该段时才落 timeline 块
         if spine_set <= nav_nodes:
             continue
         ordered = order_states_in_flow_block(
@@ -838,7 +817,6 @@ def build_flow_blocks_hybrid(
             "nav_link_count": 0,
         }
 
-    # 同一 state 可能落在多块：重排每块内顺序；primary 选择交给 _state_primary_block
     blocks = list(merged.values())
     for block in blocks:
         sids = _dedupe_consecutive_state_ids(block.get("state_ids") or [])
@@ -876,7 +854,6 @@ def segment_session_state_paths(
     turn_cluster_ids: list[str],
     nav_action_types: dict[tuple[str, str], str],
 ) -> list[list[str]]:
-    """单 session 内按 Tab 切换切分，保留有序 state 路径（去连续重复）。"""
     if not timeline or len(timeline) != len(turn_cluster_ids):
         return []
 
@@ -1025,7 +1002,6 @@ def _rect_overlap(a: dict[str, float], b: dict[str, float], gap: float) -> bool:
 
 
 def _separate_rects(rects: list[dict[str, Any]], gap: float, *, max_iter: int = 32) -> None:
-    """推开游离页与逻辑块的最小间距。"""
     blocks = [r for r in rects if r.get("kind") == "block"]
     orphans = [r for r in rects if r.get("kind") == "orphan"]
     for _ in range(max_iter):
@@ -1063,7 +1039,6 @@ def _main_nav_component(
     layout: dict[str, dict[str, Any]],
     edges: list[dict[str, Any]],
 ) -> set[str]:
-    """无向 nav 连通分量中节点数最多的一块（布局锚点）。"""
     if not layout:
         return set()
     adj: dict[str, set[str]] = {sid: set() for sid in layout}
@@ -1122,7 +1097,6 @@ def _center_layout_on_canvas(
     center_y: float | None = None,
     focus_sids: set[str] | None = None,
 ) -> None:
-    """将 focus 子集 bbox 质心平移到虚拟画布中心（默认全量；架构图应对主簇而非离群 orphan）。"""
     if not layout:
         return
     keys = [k for k in (focus_sids or set(layout.keys())) if k in layout]
@@ -1152,7 +1126,6 @@ def _snap_orphans_beside_main(
     orphan_sids: list[str],
     edges: list[dict[str, Any]],
 ) -> None:
-    """碰撞推开后，把游离页收回主 nav 簇右侧窄列，避免与主簇相距半个画布。"""
     if not orphan_sids:
         return
     main = _main_nav_component(layout, edges)
@@ -1187,7 +1160,6 @@ def _place_orphans_by_nav(
     default_x: int,
     default_y: int,
 ) -> None:
-    """游离页按跳转语义贴邻：跳转前/返回目标在左，跳转后在右。"""
     pair_meta = _pair_meta_from_edges(edges)
     component = _main_nav_component(layout, edges)
     comp_bbox = _component_node_bbox(layout, component) if component else None
@@ -1247,7 +1219,6 @@ def _place_orphans_by_nav(
 
 
 def _resolve_layout_overlaps(layout: dict[str, dict[str, Any]], *, gap: float = 36.0) -> None:
-    """节点 bbox 重叠时沿 x 推开（保持 y）。"""
     sids = list(layout.keys())
     w = float(_LAYOUT_NODE_W)
     h = float(_LAYOUT_NODE_H)
@@ -1280,7 +1251,6 @@ def compact_layout_by_nav_edges(
     max_dy: float | None = None,
     iterations: int = 10,
 ) -> None:
-    """仅拉近过大的纵向间距；不强行改 x，避免多目标页叠在同一列。"""
     if not layout:
         return
     lim_dy = float(max_dy if max_dy is not None else _LAYOUT_NAV_MAX_DY)
@@ -1319,7 +1289,6 @@ def layout_states_for_flow_blocks(
     turn_cluster_ids: list[str] | None = None,
     fallback_grid: dict[str, dict[str, int]] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """自由画布：块内横向排页；最终 x 按跳转/返回语义对齐。"""
     layout: dict[str, dict[str, Any]] = {}
     edge_list = edges if isinstance(edges, list) else []
     nav_types = nav_action_types if isinstance(nav_action_types, dict) else {}
@@ -1569,7 +1538,6 @@ def enrich_atlas_doc(
     fallback_layout: dict[str, dict[str, int]] | None = None,
     app_id: str = "",
 ) -> dict[str, Any]:
-    """写入 flow_blocks、边 transition、按块布局。"""
     edges = doc.get("edges") if isinstance(doc.get("edges"), list) else []
     states = doc.get("states") if isinstance(doc.get("states"), list) else []
     atlas_state_ids = {str(s.get("id") or "") for s in states if str(s.get("id") or "")}

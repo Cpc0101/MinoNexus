@@ -1,4 +1,3 @@
-"""Late transport receipts supplement the action ledger without rewriting a verdict."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -52,7 +51,6 @@ def record_late_result(identity: dict, result, *, receipt_id: str) -> bool:
             proof = data.get("stop_evidence")
             proof = proof if isinstance(proof, dict) else {}
             stopped = stop_query and stop_proof_matches(proof, item, current_generation=generation, doc=doc)
-            # Keep only protocol evidence, never response text, screenshots, input or secrets.
             receipts[receipt_id] = {"action_ref": deepcopy(ref), "request_ref": {
                     "run_id": result.run_id, "step_idx": result.step_idx},
                 "node_id": identity["node_id"], "sn": identity["sn"],
@@ -63,8 +61,6 @@ def record_late_result(identity: dict, result, *, receipt_id: str) -> bool:
                 "execution_started": boundary, "stop_confirmed": stopped,
                 "resource_reset_verified": False, "at": run_store._now(),
                 "business_result_unchanged": True}
-            # A late stop reply can satisfy the stop requirement for this exact action.
-            # Never turn a late write success/no-write claim into a reset or a new verdict.
             if (stopped and not run_store.task_is_live(doc)
                     and item.get("state") in {"pending", "isolated"}
                     and item.get("stop_confirmed") is not True):

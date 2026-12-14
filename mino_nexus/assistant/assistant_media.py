@@ -1,4 +1,3 @@
-"""附件在 Scout 保留；Nexus 仅临时读取并调用当前账号的配置模型。"""
 from __future__ import annotations
 import base64
 import io

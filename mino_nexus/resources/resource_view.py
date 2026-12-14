@@ -1,16 +1,3 @@
-"""测试资源安全读模型 + MCP 预约/释放。
-
-这个模块只服务「测试资源」模块的对外读模型：
-- 账号列表/详情/预约只返回账号元数据和凭据配置状态，绝不回传密码/OTP；
-- 账号读取、预约、选择与取码都必须显式绑定 app_id；
-- 设备台账去掉 session_key/session_generation 等会话凭据；
-- 环境只返回 secret 槽位名，不返回值；
-- 日志的 account_ident/detail/自由文本统一掩码；
-- 取码按账号固定码、环境固定码、Gmail、人工顺序解析。
-
-MCP 预约账号走号池已有的 lease 语义：一旦 claim，账号在资源视图里就是
-occupied（即使 lease 过期也仍占用，直到显式释放），与 run 租号一致。
-"""
 from __future__ import annotations
 
 import uuid
@@ -202,7 +189,6 @@ def accounts(
         items, env=env, state=state, lifecycle=lifecycle, q=q,
         raw_idents=raw_idents, raw_displays=raw_displays,
     )
-    # 保持号池原顺序，只把 occupied 稳定置前，便于先看到占用。
     items.sort(key=lambda item: item.get("state") != "occupied")
     total = len(items)
     lim = max(1, min(int(limit or DEFAULT_PAGE), MAX_PAGE))
@@ -254,7 +240,6 @@ def account_otp(
     from_allowlist: list[str] | None = None,
     subject_contains: str = "",
 ) -> dict[str, Any] | None:
-    """统一解析一个账号的验证码来源；不代替真实短信/邮件到达。"""
     from mino_nexus.resources.otp_resolve import gmail_inbox_address, resolve_effective_secrets
 
     doc = _env_doc(project_id)
@@ -566,7 +551,6 @@ _ENV_KEYS = ("key", "label", "description", "platform", "base_url")
 
 
 def _safe_url(value: Any) -> str:
-    """只保留 URL 的 scheme/host/path/非秘密查询参数；去掉 userinfo 与 fragment。"""
     raw = text(value, 300)
     if not raw:
         return ""
@@ -733,7 +717,6 @@ def reserve_account(
     run_id: str = "",
     ttl_sec: int | None = None,
 ) -> tuple[dict[str, Any] | None, str, str]:
-    """占用一个账号给 MCP 调用方。返回 (账号, 错误, run_id)。不返回凭证。"""
     doc = _env_doc(project_id)
     app_id = _require_app_scope(project_id, app_id)
     rows = list_test_accounts(doc, project_id=project_id)
@@ -839,7 +822,6 @@ def release_account(project_id: str, account_id: str, *, run_id: str = "") -> tu
 
 
 def select_accounts(project_id: str, *, app_id: str, env: str = "", data_requirements=None):
-    """Advisory shortlist; leasing still enforces the actual identity and scope."""
     from mino_nexus.resources.account_data_match import rank_account_data
     doc = _env_doc(project_id)
     app_id = _require_app_scope(project_id, app_id)

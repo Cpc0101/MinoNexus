@@ -1,4 +1,3 @@
-"""持久化业务请求和投递引用；不保存 IM 正文、模型消息或附件内容。"""
 from sqlalchemy import JSON, Boolean, Column, Integer, String, UniqueConstraint
 from mino_nexus.core.database import Base
 

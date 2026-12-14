@@ -1,4 +1,3 @@
-"""导航键默认引用：纯 slug 规则，主键真源仍在 casework。"""
 from __future__ import annotations
 
 import re

@@ -1,11 +1,3 @@
-"""One exit for sticky write isolation and the account leases that belong to it.
-
-Stop proof alone does not free a device. Deleting ledger rows does not either:
-``release()`` keeps an isolated or protected execution resource isolated, and the
-non-Web claim key is ``device:<sn>``. When every open action has stop evidence
-and a package baseline, this commits device-session invalidation, execution
-resources, device leases, reservations, and pool account leases in one transaction.
-"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -13,7 +5,6 @@ from datetime import datetime, timezone
 
 
 def baseline_mark(sn: str, package: str) -> dict:
-    """Identity of the baseline the exit will apply. Does not touch the session row."""
     device = str(sn or "").strip()
     pkg = str(package or "").strip()
     if not device or not pkg:
@@ -22,7 +13,6 @@ def baseline_mark(sn: str, package: str) -> dict:
 
 
 def lease_aliases(run_id: str, doc: dict | None, actions: list | None = None) -> set[str]:
-    """Task, write-action, and case session ids that may still hold a pool lease."""
     aliases = {str(run_id or "").strip()}
     found = list(actions or [])
     safety = (doc or {}).get("write_safety") or {}
@@ -79,7 +69,6 @@ def _is_web_lane(sn: str, doc: dict | None = None) -> bool:
 
 
 def lane_release_block(doc: dict | None, sn: str) -> str:
-    """Web lane 只要求停机证据，不要求设备包名基线。"""
     actions = [action for _, action in _open_actions(doc) if str(action.get("sn") or "") == sn]
     if not actions:
         return "baseline_not_required"
@@ -143,7 +132,6 @@ def _settle_reviewed(db, run, doc, *, actor, verification_kind, evidence, sns=No
 
 
 def apply_baselines(db, doc: dict | None) -> list[dict]:
-    """Invalidate device sessions in the caller's transaction, not a separate commit."""
     from mino_nexus.models.device_app_session import DeviceAppSession
     applied = []
     seen: set[tuple[str, str]] = set()
@@ -188,7 +176,6 @@ def _mark_recovered(doc: dict) -> None:
 
 
 def commit_baseline_release(task_id: str, *, actor: str, sns: set[str], observations: list, expected_actions: dict) -> dict:
-    """Screenshot already succeeded. Free these devices and their account leases together."""
     from sqlalchemy import text
     from sqlalchemy.orm.attributes import flag_modified
     from mino_nexus.core.database import session_scope
@@ -297,7 +284,6 @@ def commit_baseline_release(task_id: str, *, actor: str, sns: set[str], observat
 
 
 def try_commit_stop_baseline_exit(task_id: str) -> dict:
-    """Release isolation and account leases together, or leave both held."""
     from sqlalchemy import text
     from mino_nexus.core.database import session_scope
     from mino_nexus.core.log import SLog

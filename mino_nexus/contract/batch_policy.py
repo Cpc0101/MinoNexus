@@ -1,4 +1,3 @@
-"""Estimate a finite batch SLA without adding parallel case budgets serially."""
 from collections import defaultdict
 import heapq
 
@@ -14,8 +13,6 @@ def batch_budget_seconds(cases, platforms, parallelism, budget, *, web_admission
         requested = parallelism.get(sn, 1) if isinstance(parallelism, dict) else parallelism
         lanes = min(len(costs), max(1, int(requested))) if platforms.get(sn) == "web" else 1
         loads = [0] * lanes
-        # The shared queue starts longest budgets first; bound each lane's full
-        # declared case work plus dispatch overhead, not a mean-work lower bound.
         admission = web_admission_seconds if platforms.get(sn) == "web" else 0
         for cost in sorted(costs, reverse=True):
             load = heapq.heappop(loads)

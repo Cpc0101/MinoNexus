@@ -1,8 +1,3 @@
-"""项目级运行环境：可增删环境 / 渠道，上线路径可配。
-
-从 MiniOrangeServer `server/services/project_env.py` 搬来，去掉 SQLAlchemy。
-项目读写在 `project_store`。
-"""
 from __future__ import annotations
 
 import copy
@@ -82,9 +77,6 @@ def default_project_env() -> dict:
         "channel_phone_seq": {},
         "login_policies": [_blank_login_policy({e["key"] for e in environments})],
     }
-
-
-
 
 
 def _channel_title(ch: Optional[dict]) -> str:
@@ -428,7 +420,6 @@ def _norm_profile(raw: Any, channels: List[dict]) -> dict:
 
 
 def normalize_project_env(raw: Any) -> dict:
-    """Current environment contract only; empty new projects use explicit defaults."""
     if raw is None or raw == {}: return default_project_env()
     if not isinstance(raw, dict): raise ValueError("environment_document_required")
     validate_environment_write(raw)
@@ -492,10 +483,6 @@ def _norm_template_ids(raw: Any) -> List[str]:
 
 
 def account_ident(row: dict | None) -> str:
-    """Console/日志展示用短标签：display_name → account_id → 手机号 → 邮箱 → 用户名。
-
-    前置里指定账号命中见 account_lease_match_blob（不含 display_name）；facet 硬约束仍走 Requirement DSL。
-    """
     row = row if isinstance(row, dict) else {}
     display = str(row.get("display_name") or "").strip()
     if display:
@@ -623,7 +610,6 @@ def _norm_test_accounts(raw: Any, env_doc: dict | None = None) -> List[dict]:
             "locked": bool(item.get("locked")),
             "lease": lease,
         }
-        # 缺席表示「不修改已有凭据」；显式空串才表示清空。
         if "password" in item:
             normalized["password"] = str(item.get("password") or "").strip()[:120]
         if "otp" in item or "sms_code" in item:
@@ -639,10 +625,6 @@ def public_test_accounts(
     facet_extensions: Optional[List[dict]] = None,
     pool_field_defs: Optional[List[dict]] = None,
 ) -> List[dict]:
-    """账号对外读模型：只返回凭据是否已配置，绝不返回凭据值。
-
-    ``include_password`` 仅为兼容旧调用保留，不再改变输出。
-    """
     from mino_nexus.resources.account_facet_schema import extension_display_rows, merge_account_facets
     from mino_nexus.resources.resource_pool import account_facets, lease_display
 
@@ -654,7 +636,6 @@ def public_test_accounts(
         item.pop("template_id", None)
         item.pop("template_field_defs", None)
         stored = item.get("facets") if isinstance(item.get("facets"), dict) else {}
-        # account_facets() 只保留五维核心键，不能用它当扩展字段真源（会把已存模板/自定义 facet 裁成 unknown）
         core = account_facets({**item, "facets": stored})
         facets = merge_account_facets({**core, **stored}, tpl_ext)
         item["facets"] = facets
@@ -717,7 +698,6 @@ def save_test_accounts(env_doc: dict, rows: List[dict], *, project_id: str = "")
     if pid:
         from mino_nexus.resources.pool_account_store import env_without_test_accounts_blob, replace_all
 
-        # 数据库路径由 _upsert_row 做字段级更新：缺席字段保持原值，显式空串才清空。
         replace_all(pid, incoming)
         return env_without_test_accounts_blob(doc)
     merged = [
@@ -739,7 +719,6 @@ def save_one_test_account(
     project_id: str,
     account_id: str = "",
 ) -> dict[str, Any]:
-    """单条 upsert，避免整表 PUT。"""
     from mino_nexus.resources.pool_account_store import upsert_one
 
     pid = str(project_id or "").strip()
@@ -775,15 +754,12 @@ def save_one_test_account(
             for d in merged_pool_field_defs(doc)
             if str(d.get("key") or "")
         }
-        # 五维核心键不在模板 def 里，显式改过的 session / profile_data 也必须落盘。
         from mino_nexus.resources.account_facet_schema import CORE_KEYS
 
         allowed_facet_keys = def_keys | set(CORE_KEYS)
         prev_f = old.get("facets") if isinstance(old.get("facets"), dict) else {}
         merged_f = dict(prev_f)
         incoming = payload["facets"]
-        # 自动化写回（租号/探针/用例 pass）只带 facets_for_storage 的稀疏子集；
-        # 缺 key 不能当作「用户清空」，否则会擦掉 Console 配的扩展 facet（如 field_7065t5）。
         for key, raw in incoming.items():
             k = str(key or "").strip()
             if not k or k not in allowed_facet_keys:
@@ -830,7 +806,6 @@ def _surface_is_primary(ch: Optional[dict]) -> bool:
 
 
 def account_fits_surface(row: dict | None, want: str, channels: Optional[List[dict]] = None) -> bool:
-    """账号不再绑定平台；保留签名供租号路径调用。"""
     return True
 
 
@@ -839,7 +814,6 @@ def resolve_surface_id(
     target_id: str = "", prompt: str = "", env_profile: str = "",
     app_id: str = "",
 ) -> str:
-    """Resolve exactly one app/platform channel without changing an explicit identity."""
     from mino_nexus.core.platform_contract import target_platform
 
     channels = [c for c in (env_doc or {}).get("channels", []) if isinstance(c, dict) and c.get("id")]
@@ -878,11 +852,6 @@ def resolve_surface_for_app(
     surface: str = "",
     env_profile: str = "",
 ) -> str:
-    """Resolve a channel only inside one app/platform scope.
-
-    Returning an empty string is a valid inventory miss during allocation; an
-    explicitly supplied surface that belongs to another app/platform is rejected.
-    """
     aid = str(app_id or "").strip()
     if not aid:
         raise ValueError("surface_app_required")
@@ -1035,7 +1004,6 @@ def resolve_run_env_profile(
     requested: str = "",
     automation_default: str = "",
 ) -> str:
-    """跑批启动时选定 env key：请求值须落在项目 environments，否则回落 default / automation。"""
     doc = env_doc if isinstance(env_doc, dict) else {}
     req = str(requested or "").strip()
     keys = set(profile_keys(doc))
@@ -1063,9 +1031,7 @@ def resolve_profile_name(env_doc: dict, env_profile: Optional[str] = None) -> st
     return selected
 
 
-
 def profile_snapshot(env_doc: dict, env_profile: Optional[str] = None) -> dict:
-    """当前 Run 使用的 app.* 数据源（某一环境下的渠道配置）。"""
     name = resolve_profile_name(env_doc, env_profile)
     profiles = env_doc.get("profiles") or {}
     snap = profiles.get(name)
@@ -1074,8 +1040,6 @@ def profile_snapshot(env_doc: dict, env_profile: Optional[str] = None) -> dict:
         snap = empty_profile(channels)
     else:
         snap = copy.deepcopy(snap)
-    # Missing values remain missing. A different environment or an iOS bundle
-    # is not evidence of the selected Android application target.
     return snap
 
 
@@ -1087,11 +1051,6 @@ def target_id_from_snapshot(snap: dict, platform: str = "android", surface: str 
 
 
 def _stored_login_contract(raw: Any) -> Any:
-    """Adapt stored login aliases without writing data or relaxing new writes.
-
-    Older releases emitted phone alongside login, even for default profiles.
-    Explicit login takes precedence, matching the historical reader.
-    """
     doc = copy.deepcopy(raw)
     if not isinstance(doc, dict):
         return doc
@@ -1108,7 +1067,6 @@ def _stored_login_contract(raw: Any) -> Any:
                 raise ValueError("legacy_phone_object_required")
             login = {"mode": (phone or {}).get("mode"),
                      "kind": slot.get("login_kind") or "phone"}
-            # adapter was the old name for human-assisted login.
             if login["mode"] == "adapter":
                 login["mode"] = "hitl"
             slot["login"] = login
@@ -1130,29 +1088,20 @@ def _stored_login_contract(raw: Any) -> Any:
 
 
 def adapt_stored_project_env(raw: Any) -> Any:
-    """Adapt legacy login aliases in a persisted environment without normalizing."""
     return _stored_login_contract(raw)
 
 
 def normalize_stored_project_env(raw: Any) -> dict:
-    """Normalize a persisted environment, adapting legacy login aliases first.
-
-    New writes still go through validate_environment_write, so obsolete fields in
-    an incoming payload remain rejected; this adapter only forgives stored docs.
-    """
     return normalize_project_env(adapt_stored_project_env(raw))
 
 
 def env_from_project_row(project: dict | None, apps: Optional[List[dict]] = None) -> dict:
-    """Read this project's environment only; app order cannot select its values."""
     if not isinstance(project, dict):
         return default_project_env()
     return normalize_stored_project_env(project.get("env"))
 
 
-
 def validate_environment_write(doc: dict) -> None:
-    """Reject before normalization; never guess platform or rewrite channel identities."""
     if not isinstance(doc,dict): raise ValueError("environment_document_required")
     if any(key in doc for key in ("android","ios","web","phone","login_kind","test_accounts")):
         raise ValueError("obsolete_environment_fields")

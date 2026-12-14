@@ -1,4 +1,3 @@
-"""仅框架截图：隔离中的 run 也允许的一次观察。"""
 from __future__ import annotations
 
 from mino_nexus.casework.resource_recovery import _snapshot
@@ -11,7 +10,6 @@ from typing import Any
 
 
 async def observe(project_id, run_id):
-    """Only the framework screenshot command is allowed, including while quarantined."""
     from mino_nexus.loop.router_proxy import RouterProxy
     from mino_nexus.resources.access_scope import require_owned_device
     from mino_nexus.records.eventlog import store as session_store
@@ -35,7 +33,6 @@ async def observe(project_id, run_id):
             shot = await RouterProxy(sn, run_id=session_id).observe_async('screenshot', timeout_sec=8)
             if not shot.has_image():
                 raise ValueError('recovery_screenshot_unavailable')
-            # Revalidate the original quarantine after the read; do not consume a changed snapshot.
             with session_scope() as db:
                 _, _, current, _ = _snapshot(db, project_id, run_id, actor)
                 if digest(current) != snapshot_digest:

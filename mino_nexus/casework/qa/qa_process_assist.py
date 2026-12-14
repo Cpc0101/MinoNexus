@@ -1,6 +1,4 @@
-# !/usr/bin/env python
 # -*-coding:utf-8 -*-
-"""流程建议：规则版 Job。只产出草稿，不改 gate。"""
 from __future__ import annotations
 
 import re

@@ -1,11 +1,9 @@
-"""节点断开/设备丢失：在途 run 记为取消，不重派，不计入失败。"""
 from __future__ import annotations
 
 from mino_nexus.casework.run_store import finish, get, request_cancel, task_is_live
 
 
 def interrupt_runs(run_ids: list[str], *, reason: str) -> list[str]:
-    """节点断开 / 设备丢失：在途用例记为 cancelled，不重派。"""
     from mino_nexus.loop.observe.agent_stream import emit_testing_task
     from mino_nexus.loop.web.web_env import release_devices_for_run
 
@@ -23,7 +21,6 @@ def interrupt_runs(run_ids: list[str], *, reason: str) -> list[str]:
         with execution_user(doc["owner_user_id"]):
             from mino_nexus.resources.scout_record_store import for_task
             if doc and for_task(rid):
-                # A disconnected socket does not stop the independent Scout worker.
                 continue
             request_cancel(rid)
             if not doc or not task_is_live(doc):

@@ -1,4 +1,3 @@
-"""把 NavFSM 技术错误翻译成运营能看懂的中文。"""
 from __future__ import annotations
 
 import re
@@ -74,7 +73,6 @@ def candidate_kind_label(kind: str) -> str:
 
 
 def assess_nav_fsm_quality(doc: dict) -> dict:
-    """评估已发布导航图对跑批的实际价值（给人看，不影响校验门禁）。"""
     states = doc.get("states") or []
     nav_edges = [e for e in (doc.get("edges") or []) if str(e.get("kind") or "") == "nav"]
     recover_edges = [e for e in (doc.get("edges") or []) if str(e.get("kind") or "") == "recover"]

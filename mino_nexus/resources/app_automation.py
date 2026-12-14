@@ -1,4 +1,3 @@
-"""应用自动化配置：存在 app.env.automation 里。"""
 from __future__ import annotations
 
 import copy
@@ -121,7 +120,6 @@ def _project_id(app: dict) -> str:
 
 
 def _attach_draft_cases(project_id: str, qp: dict[str, Any]) -> dict[str, Any]:
-    """读路径：把 project_cases 填回 requirements[].draft_cases，给 Studio 用例库用。"""
     from mino_nexus.resources.case_queries import list_cases
 
     qp = dict(qp or {})
@@ -243,9 +241,6 @@ def count_qa_process_cases_from_env(env: dict | None, project_id: str = "") -> i
     return n
 
 
-
-
-
 def list_project_cases(project_id: str) -> list[dict[str, Any]]:
     from mino_nexus.resources.case_queries import list_project_requirements
     from mino_nexus.resources.case_queries import list_cases
@@ -305,7 +300,6 @@ def get_playbook(app: dict) -> dict[str, Any]:
 
 
 def save_playbook(app: dict, playbook: dict[str, Any]) -> dict[str, Any]:
-    """合并写入 playbook 字段，避免只改一个开关时抹掉其它键。"""
     incoming = playbook if isinstance(playbook, dict) else {}
     merged = {**get_playbook(app), **incoming}
     cfg = save_automation_config(app, {"playbook": merged})

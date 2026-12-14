@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Crash and cold-start a disposable Nexus queue before dispatch and after a lost ACK."""
 from contextlib import ExitStack, contextmanager
 import json
 import os
@@ -183,7 +182,6 @@ def observe_and_lose_ack(root):
         assert records.get(row["session_id"])["context"]["submission_fence"] == {"generation": 1, "outstanding": True}
         committed = {**params, "status": "skipped", "summary_version": 3, "sealed": True, "node_id": NODE,
                      "record_store_id": STORE, "reason_code": "synthetic_done", "execution_started": "no", "execution_stopped": True}
-        # Stand-in for Scout's independent durable ledger. Nexus never observes the ACK.
         (root / "scout-accepted.json").write_text(json.dumps(committed))
         os._exit(72)
 
@@ -299,7 +297,6 @@ def recover_preclaim(root):
         assert run_store.get("old")["resource_queue"]["device:A"]["state"] == "expired"
         assert len(for_task("old")) == 1
     print("PASS: passing the original absolute queue deadline expires the restored entry without a new dispatch")
-
 
 
 def main():

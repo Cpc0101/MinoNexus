@@ -1,4 +1,3 @@
-"""面向 Agent 的只读 LLM 诊断投影与分页。"""
 from __future__ import annotations
 
 import json

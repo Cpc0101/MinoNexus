@@ -1,7 +1,3 @@
-"""v2.5 被动 hierarchy 采集：跑用例时每 turn 落盘，不依赖 walkthrough 批次。
-
-设计稿 docs/专题/导航图谱.md §19.2–§19.4。
-"""
 from __future__ import annotations
 
 import base64
@@ -37,7 +33,6 @@ def infer_screen_package(
     platform: str = "",
     target_scope: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """从 hierarchy 推断前台（包名 / Web origin）与 screen_kind。"""
     from mino_nexus.navigation.atlas.nav_target_scope import TargetScope, infer_foreground
 
     scope = TargetScope.from_dict(target_scope) if target_scope else None
@@ -77,7 +72,6 @@ def run_guard_foreground(
     platform: str = "",
     target_scope: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """跑批 guard：是否被测 App 前台 / 系统挡屏（权限、相册选择器等）。"""
     from mino_nexus.navigation.atlas.nav_target_scope import (
         TargetScope,
         _looks_like_url,
@@ -132,11 +126,8 @@ def run_guard_foreground(
                 foreground = "no"
         elif fpkg != tgt:
             foreground = "no"
-    # 系统弹窗（权限/安装器/选择器）盖在被测应用上：前台仍算被测应用，
-    # 但必须标记成 overlay，让调用方去派 fb.global.system_dialog，而不是按异应用弃赛。
     if kind == "system_dialog":
         overlay = True
-        # 系统弹窗挡屏：既不算「异应用」（不该扣图），也不能算「被测应用在前台」（会跳过启动核验）。
         if foreground == "no":
             foreground = "unknown"
     return {"app_foreground": foreground,
@@ -147,7 +138,6 @@ def run_guard_foreground(
 
 
 def is_overlay_screen(turn: dict[str, Any]) -> bool:
-    """系统权限弹窗 / 模态层 —— 不进 App 图谱与 Tab 识别。"""
     if not turn:
         return False
     if str(turn.get('platform') or '').lower() == 'android':
@@ -185,7 +175,6 @@ def is_system_screen(
     *,
     scope: Any = None,
 ) -> bool:
-    """系统桌面 / 非本 app 目标前台 / 权限弹窗 —— 不进图谱。"""
     if is_overlay_screen(turn):
         return True
     from mino_nexus.navigation.atlas.nav_target_scope import TargetScope, turn_matches_scope
@@ -209,7 +198,6 @@ def synthesis_turns(
     *,
     scope: Any = None,
 ) -> list[dict[str, Any]]:
-    """NavFSM 合成专用：仅保留本 app target_scope 内、非系统弹窗的采集帧。"""
     return [t for t in (turns or []) if not is_system_screen(t, scope=scope)]
 
 
@@ -281,7 +269,6 @@ def append_turn(
     screenshot_b64: str = "",
     app_version: str = "",
 ) -> dict[str, Any] | None:
-    """记一帧。空层级不记 —— 与旧 walkthrough 记步规则一致。"""
     if not nodes:
         return None
     root = _session_root(app_id, session_id)
@@ -460,7 +447,6 @@ def read_turn(app_id: str, session_id: str, turn_id: int) -> dict[str, Any] | No
 
 
 def _slim_vlm_hierarchy(vlm: dict[str, Any]) -> dict[str, Any]:
-    """落盘：保留协议字段，去掉空键。"""
     out: dict[str, Any] = {
         "hierarchy_format": str(vlm.get("hierarchy_format") or "accessibility_json"),
         "degraded_scout": bool(vlm.get("degraded_scout")),
@@ -499,7 +485,6 @@ def patch_turn_vlm_hierarchy(
     *,
     vlm_hierarchy: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """agent-decide v10：完整 hierarchy 写入 turn meta（节点已裁剪至 ≤40）。"""
     if not vlm_hierarchy or not isinstance(vlm_hierarchy, dict):
         return None
     if not (vlm_hierarchy.get("nodes") or []):
@@ -523,7 +508,6 @@ def patch_turn_layout(
     *,
     layout_vision: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """决策/断言后补上 VLM 布局（与 hierarchy 并行，同 turn 合并）。"""
     if not layout_vision:
         return None
     root = _session_root(app_id, session_id)
@@ -546,7 +530,6 @@ def patch_turn_action(
     selector_text: str = "",
     action_key: str = "",
 ) -> dict[str, Any] | None:
-    """把本 turn 实际执行的动作写回 meta，供 atlas 跳转标签使用。"""
     root = _session_root(app_id, session_id)
     stem = f"turn_{int(turn_id):04d}"
     meta_path = root / f"{stem}.meta.json"
@@ -569,7 +552,6 @@ def iter_cumulative_turns(
     limit_sessions: int = 40,
     limit_turns: int = 800,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """按时间合并多次跑用例采集，供 NavFSM 累积合成。"""
     sessions = list_sessions(app_id, limit=max(1, limit_sessions))
     rows: list[tuple[int, int, str, dict[str, Any]]] = []
     for sess in sessions:
@@ -604,7 +586,6 @@ def iter_cumulative_turns(
 
 
 def iter_samples(app_id: str, *, limit_sessions: int = 30, limit_turns: int = 500) -> Iterator[dict[str, Any]]:
-    """供候选编译器遍历样本。"""
     count = 0
     for sess in list_sessions(app_id, limit=limit_sessions):
         sid = str(sess.get("session_id") or "")
@@ -619,7 +600,6 @@ def iter_samples(app_id: str, *, limit_sessions: int = 30, limit_turns: int = 50
 
 
 def clear_all(app_id: str) -> dict[str, Any]:
-    """删除该 App 下全部被动采集 session（不可恢复）。"""
     root = nav_capture_dir(app_id)
     sessions = 0
     turns = 0

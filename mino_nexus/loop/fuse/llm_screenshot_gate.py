@@ -1,4 +1,3 @@
-"""LLM 送图准入：前台非被测 App 时默认 withhold，模型可显式申请本回合送图。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -24,7 +23,6 @@ def case_foreign_image_policy(ctx: Any) -> str:
 
 
 def foreign_foreground_active(ctx: Any) -> bool:
-    """仅 probe/hierarchy 明确「不是被测 App 前台」时 withhold；unknown 不当作 foreign。"""
     fg = str(getattr(ctx, "app_foreground", "") or "").strip().lower()
     return fg == "no"
 

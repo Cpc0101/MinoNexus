@@ -1,4 +1,3 @@
-"""Disposable-database capability contract smoke; never a live business-test verdict."""
 import json
 import os
 import sys
@@ -37,7 +36,6 @@ def run():
         doc = {'run_id': 'matrix-run', 'owner_user_id': 'fixture-owner', 'app_id': 'app-fixture', 'status': 'running',
                'started_at': '2026-11-29T00:00:00+00:00', 'platform': 'web', 'cases': cases, 'case_matrix': matrix}
         with execution_user('fixture-owner'):
-            # Seed synthetic state directly into this disposable DB, not device admission.
             with session_scope() as db: db.add(run_store._run_row(doc))
             reject(lambda: run_store.patch_case('matrix-run', 'C1', target_sn='web:fixture', status='fail'), 'execution_unit_ambiguous')
             first = run_store.patch_case('matrix-run', 'C1', target_sn='web:fixture', execution_unit_id=cases[0]['execution_unit_id'], status='fail')

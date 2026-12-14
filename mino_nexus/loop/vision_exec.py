@@ -1,4 +1,3 @@
-"""P6-P1：看图执行（agent-vision-exec）——按 success_criteria.milestones 执行一步。"""
 from __future__ import annotations
 
 from typing import Any
@@ -13,7 +12,6 @@ __all__ = ["run_vision_exec_turn", "execution_phase_active"]
 
 
 def visual_execution_block_reason(shot: Any, inspect_slots: dict[str, str], *, send_image: bool, ctx: Any = None) -> str:
-    """视觉执行和绑定重放共用准入；程序动作另走原有路径。"""
     if not send_image:
         if str(inspect_slots.get("hierarchy_text") or "").strip():
             return ""
@@ -68,7 +66,6 @@ def run_vision_exec_turn(
     inspect_slots = dict(inspect_slots)
     source_hierarchy_chars = len(str(inspect_slots.get("hierarchy_text") or "").strip())
     reference = restore_execution_reference(cursor, ctx)
-    # 截图和结构一起交给模型：有哪份传哪份，两份都在就都传。
     full_hierarchy_text = str(inspect_slots.get("hierarchy_text") or "")
     import hashlib
     from mino_nexus.loop.screen_capture import analyze_shot
@@ -82,8 +79,6 @@ def run_vision_exec_turn(
              "width": int(getattr(shot, "width", 0) or 0), "height": int(getattr(shot, "height", 0) or 0)}
     reason = visual_execution_block_reason(shot, inspect_slots, send_image=send_image, ctx=ctx)
     if reason in ("foreground_image_withheld", "model_image_withheld") and full_hierarchy_text.strip():
-        # 截图扣下来了，但结构节点还在（cr-1dd866f93044 的 api-1-219：30 个节点）。
-        # 与其「没有任何观察 → give_up 整条用例」，不如让模型只拿结构文本继续决策。
         inspect_slots["hierarchy_text"] = full_hierarchy_text
         inspect_slots["nav_assist"] = ""
         facts["model_hierarchy_chars"] = len(full_hierarchy_text.strip())

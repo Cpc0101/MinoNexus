@@ -1,7 +1,3 @@
-"""Web DOM 节点（`accessibility_json` 形态，`class` 为 HTML tag / role）。
-
-与 `ui_sms_request` 的安卓 EditText 几何分离；共用 `ui_consent` 的 bounds/同行判定。
-"""
 from __future__ import annotations
 
 import re
@@ -139,7 +135,6 @@ def find_dom_otp_field(
     *,
     email_field: dict[str, Any] | None = None,
 ) -> Optional[dict[str, Any]]:
-    """Web 验证码/OTP 输入框（常与邮箱框同弹窗、在其下方）。"""
     pool = [n for n in (nodes or []) if isinstance(n, dict)]
     if not pool:
         return None
@@ -194,7 +189,6 @@ def find_dom_text_input_below(
     nodes: list[dict[str, Any]],
     anchor: dict[str, Any] | None,
 ) -> Optional[dict[str, Any]]:
-    """锚点（常为邮箱框）下方最近的 DOM 文本输入，用于 OTP 等第二输入框。"""
     pool = [n for n in (nodes or []) if isinstance(n, dict)]
     if not pool:
         return None
@@ -219,7 +213,6 @@ def find_dom_text_input_below(
 
 
 def login_credential_form_open(nodes: list[dict[str, Any]] | None) -> bool:
-    """手机号/邮箱凭证框与验证码框同时存在时，提交仍停留在登录表单。"""
     from mino_nexus.navigation.geometry.ui_dom import find_dom_phone_field, find_dom_email_field, find_dom_otp_field
 
     rows = [n for n in (nodes or []) if isinstance(n, dict)]

@@ -1,4 +1,3 @@
-"""从 llm_jobs 行渲染 OpenAI messages。"""
 from __future__ import annotations
 
 from typing import Any

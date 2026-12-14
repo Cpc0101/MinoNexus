@@ -1,4 +1,3 @@
-"""Immutable Android ordinary-case admission and dispatch contract."""
 from dataclasses import dataclass
 import json
 import math
@@ -36,7 +35,6 @@ class ResolvedCase:
 
     @property
     def case(self):
-        # Consumers get a detached working value; the admission source cannot change.
         return json.loads(self.case_json)
 
     @property
@@ -123,12 +121,10 @@ def resolve_case(case, ctx, *, expected_build, started_at, max_steps):
         if not candidate:
             raise ContractError('binding_assembly_invalid')
         cap = get_capability(op['event_id'])
-        # These framework observation events are bound read-only check operations.
         kind = 'check' if op['event_id'] in {'screenshot', 'hierarchy', 'get_foreground_app', 'probe_device_state', 'get_app_version'} else str(getattr(cap, 'kind', '') or '')
         snapshot.append({key: op[key] for key in ('operation_ref', 'event_id', 'phase')} | {
             'kind': kind, **{key: candidate[key] for key in ('executor_order', 'low_level', 'selected_impl')}})
     lease = getattr(ctx, 'resource_lease', None) or {}
-    # The existing lease is identified by its owned run/account pair, not a fabricated ID.
     lease_id = str(lease.get('lease_id') or '')
     if not lease_id and lease.get('account_id') and lease.get('run_id'):
         lease_id = str(lease['run_id']) + ':' + str(lease['account_id'])
@@ -199,8 +195,6 @@ def preparation_gate(ctx):
     if need_clear and not getattr(ctx, 'prep_clear_done', False):
         raise ContractError('prepare_clear_incomplete', 'env_blocked')
     if not getattr(ctx, 'app_launch_confirmed', False):
-        # 程序钩子跑通 prep_launch_app 与「已确认启动」等价：里程碑只有拿到启动证据才会 pass。
-        # 只看瞬态标志会让安卓前置路径在出口误判 prepare_launch_unverified。
         cursor_launch = getattr(ctx, '_step_cursor', None)
         launch_milestone = False
         if cursor_launch is not None:
@@ -247,7 +241,6 @@ def dispatch_gate(ctx, event_id, *, requested_phase=''):
     del requested_phase
     if phase == 'done':
         raise ContractError('dispatch_after_case_done')
-    # 阶段是用例的保存分桶。执行时事件不按 prep/do/check 分权限。
     rows = [row for row in resolved.capability_snapshot if row['event_id'] == event_id]
     if not rows:
         raise ContractError('event_not_registered')

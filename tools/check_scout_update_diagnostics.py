@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline V2 lifecycle, diagnostic privacy/scale, and dispatcher short-circuits."""
 import asyncio
 import json
 import os
@@ -63,7 +62,6 @@ def main():
                 assert response.status_code==200 and 'expired' in response.text
                 with session_scope() as db:
                     row=db.get(ScoutUpdate,op);assert row.state=='expired' and row.slot is None
-                # API recovery uses the original owner representation from its session.
                 app.dependency_overrides[rRuntime.current_session]=lambda:{'user_id':owner}
                 for _ in range(2):
                     response=client.post(f'/runtime/nodes/{node}/update',json={**fixed,'operation_id':op,'resume_expired_deadline':2800})
@@ -86,7 +84,6 @@ def main():
             denied(lambda:d.diagnose(node,sess,'collision-operation'))
             denied(lambda:rRuntime.scout_update_status(node,'foreign-operation',sess))
             assert op in json.dumps(rRuntime.scout_update_status(node,'',sess))
-            # The legacy status call above converged the elapsed deadline again.
             with session_scope() as db:db.get(ScoutUpdate,op).state='waiting_idle';db.get(ScoutUpdate,op).slot=node;db.get(ScoutUpdate,op).deadline=9999999999
             live.owner_user_id='owner01'
             assert read()['checks']['owner']['state']=='blocked'
@@ -194,7 +191,6 @@ def main():
             with patch.object(device_admission,'resource_group',side_effect=ValueError('private-group')):
                 groups=read()['occupancy']['details'][0]
                 assert groups['reservation_details_unknown_reasons']==['resource_group_resolution_failed'] and 'reservation_ids' not in groups
-            # Legacy status hold remains node-level, not selected-operation-only.
             with session_scope() as db:
                 db.get(ScoutUpdate,op).deadline=1
             live.owner_user_id='New-Owner'

@@ -1,4 +1,3 @@
-"""NavFSM 屏态引用解析：state_id、展示名、别名与自然语言（相似度 + 屏态印证）。"""
 from __future__ import annotations
 
 import re
@@ -15,15 +14,12 @@ _OPAQUE_SHORT_ID_RE = re.compile(r"^sk[0-9a-f]{6,}", re.I)
 
 
 def looks_like_state_id(ref: str) -> bool:
-    """ref 是 state_id 形态（`page.*` / `tab_*` / 裸骨骼 id）还是口语页名。"""
     return bool(_STATE_ID_SHAPE_RE.match(str(ref or "").strip()))
 
 
 def _norm(text: str) -> str:
     val = str(text or "").strip().lower()
     val = re.sub(r"[\s_·\-]+", "", val)
-    # 只剥尾缀「页面/页」，不要全局删「页」：否则「开始造物拍照页」和按钮文案「开始造物」
-    # 被当成同一串的包含关系，入口页会把拍照页吃掉。
     val = re.sub(r"(?:页面|页)$", "", val)
     return val
 
@@ -36,8 +32,6 @@ def _similarity(a: str, b: str) -> float:
         return 1.0
     if na in nb or nb in na:
         short, long = (na, nb) if len(na) <= len(nb) else (nb, na)
-        # 短别名（按钮文案）包含在长口语里不得顶满 0.92，否则两页共享同一入口文案时
-        # states 顺序先到先得，真正的目标页永远轮不到。
         return 0.55 + 0.40 * (len(short) / max(len(long), 1))
     return float(SequenceMatcher(None, na, nb).ratio())
 
@@ -50,7 +44,6 @@ def _leftover_after_label(raw: str, label: str) -> str:
 
 
 def _state_name_score(raw: str, labels: list[str]) -> float:
-    """单页对口语的分数：最佳标签相似度 + 剩余字被同页其它标签覆盖的加分。"""
     if not labels:
         return 0.0
     best = 0.0
@@ -102,8 +95,6 @@ def _state_labels(fsm: dict[str, Any], state: dict[str, Any]) -> list[str]:
             if tab:
                 out.append(tab)
     short = sid.replace("page.", "").replace("tab_", "").replace(".", " ")
-    # 骨骼 id 不当标签：`sk3f5a31a92f9fs4` 与 `sk3f5a31a92f9fs0` 字面相似度 0.94，
-    # 拿它参与模糊匹配等于让相邻两屏互相冒充。
     if short and not _OPAQUE_SHORT_ID_RE.match(short):
         out.append(short)
     dedup: list[str] = []
@@ -154,7 +145,6 @@ def resolve_state_fuzzy(
     role: str = "to",
     exclude_ids: set[str] | None = None,
 ) -> ResolveOutcome:
-    """把模型/文案解析为图中的 state_id。role=from 时对自然语言要求屏态印证。"""
     from mino_nexus.navigation.atlas.nav_edge_resolve import resolve_state_via_nav_edges
     raw = str(ref or "").strip()
     skip = {str(x).strip() for x in (exclude_ids or set()) if str(x).strip()}
@@ -180,9 +170,6 @@ def resolve_state_fuzzy(
         )
 
     if looks_like_state_id(raw):
-        # id 形态只认精确存在。骨骼 id 会随重新聚类换代（`page.skd568c2708674s0` →
-        # `page.skd568c2708674`），模糊匹配会把一个已失效的 id 静默解析成隔壁那一屏，
-        # 规划照样"成功"，走到的却是别的页。宁可报不认识，让 localize 来兜。
         return ResolveOutcome("", method="unknown_state_id")
 
     scored: list[tuple[float, bool, str]] = []
@@ -277,7 +264,6 @@ def _disambiguate_to_away_from_here(
     to_out: ResolveOutcome,
     localized: dict[str, Any] | None,
 ) -> ResolveOutcome:
-    """from/to 口语不同却解析到同一节点：几乎一定是入口按钮别名撞车，再找一次。"""
     src = str(from_out.state_id or "").strip()
     if not src or to_out.state_id != src:
         return to_out
@@ -317,7 +303,6 @@ def plan_route_resolved(
     to_ref: str,
     localized: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """plan_route + 模糊解析；附带 resolve 元数据。"""
     from mino_nexus.navigation.atlas.nav_route import coerce_oral_nav_ref, plan_route
 
     from_ref = coerce_oral_nav_ref(fsm, from_ref)

@@ -1,4 +1,3 @@
-"""Bounded execution pulses selected from durable SQLite scheduling claims."""
 from mino_nexus.core.bounded_workers import BoundedWorkers
 import hashlib
 import json
@@ -16,7 +15,6 @@ _WAKE = threading.Event()
 
 
 def wake() -> None:
-    """Promptly scan committed work; SQLite, not this signal, owns pending tasks."""
     _WAKE.set()
 
 
@@ -55,7 +53,6 @@ def _execute(work, *, recovery_probe: bool = True):
 
 
 def reconcile_now(task_id):
-    """Initial kickoff uses the same durable claim as scheduled/recovered pulses."""
     queue.schedule(task_id)
     work = queue.claim(task_id=task_id)
     if work is not None:

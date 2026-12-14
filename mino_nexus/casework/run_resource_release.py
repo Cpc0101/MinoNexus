@@ -1,4 +1,3 @@
-"""跑批结束时释放号池 / 设备×包 占用（与 web_env 设备锁分开）。"""
 from __future__ import annotations
 
 from typing import Any

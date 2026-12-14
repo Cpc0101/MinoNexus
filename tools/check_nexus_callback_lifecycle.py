@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline callback lifetime/heartbeat/lock-order regression with disposable SQLite."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -63,7 +62,6 @@ async def exercise(root):
     async def event(signal):
         assert await asyncio.wait_for(asyncio.to_thread(signal.wait, 2), 3), "Worker did not reach barrier"
 
-    # A callback waiting behind a held fence must expire without acquiring it.
     for reason in ("deadline", "revoked", "retired"):
         socket, conn, registry, live, admission, env = fixture()
         binding = conn._binding(live)
@@ -94,7 +92,6 @@ async def exercise(root):
     print("PASS: held callback fence rejects expired, revoked and retired waiters before lock release")
 
     with patch.object(database, "SessionLocal", factory), patch.object(database, "ensure_db"):
-        # Hold a real write transaction and ask this same socket for a RESULT.
         socket, conn, registry, live, admission, env = fixture()
         loop = asyncio.get_running_loop()
         started, release, registry_held = threading.Event(), threading.Event(), threading.Event()
@@ -108,7 +105,6 @@ async def exercise(root):
                 assert release.wait(2)
             return {"_summary": "fixture", "id": "credential-must-not-leak"}
         def competing_writer():
-            # Mirrors an unrelated registry writer waiting for the SQLite writer.
             with registry._lock:
                 registry_held.set()
                 with factory.begin() as db:
@@ -142,7 +138,6 @@ async def exercise(root):
         assert count() == 2
         print("PASS: real slow SQLite callback + blocked registry writer + 20 heartbeats + nested RESULT; bounded coalescing; no lock cycle")
 
-        # Already-running thread cannot be stopped by canceling its async await.
         socket, conn, registry, live, admission, env = fixture()
         started, release = threading.Event(), threading.Event()
         def pending_call(*args):
@@ -166,7 +161,6 @@ async def exercise(root):
         assert count() == 2, "Expired callback transaction committed instead of rolling back"
         print("PASS: callback timeout reports unknown; bounded close drain; running thread retained; rollback and no late credential reply")
 
-        # A thread waiting for the admission lock must recheck the transport epoch.
         for field, changed in (("node_connection_generation", "new-epoch"), ("owner_user_id", "new-owner"),
                                ("scout_process_generation", "new-process"), ("closed", True)):
             socket, conn, registry, live, admission, env = fixture()
@@ -190,7 +184,6 @@ async def exercise(root):
                 assert mutate.call_count == 0 and socket.sent.empty(), f"Stale {field} entered mutation/replied"
         print("PASS: admission-lock recheck rejects changed connection epoch, credential owner, process epoch and close")
 
-        # Node events must revalidate after waiting for the registry lock too.
         from mino_nexus.core.callback_scope import bind_callback_scope
         socket, conn, registry, live, admission, env = fixture()
         binding = conn._binding(live)
@@ -213,7 +206,6 @@ async def exercise(root):
                 registry._lock.release()
                 assert pending.result(timeout=2) == "rejected"
             assert persisted.call_count == 0
-        # Timed-out worker threads still consume admission capacity.
         with patch.object(ws, "get_registry", return_value=registry):
             conn._callback_workers.update(object() for _ in range(64))
             await feed(conn, env)

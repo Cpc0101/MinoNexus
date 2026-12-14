@@ -1,4 +1,3 @@
-"""agent-decide v10：VLM hierarchy 与 Scout nodes 合并、landmark 辅信号。"""
 from __future__ import annotations
 
 from typing import Any
@@ -27,7 +26,6 @@ def merge_vlm_into_nodes(
     *,
     iou_min: float = 0.35,
 ) -> list[dict[str, Any]]:
-    """冲突以 Scout 坐标为准，VLM 补 text/desc/clickable。"""
     from mino_nexus.navigation.geometry.hierarchy_slots import int_list, normalize_nodes
 
     base = [dict(n) for n in (scout_nodes or []) if isinstance(n, dict)]
@@ -71,7 +69,6 @@ def vlm_landmark_signals_for_states(
     states: list[dict[str, Any]],
     vlm_hierarchy: dict[str, Any] | None,
 ) -> dict[str, dict[str, float]]:
-    """按 state identify landmarks 对 VLM nodes 打分 → extra_signals。"""
     nodes = (vlm_hierarchy or {}).get("nodes") if isinstance(vlm_hierarchy, dict) else None
     if not isinstance(nodes, list) or not nodes:
         return {}

@@ -1,4 +1,3 @@
-"""意外挡屏：interrupt 栈（P2），主图 id 不变，短恢复序列压栈执行。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -41,7 +40,6 @@ def stack_depth(cursor: Any) -> int:
 
 
 def _note_promote_hint(cursor: Any, parent_id: str, reason: str, writer: Any) -> None:
-    """同一父步连续打断成功：只发提示，不改用例。"""
     pid = str(parent_id or "").strip()
     if not pid:
         return
@@ -71,7 +69,6 @@ def note_in_progress_tool_fail(
     writer: Any = None,
     reason: str = "",
 ) -> bool:
-    """连续失败达阈值 → push interrupt（若未超深度）。"""
     if stack_depth(cursor) >= MAX_DEPTH:
         return False
     state = read_state(cursor)
@@ -178,7 +175,6 @@ def push_interrupt(
 
 
 def maybe_pop_interrupt(cursor: Any, *, writer: Any = None) -> bool:
-    """interrupt 步全部终态 → 恢复主图并继续 parent。"""
     frames = _stack(cursor)
     if not frames:
         return False

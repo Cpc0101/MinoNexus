@@ -1,4 +1,3 @@
-"""Internal development beacon; production discovery uses configured public endpoints."""
 from __future__ import annotations
 
 import os
@@ -83,7 +82,6 @@ def mdns_status() -> dict[str, Any]:
 
 
 def configure_proxy_bypass() -> None:
-    """连 mino.local 时不要走系统 HTTP 代理。"""
     extra = ["localhost", "127.0.0.1", "::1", LAN_HOST, "0.0.0.0"]
     for key in ("no_proxy", "NO_PROXY"):
         cur = [p.strip() for p in str(os.environ.get(key) or "").split(",") if p.strip()]
@@ -94,7 +92,6 @@ def configure_proxy_bypass() -> None:
 
 
 def _lan_ipv4(bind: str) -> str:
-    """只给 mDNS A 记录用，禁止写进 HTTP 响应。"""
     if bind in ("127.0.0.1", "localhost", "::1"):
         return "127.0.0.1"
     candidates: list[str] = []

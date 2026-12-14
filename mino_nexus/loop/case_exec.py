@@ -1,4 +1,3 @@
-"""按任务文档逐条执行用例。任务的创建和落库在 case_runner。"""
 from __future__ import annotations
 from mino_nexus.platform.identity import user_thread, require_user_id
 from mino_nexus.casework.job_owner import owned_job
@@ -59,7 +58,6 @@ def _task_still_running(run_id: str) -> bool:
 
 
 def _split_cases_for_workers(cases: list[Any], workers: int) -> list[list[Any]]:
-    """Split work round-robin so each worker gets a stable share of variants."""
     if not cases:
         return []
     count = max(1, min(int(workers or 1), len(cases)))
@@ -67,7 +65,6 @@ def _split_cases_for_workers(cases: list[Any], workers: int) -> list[list[Any]]:
 
 
 def _web_workers_for(run_id: str, sn: str, cases: list[dict], doc: dict) -> int:
-    """Use the lanes actually reserved by this run, never more than its cases."""
     if not sn or not cases:
         return 1
     platform = str((doc.get("platforms_by_sn") or {}).get(sn) or doc.get("platform") or "")
@@ -88,12 +85,6 @@ def _case_groups_for_run(
     doc: dict,
     worker_sns: list[str],
 ) -> list[tuple[str, list[dict]]]:
-    """Group cases into worker batches; every case lands in exactly one batch.
-
-    Web SNs are split into the lanes this run actually reserved. A case with no
-    ``sn`` runs on the head target, matching ``_run_case_list``'s fallback, so it
-    can never be dropped from the batch.
-    """
     head_sn = str(doc.get("sn") or "").strip()
 
     def _case_sn(item: dict[str, Any]) -> str:
@@ -121,7 +112,6 @@ def _case_groups_for_run(
 
 
 def _case_trace_fields(run_id: str, case: dict[str, Any]) -> dict[str, Any]:
-    """日志用真实 session_id。耗时只在有起止时间时给出，不用 0 充数。"""
     from datetime import datetime
 
     from mino_nexus.records.eventlog.store import get_meta, resolve_session_id
@@ -167,7 +157,6 @@ def _record_case_preflight_fail(
     reason_detail: dict | None = None,
     status: str = "blocked",
 ) -> None:
-    """开跑前失败（租约/拒跑）也落 session，避免 Studio Session Log 404。"""
     from mino_nexus.records.eventlog.writer import open_session
 
     cid = str(case.get("case_id") or "")
@@ -190,9 +179,6 @@ def _record_case_preflight_fail(
         if reason_detail:
             block["reason_detail"] = reason_detail
         writer.append("preflight/block", block)
-        # close 必须带 reason_code：不带的话 session/end 里 reason_code 是空串，
-        # 事后只能看到 status=fail + "unclassified"，查不出是准入失败
-        # （cr-1dd866f93044 的 case-5c5bf758/ed07139f/bc49fd61）。
         writer.close(status=status, summary=summary, step_count=0, reason_code=reason_code)
     except Exception as exc:
         SLog.w(TAG, f"preflight session log failed {stream_id}: {exc!r}")
@@ -319,10 +305,6 @@ def _run_case_list_owned(*, run_id, package, playbook, provider_id, cases, doc, 
                                  status="cancelled", reason_code="task_cancelled", execution_started="no", execution_unit_id=str(case.get("execution_unit_id") or ""))
             continue
         case_sn = str(case.get("sn") or doc.get("sn") or "")
-        # Web lanes are independent browser units. An unsettled write fences only
-        # the attempt that produced it; other lanes keep running instead of the
-        # whole run stalling behind one unknown action. Shared physical devices
-        # stay SN-wide because they have a single console state.
         from mino_nexus.records.write_state import blocking_actions, case_attempt_scopes
         from mino_nexus.contract.execution.device import is_web_slot
         platform = str((doc.get("platforms_by_sn") or {}).get(case_sn) or doc.get("platform") or "")
@@ -690,9 +672,6 @@ def _run_case_list_owned(*, run_id, package, playbook, provider_id, cases, doc, 
             attempt_id = str(resource_attempt.get("attempt_id") or "")
             lease_unconfirmed = resource_attempt.get("local_lease_started") and resource_attempt.get("reason")
             if attempt_id and not lease_unconfirmed and not (result or {}).get("resources_owned_by_exit"):
-                # A post-claim exception can escape before device_held is copied.
-                # The attempt id is durable, so settle that exact allocation; the
-                # release ledger still isolates expired or unknown-write rows.
                 if release_bundle(run_id, sn, attempt_id=attempt_id):
                     run_store.notify_resource_change()
                 release_device_lease(sn, str(package or ""), run_id, attempt_id=attempt_id)
@@ -715,7 +694,6 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
         from mino_nexus.casework.worker_checkpoint import current, transition, owns
         checkpoint = current(doc)
         if recovery and checkpoint is None:
-            # Legacy recovery also belongs inside the same live-job gate.
             run_store.reconcile_stale_running_runs(run_id=run_id)
             doc = run_store.get(run_id)
             if not run_store.task_is_live(doc):
@@ -812,7 +790,6 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                                              doc={**current, "sn": sn, "sns": [sn]})
                     platform = str((current.get("platforms_by_sn") or {}).get(sn) or current.get("platform") or "")
                     if platform != "web" or bundled:
-                        # Aliases of one physical resource group share a single worker.
                         outcome = _run_case_list(cases=subset, **kwargs)
                         if outcome and outcome.get("execution_pending"):
                             return
@@ -845,7 +822,6 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
                             if worker is None:
                                 break
                             workers.append(worker)
-                        # A saturated helper budget changes parallelism, not ownership or dispatch eligibility.
                         copy_context().run(consume)
                     finally:
                         for worker in workers:
@@ -906,8 +882,6 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
             return
         SLog.e(TAG, f"run {run_id} crashed: {detail}")
         if checkpoint and (worker_busy or is_contention(exc) or checkpoint.get("phase") == "may_dispatch"):
-            # The original durable checkpoint, not a failed error write, is the
-            # recovery receipt. A later owned_job tick re-reads its generation.
             return
         try:
             if _task_still_running(run_id):
@@ -922,7 +896,7 @@ def _run_in_background(*, run_id: str, package: str, playbook: dict, provider_id
 def _release_completed_run(run_id, doc, package):
     latest = run_store.get(run_id) or doc
     if run_store.task_is_live(latest):
-        return  # A durable attempt still runs; keep ownership until its terminal summary.
+        return
     from mino_nexus.resources.accounts.lease import release_run_lease
     from mino_nexus.resources.device_resource_lease import release_device_leases_for_run
 

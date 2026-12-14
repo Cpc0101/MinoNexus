@@ -1,4 +1,3 @@
-"""Deadline-bounded atomic event/evidence commits with independent counters."""
 from __future__ import annotations
 
 import threading

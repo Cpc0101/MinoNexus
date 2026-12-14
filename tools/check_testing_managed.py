@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable scheduling/recovery checks; never executes a device or business case."""
 import os
 from pathlib import Path
 import sys
@@ -68,7 +67,6 @@ def main():
             row = db.get(AgentWorkflow, ('owner','workflow'))
             saved = deepcopy(row.state)
             assert list(saved['testing_managed']['jobs'].values())[0]['task_id'] == 'run'
-            # Simulate lost ACK after a durable admission.
             list(saved['testing_managed']['jobs'].values())[0]['status'] = 'dispatching'
             row.state = saved
         tick(dispatch=dispatch)

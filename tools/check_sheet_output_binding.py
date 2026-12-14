@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable-DB output binding, HTTP, projection and immutable-state checks."""
 from copy import deepcopy
 import os
 from pathlib import Path
@@ -192,7 +191,6 @@ def main():
                    'sheet_output_proof_conflict')
             with session_scope() as db:
                 assert db.get(AgentWorkflow, ('owner', 'w')).state == before
-            # A snapshot changed after preview but with identical canonical content invalidates the proof.
             with session_scope() as db:
                 original_rows = deepcopy(db.get(CaseSourceSnapshot, 'output-read').rows)
             changed = deepcopy(original_rows)
@@ -227,7 +225,6 @@ def main():
                 original = resolve_successful_read('input-read', 'owner', db=db)
                 output = resolve_output(db, 'owner', state, original)
                 assert output['read_id'] == 'output-read'
-            # Exercise real projection and candidate building; no send/CLI/device action.
             workflow('owner', 'legacy', 'init', {'source_read_id': 'output-read', 'project_id': 'p',
                 'scope': 'REQ-output', 'target_matrix': before['target_matrix']})
             legacy = workflow('owner', 'legacy', 'get', {'section': 'execution', 'case_order': 'source_desc',
@@ -247,8 +244,6 @@ def main():
             receipt = {'task_id': 'formal', 'receipt_id': 'sealed-receipt', 'finished_at': AT,
                        'status': 'passed', 'disposition': 'verified', 'judged': True,
                        'executed': True, 'evidence_bound': True}
-            # Projection consumes sealed receipt output in production; this isolated adapter fixture
-            # substitutes only the existing receipt reducer, never a business assertion or cloud result.
             from mino_nexus.assistant.workflow_execution_view import project
             from mino_nexus.contract.agent_workflow import summary
             closed_summary = summary(state)

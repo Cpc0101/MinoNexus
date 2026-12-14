@@ -1,4 +1,3 @@
-"""Report orchestration through authenticated Scout RPC; only indexes are durable here."""
 from __future__ import annotations
 import asyncio
 import base64
@@ -85,7 +84,6 @@ def generate(task_id, *, work=None, stopped=None):
                     for row in doc.get('cases', [])]
         if not 1 <= len(expected) <= 10000:
             raise ValueError("report_expected_invalid")
-        # The run plan, not a directory listing, determines complete report coverage.
         roster = [by_session.get(str(row.get('session_id') or row.get('report_run_id') or '')) for row in doc.get('cases', [])]
         for row, record in zip(expected, roster):
             if record and not row['attempt_id']:
@@ -274,7 +272,6 @@ def wake():
 
 def recover_for_node(node_id, owner):
     require_user_id(owner)
-    # Actual source scope is re-checked from SQLite by the claimant and by each RPC.
     wake()
 
 

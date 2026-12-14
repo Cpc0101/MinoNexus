@@ -1,4 +1,3 @@
-"""Bind business assertions to the observed page and channel."""
 import hashlib
 import json
 

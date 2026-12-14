@@ -1,4 +1,3 @@
-"""多语言文案的有界 DOM 证据和逐项校验；不读取设备，不整树发送。"""
 from __future__ import annotations
 
 from typing import Any
@@ -37,7 +36,6 @@ class TextEvidenceIssue:
 def validate_text_evidence(
     row: dict[str, Any], checkpoint: dict[str, Any], *, observation: dict[str, Any] | None = None,
 ) -> TextEvidenceIssue | None:
-    """返回不可核验原因；可核验的文案/语言不符保留为正常 fail。"""
     policy = text_policy(checkpoint)
     if not expected_text(checkpoint):
         return TextEvidenceIssue("缺少要比较的完整预期文案或意图")
@@ -62,8 +60,6 @@ def validate_text_evidence(
                 or any(not isinstance(ref, str) or ref not in facts for ref in refs)
                 or len(set(refs)) != len(refs)):
             return TextEvidenceIssue('文案引用缺失、重复或超出本检查点的观察范围')
-        # 多选项可以跨节点。逐个完整原文按引用顺序换行，不能漏掉限定词、
-        # 编造译文或反复引用一个节点凑数量。单节点保持原合同。
         observed = "\n".join(str(facts[ref]["text"]) for ref in refs)
         if actual != observed:
             return TextEvidenceIssue('实际文案不是引用节点完整原文的逐行摘录')
@@ -133,7 +129,6 @@ def dom_text_observation(checkpoint: dict[str, Any], ctx: Any) -> dict[str, Any]
             continue
         if role not in {"", "page", "dialog", "text"} and role not in kind:
             continue
-        # 文案只取实际 text，不能把 accessible description 当作可见文本。
         text = str(node.get("text") or "").strip()
         if not text or sanitize(text) != text:
             continue
@@ -149,7 +144,6 @@ def dom_text_observation(checkpoint: dict[str, Any], ctx: Any) -> dict[str, Any]
 def run_dom_text_checks(checkpoints: list[dict[str, Any]], ctx: Any, *, provider_id: str = "") -> AssertResult:
     from mino_nexus.loop.vision_assert import vision_assert_checkpoints
     observations = {row["point_id"]: dom_text_observation(row, ctx) for row in checkpoints}
-    # 批次共享一个总预算；不同检查点不能反复发送整页文本。
     shared: dict[str, str] = {}
     total_chars = 0
     for observation in observations.values():
@@ -184,7 +178,6 @@ def run_dom_text_checks(checkpoints: list[dict[str, Any]], ctx: Any, *, provider
 
 
 def checkpoint_report(row: dict[str, Any]) -> dict[str, Any]:
-    """session 报告只存白名单证据；沿用统一秘密脱敏。"""
     from mino_nexus.core.secret_redaction import sanitize
     keys = ("point_id", "passed", "evidence", "evidence_scope", "hidden_content_verified", "error_kind",
             "text_match", "observable", "observed_text", "observed_language", "node_refs", "semantic_checks", "observation_ref", "observation_source")

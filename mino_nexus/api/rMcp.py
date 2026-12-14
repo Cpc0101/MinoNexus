@@ -1,8 +1,3 @@
-"""MCP 端点（Streamable HTTP，JSON-RPC over POST）。工具来源是助手工具表，不是全量 OpenAPI。
-
-鉴权：OAuth 2.1 访问令牌，或 Workbench 生成的手动 MCP token。工具以令牌主人的身份经 run_tool 执行，
-走的是和 IM 助手同一条路径，所以同样受门禁约束。
-"""
 from __future__ import annotations
 
 import asyncio
@@ -78,7 +73,6 @@ def _dispatch_budget(msg):
     control = method != "tools/call" or (isinstance(name, str) and name in _CONTROL_TOOLS)
     if control:
         return _CONTROL_WORKERS, 15.0
-    # Remote evidence/stop waits cannot consume local index or durable cancel admission.
     if isinstance(name, str) and name in _EVIDENCE_TOOLS:
         return _EVIDENCE_WORKERS, 30.0
     if isinstance(name, str) and name in _CANCEL_TOOLS:
@@ -116,7 +110,6 @@ async def _dispatch_message(uid, msg, token_scope, *, probe=False, receive=None)
         except WaitCapacity:
             return _worker_error(msg.get("id"), WorkerOverloaded("mcp-wait"))
     pool, timeout = _dispatch_budget(msg)
-    # Labels are fixed categories, never caller-supplied arguments or tokens.
     label = pool.name.removeprefix("mcp-")
     try:
         if probe:
@@ -125,10 +118,8 @@ async def _dispatch_message(uid, msg, token_scope, *, probe=False, receive=None)
     except (WorkerDeadline, WorkerOverloaded) as exc:
         return _worker_error(msg.get("id"), exc)
 
-# 有界工具响应减少上下文占用；超出部分改用引用分页读取。
 RESPONSE_BYTES = 65536
 SESSION_EVENTS_BYTES = 49152
-# 跑批主路径必须能一次拿到逐条回执，否则要重查；这些工具保留更大的预算。
 _RESULT_BYTES = {
     "case.run": 131072,
     "task.get": 131072,
@@ -156,7 +147,6 @@ def _rpc_error(rid: Any, code: int, message: str, *, rejected: str = "") -> dict
 
 
 def _annotations(spec: dict[str, Any]) -> dict[str, Any]:
-    """MCP 2025-03-26 tool annotations。只做客户端提示，不替代服务端校验。"""
     write = str(spec.get("risk") or "") == "write"
     return {
         "title": str(spec.get("title") or spec.get("id") or ""),
@@ -167,11 +157,9 @@ def _annotations(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# Bounds are part of the caller contract, not optional server-only metadata.
 _SCHEMA_VALIDATION_ONLY = frozenset({
     "$schema", "title",
 })
-# 这些键下面是「名字 -> 子 schema」的映射，名字不是 schema 关键字，不能当关键字裁掉。
 _SCHEMA_KEY_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
 _SCHEMA_CHILDREN = frozenset({"items", "additionalItems", "additionalProperties", "unevaluatedItems",
                               "unevaluatedProperties", "contains", "propertyNames", "not", "if", "then", "else"})
@@ -192,7 +180,6 @@ def _compact_schema(node: Any) -> Any:
             elif key in _SCHEMA_ARRAYS and isinstance(value, list):
                 out[key] = [_compact_schema(item) for item in value]
             else:
-                # enum/default/const/examples are instance data, not child schemas.
                 out[key] = value
         return out
     return node
@@ -214,7 +201,6 @@ def _task_schema(spec):
 
 
 def _catalog_payload() -> list[dict[str, Any]]:
-    """工具表里的 Nexus 自有能力 + 两个转给 Scout 的转发入口。"""
     from mino_nexus.assistant.assistant_tools import forward_tool_specs
 
     rows = [
@@ -265,7 +251,6 @@ def _discovery_call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]
         target, arguments = invocation(catalog, args)
     except ValueError as exc:
         return _discovery_error(name, args, exc)
-    # Resolve before tracked_mcp so the target's original binding and write gates apply.
     return _call(uid, target, arguments)
 
 
@@ -293,7 +278,6 @@ def _discovery_error(name, args, exc):
     return {"isError": True, "content": [{"type": "text", "text": json.dumps(err_body, ensure_ascii=False)}]}
 
 def _call_forward(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
-    """转发工具的执行与回包。错误码与工具表那批保持一致，方便客户端统一处理。"""
     import time
 
     from mino_nexus.assistant.assistant_tools import call_forward_tool
@@ -310,7 +294,6 @@ def _call_forward(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
         body["hint"] = _error_hint(code)
     if code == 'rate_limited':
         _rate_hint(body, out.data)
-    # 离线/拒绝时 Scout 给的原始 code 优先透出，别被通用 code 盖掉。
     if not out.ok and isinstance(out.data, dict) and out.data.get("code"):
         body["code"] = str(out.data["code"])
     body["context_usage"] = _context_usage(args, body)
@@ -395,7 +378,6 @@ from mino_nexus.assistant.agent_task_runtime import tracked_mcp, tracked_mcp_wai
 def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     import time
 
-    # 两个转发入口先接：它们不在工具表里，走的是「原样交给 Scout」这条路。
     if name in {"nexus_forward", "nexus_resolve"}:
         return _call_forward(uid, name, args if isinstance(args, dict) else {})
     spec = tool_by_function_name(name)
@@ -404,8 +386,6 @@ def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     if spec['id'] == 'agent.task.list':
         args = {**(args if isinstance(args, dict) else {}), 'detail': (args or {}).get('detail', 'summary')}
     if spec["id"] == "session.events":
-        # Scout moves a larger event payload into an artifact that session_artifact
-        # can page, so keep each page well inside the MCP response budget.
         args = {**(args if isinstance(args, dict) else {}), "max_bytes": SESSION_EVENTS_BYTES}
     profile = assistant_store.get_profile(uid)
     started = time.time()
@@ -455,8 +435,6 @@ def _format_call(uid, name, args, spec, out, started):
     if out.ask:
         body["ask"] = out.ask
         body["options"] = out.options
-    # Configuration may contain a rejected plaintext credential. Never copy the
-    # raw binding/connection payload into chat history, including failed calls.
     if spec["id"] == "im.send":
         brief = {key: value for key, value in args.items() if key not in {"reply_ctx", "text"}}
         brief["text_length"] = len(str(args.get("text") or ""))
@@ -538,7 +516,6 @@ def _owned_call_scope(msg, token_scope):
     rid = msg.get("id")
     mutation_scope = f"mcp:{token_scope}:{rid}"
     if strict:
-        # JSON-RPC string and numeric identifiers are distinct.
         mutation_scope = f"mcp:{token_scope}:{hashlib.sha256(json.dumps(rid).encode()).hexdigest()}"
     params = msg.get("params")
     meta = params.get("_meta") if isinstance(params, dict) else None
@@ -642,7 +619,6 @@ async def _authenticate(request: Request, authorization: str) -> tuple[str, bool
     try:
         return await _authenticate_token(request, authorization)
     except (WorkerDeadline, WorkerOverloaded) as exc:
-        # Authentication failure never dispatches an operation.
         return JSONResponse({"detail": "MCP authentication temporarily unavailable",
                              "reason_code": "mcp_auth_unavailable", "retryable": True,
                              "operation_started": False}, status_code=503,
@@ -734,8 +710,6 @@ async def mcp_post(request: Request, authorization: str = Header(default="")):
             headers[mcp_sessions.HEADER] = session or await _AUTH_WORKERS.run(
                 mcp_sessions.issue, uid, grant, timeout=10, label="session-issue")
         except (OSError, RuntimeError, ValueError):
-            # Only a purely initializing response can truthfully say no operation
-            # started; batched calls may already have returned their own receipts.
             if len(items) == 1:
                 return _session_unavailable()
         headers["Cache-Control"] = "no-store"
@@ -744,7 +718,6 @@ async def mcp_post(request: Request, authorization: str = Header(default="")):
 
 @router.get("/mcp")
 async def mcp_get(request: Request, authorization: str = Header(default="")) -> Response:
-    # 未授权时先给出 OAuth 发现信息。授权后仍不提供服务端推送流。
     auth = await _authenticate(request, authorization)
     if isinstance(auth, JSONResponse):
         return auth

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable HTTP/SQL/admission fixtures; no Scout or product verification."""
 from copy import deepcopy
 import os
 from pathlib import Path
@@ -148,7 +147,6 @@ def main():
         check('matching quality binding admits', admission(bound_state, bound_run)['full_manifest'])
 
         check('partial diagnostic admission recognized',not admission(state,make_run('partial',['A']))['full_manifest'])
-        # Persist real production admissions and reduce explicitly synthetic sealed evidence.
         with session_scope() as db:
             db.add(AgentWorkflow(owner_user_id='fixture-owner',workflow_id='fixture-workflow',state=state,revision=1,updated_at='2026-12-01T00:00:00Z'))
         for tid, units in [('partial-a',['A']),('partial-b',['B'])]:
@@ -197,7 +195,6 @@ def main():
                 snapshot=deepcopy(db.get(AgentWorkflow,('fixture-owner','fixture-workflow')).state)
                 revision = db.get(AgentWorkflow, ('fixture-owner', 'fixture-workflow')).revision
                 run_count = db.query(AppRegressionRun).count()
-            # An unrelated SQLite writer must not delay a pure control query.
             with session_scope(immediate=True) as writer:
                 for request in ('control-query-one', 'control-query-two'):
                     observed = client.post(base + '/execution', json={'execution': {
@@ -453,7 +450,6 @@ def main():
                   raw_schema['properties']['rerun_case_ids']['uniqueItems']
                   and get_schema['properties']['rerun_case_ids']['type'] == 'array'
                   and get_schema['allOf'][0]['then']['required'] == ['rerun_case_ids', 'rerun_request_id', 'section'])
-            # Source-sized authorization is independent of the bounded output preview.
             many_ids = ['C' + str(i).zfill(3) for i in range(233)]
             many_source = deepcopy(canonical)
             many_source['expected_units'] = many_ids
@@ -520,8 +516,6 @@ def main():
             response=client.post(base+'/execution',json={'execution':{'action':'diagnosis','request_id':'bad-diag','expected_revision':3,'diagnosis_id':'d1','part_id':'suite','task_id':'full','evidence':['forged'],'category':'script','observation':'fixture','hypothesis':'fixture','repair_commit':'','changes_expectations':False,'review_ref':'','retest_run_id':''}})
             check('forged diagnosis rejected',response.status_code==422)
 
-            # An existing owned Scout preparation receipt may ready a different
-            # task, but it cannot supply that task's product verdict.
             from datetime import datetime, timedelta, timezone
             prepraw=deepcopy(raw)
             prepraw['parts'][0]['preparation_requirements']=[{'recipe_id':'fixture-prepare','recipe_revision':'1'}]

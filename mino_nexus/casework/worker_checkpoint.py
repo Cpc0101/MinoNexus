@@ -1,4 +1,3 @@
-"""Durable coordinator boundary: absence of a receipt is never a no-send proof."""
 from contextlib import ExitStack
 from copy import deepcopy
 from uuid import uuid4
@@ -23,8 +22,6 @@ def transition(run_id, expected, *, dispatch=False, units=None, nonblocking=Fals
             lock_scope.enter_context(run_store.locked())
         with session_scope() as db:
             if nonblocking:
-                # A recovery probe waits for neither the writer nor the run lock.
-                # Admission to the pool occurs before taking the shared run lock.
                 override_sqlite_busy_timeout(db.connection(), 0)
                 if not run_store._LOCK.acquire(blocking=False):
                     return None
@@ -55,8 +52,6 @@ def transition(run_id, expected, *, dispatch=False, units=None, nonblocking=Fals
                     from mino_nexus.models.execution_resource import ExecutionResource
                     from mino_nexus.models.session_event import SessionMeta
                     from mino_nexus.records.write_state import unresolved
-                    # Positive admission checkpoint is required; contradictory
-                    # execution evidence always downgrades it to unknown.
                     if (db.query(ScoutRecord).filter_by(task_id=run_id).first()
                             or db.query(ExecutionResource).filter_by(run_id=run_id).first()
                             or db.query(SessionMeta).filter_by(run_id=run_id).first() or unresolved(doc)):
@@ -74,7 +69,6 @@ def transition(run_id, expected, *, dispatch=False, units=None, nonblocking=Fals
 def allow_dispatch(run_id, checkpoint, *, units=None):
     from mino_nexus.casework import run_store
     with run_store.locked():
-        # Same generation already crossed this sticky boundary; no extra write.
         if (checkpoint.get('phase') == 'may_dispatch' and
                 (units is None or set(units).issubset(checkpoint.get('units', [])))):
             rows = run_store._fetch_payloads(limit=1, run_id=run_id)

@@ -1,4 +1,3 @@
-"""编译产物的身份指纹：版本 + 编译器合同 + 资源目录版本。"""
 from __future__ import annotations
 
 COMPILE_CONTRACT_REVISION = 17

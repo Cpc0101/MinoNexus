@@ -1,4 +1,3 @@
-"""IM 执行目标：渠道来自项目定义，设备兼容性复用任务准入。"""
 from __future__ import annotations
 
 import re
@@ -13,7 +12,6 @@ def _mentioned(text: str, name: str) -> bool:
 
 
 def named_target(text: str) -> dict[str, Any]:
-    """仅解析本条消息明确提到且唯一的项目/应用/渠道；不使用历史默认值。"""
     from mino_nexus.resources import project_store as ps
 
     projects = ps.list_projects()
@@ -117,7 +115,6 @@ def compatible_devices(args: dict[str, Any], devices: list[dict[str, Any]]) -> l
 
 
 def device_brief(row: dict[str, Any]) -> dict[str, Any]:
-    """online/offline 只表示连通性；ready 是单独的桌面就绪事实。"""
     out = {k: row.get(k) for k in (
         "sn", "physical_sn", "resource_sn", "app_id", "app_name", "env_surface", "target_surface",
         "target_env_profile", "platform", "os", "model", "node_name", "status", "executable",

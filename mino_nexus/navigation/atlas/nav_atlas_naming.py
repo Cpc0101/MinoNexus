@@ -1,4 +1,3 @@
-"""Screen Atlas 页面展示名：侧边栏选中态 + 内容顶栏，不依赖 Tab 分桶。"""
 from __future__ import annotations
 
 import re
@@ -37,7 +36,6 @@ def _band_selected_label(
     y_tab: int,
     known_labels: list[str],
 ) -> str:
-    """底/顶/左/右栏：有选中态则返回该槽文案，否则空。"""
     nodes = turn.get("nodes") or []
     if band == "bottom":
         from mino_nexus.navigation.atlas.nav_synthesis import _bottom_tab_node_states, _tab_bar_band
@@ -109,7 +107,6 @@ def topmost_skeleton_title(
     y_tab: int,
     skip: set[str],
 ) -> str:
-    """无侧栏选中时：骨架线框中最靠上（y 最小）的可读文案。"""
     from mino_nexus.navigation.geometry.nav_layout import is_status_bar_chrome_text, is_volatile_text
 
     best_y = 2.0
@@ -201,7 +198,6 @@ def _compose_sidebar_title(side: dict[str, str]) -> str:
 
 
 def _hint_from_turn(turn: dict[str, Any]) -> tuple[str, str, str]:
-    """(doc, case, llm) 弱信号，来自采集 meta。"""
     doc = str(turn.get("page_doc_name") or turn.get("doc_page_name") or "").strip()
     case = str(turn.get("case_page_name") or turn.get("nav_goal_label") or "").strip()
     llm = str(turn.get("llm_page_name") or turn.get("page_name") or "").strip()
@@ -219,7 +215,6 @@ def page_label_from_turn(
     user_display_name: str = "",
     wireframe: dict[str, Any] | None = None,
 ) -> str:
-    """单帧推导展示名（3.1–3.4）。"""
     if str(user_display_name or "").strip():
         return _compact(user_display_name)
     skip = {str(x).strip() for x in known_labels if str(x).strip()} | {"返回", "Back"}
@@ -243,7 +238,6 @@ def merge_cluster_display_name(
     user_display_name: str = "",
     min_ratio: float = 0.35,
 ) -> str:
-    """多帧投票更新展示名；人工编辑优先。"""
     if str(user_display_name or "").strip():
         return _compact(user_display_name)
     clean = [_compact(x) for x in labels if str(x or "").strip()]

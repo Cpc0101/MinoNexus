@@ -1,4 +1,3 @@
-"""用户实时通道：认证连接、归属过滤、吊销后不再发送。"""
 from __future__ import annotations
 
 import asyncio
@@ -63,7 +62,6 @@ def _event_owner(route: tuple[str, str, str, str]) -> str | object:
         doc = run_store.get(rid)
         owner = str((doc or {}).get("owner_user_id") or "")
         return owner if not publisher or owner == publisher else ""
-    # Physical devices, unlike their execution history, are shared by authenticated users.
     if sn and is_physical_device(sn):
         return SHARED_DEVICE
     if node_id:

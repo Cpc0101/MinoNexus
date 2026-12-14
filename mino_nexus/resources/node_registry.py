@@ -1,12 +1,3 @@
-"""节点登记表：node_id ↔ 连接 ↔ 设备。
-
-这是拆分新引入的一层（docs/架构/节点与设备.md）。上游 MiniOrangeServer 只有 `sn`，
-它既是设备标识又是连接端点；多节点下必须显式建 `node_id → devices[]` 的归属，
-否则 Nexus 答不出"这台设备该派给哪个节点"。
-
-**连通性是缓存，不是权威** —— 权威在 Scout 的 REGISTER / HEARTBEAT
-（CLAUDE.md §6：不要把设备连通性当成本地可查的状态）。
-"""
 from __future__ import annotations
 
 import threading
@@ -31,7 +22,6 @@ from mino_nexus.contract.execution.device import (
 
 TAG = "NodeRegistry"
 
-# 协议 §1：Scout 每 15s 心跳，Nexus 45s 未收到视为掉线
 HEARTBEAT_TIMEOUT_SEC = 45.0
 
 
@@ -40,7 +30,6 @@ def _record_v1(version):
 
 
 def matches_dispatch_instance(node, host_instance_id, slot_generation=None) -> bool:
-    """Old records may have only an instance ID; unbound work cannot move onto a managed VM."""
     if not host_instance_id:
         return not getattr(node, "slot_managed", False)
     return (host_instance_id == getattr(node, "host_instance_id", "")
@@ -69,11 +58,6 @@ ADMISSION_REASONS = {
 
 
 def heartbeat_liveness_window_sec(interval_sec: Any = None) -> float:
-    """节点判离线的存活窗口：至少 45s，且不少于 3 个心跳周期。
-
-    心跳可能因为设备探测、系统调度或网络抖动晚到一两拍；按 2 拍判定会在
-    正常抖动下把在线节点误判离线。放宽到 3 拍后仍然能在一个心跳周期内恢复。
-    """
     try:
         interval = float(interval_sec if interval_sec is not None else P.Registered.heartbeat_interval_sec)
     except (TypeError, ValueError):
@@ -85,7 +69,6 @@ def heartbeat_liveness_window_sec(interval_sec: Any = None) -> float:
 
 @dataclass
 class NodeEventContext:
-    """一条 S→N 框架事件。处理函数只读它，不自己解析载荷。"""
 
     node_id: str
     event: str
@@ -97,11 +80,6 @@ class NodeEventContext:
 
 @dataclass
 class NodeEventOutcome:
-    """事件处理结果。
-
-    `handled=False` 时调用方必须回 FAIL：不能一边丢弃一边回 PASS，
-    否则 Scout 以为事件已被消费，Nexus 侧其实什么都没发生。
-    """
 
     handled: bool = True
     reason: str = ""
@@ -129,7 +107,6 @@ _SECRET_MARKERS = ("secret", "password", "token", "webhook")
 
 
 def _plain_values(raw: Any) -> dict[str, str]:
-    """非密钥字段可以进节点列表，页面要回显。密钥值一律丢掉。"""
     if not isinstance(raw, dict):
         return {}
     out: dict[str, str] = {}
@@ -144,20 +121,17 @@ def _plain_values(raw: Any) -> dict[str, str]:
 
 
 def _secret_names(raw: Any) -> list[str]:
-    """只留字段名，表示保险库里有这份密钥。"""
     if not isinstance(raw, list):
         return []
     out: list[str] = []
     for item in raw:
         name = str(item or "").strip()
-        # LangBot 平台字段形如 lark.app_secret，带「平台.」前缀，所以允许点号
         if name and len(name) <= 64 and name.replace("_", "").replace(".", "").isalnum():
             out.append(name)
     return out
 
 
 def _plugin_status(raw: Any) -> dict[str, Any]:
-    """渠道连接状态：只留连接与否、最近收消息的时间、一句错误。不含消息正文。"""
     if not isinstance(raw, dict):
         return {}
     try:
@@ -168,8 +142,6 @@ def _plugin_status(raw: Any) -> dict[str, Any]:
         "last_message_at": last,
         "error": str(raw.get("error") or "")[:200],
     }
-    # CLI message channels carry enabled in status (LangBot uses platforms).
-    # Preserve the typed fact used by assistant_gateway source validation.
     if isinstance(raw.get("enabled"), bool):
         out["enabled"] = raw["enabled"]
     if isinstance(raw.get("connected"), bool):
@@ -195,7 +167,6 @@ def _plugin_status(raw: Any) -> dict[str, Any]:
 
 
 def _plugin_platforms(raw: Any) -> dict[str, Any]:
-    """LangBot 各平台状态：只留开关、连接与否、最近收消息时间、一句错误。"""
     if not isinstance(raw, dict):
         return {}
     out: dict[str, Any] = {}
@@ -215,7 +186,6 @@ def _plugin_platforms(raw: Any) -> dict[str, Any]:
 
 
 def sanitize_plugins(raw: Any) -> list[dict[str, Any]] | None:
-    """状态加非密钥明文。密钥值不进节点列表。"""
     if raw is None:
         return None
     if not isinstance(raw, list):
@@ -327,7 +297,6 @@ class NodeSession:
     studio_id: str = ""
     owner_user_id: str = ""
     host: dict[str, Any] = field(default_factory=dict)
-    # None：这台 Scout 还没报插件状态。列表只含 class/id/installed/configured。
     plugins: Optional[list[dict[str, Any]]] = None
     plugins_ready: Optional[bool] = None
     tool_tasks_version: int = 0
@@ -342,7 +311,6 @@ class NodeSession:
     execution_binding_version: int = 0
     binding_unavailable_reason: str = "execution_binding_unsupported"
     plugin_job: dict[str, Any] = field(default_factory=dict)
-    # 发一条消息并等应答；由 websocket/node.py 注入
     send: Optional[Callable[..., Any]] = None
 
     @property
@@ -353,7 +321,6 @@ class NodeSession:
         return sorted(k for k, v in self.executors.items() if v.available)
 
     def provides(self) -> set[str]:
-        """该节点所有可用 executor 提供的 abstract cap 全集。"""
         out: set[str] = set()
         for ex in self.executors.values():
             if ex.available:
@@ -361,7 +328,6 @@ class NodeSession:
         return out
 
     def connectivity_flags(self) -> dict[str, bool]:
-        """喂给 catalog.registry.filter_capabilities。"""
         return {ex_id: True for ex_id in self.available_executors()}
 
     def brief(self) -> dict[str, Any]:
@@ -441,14 +407,12 @@ class NodeSession:
 
 
 class NodeRegistry:
-    """进程内单例。Nexus 重启后等 Scout 重新 REGISTER 恢复（ARCHITECTURE.md §7）。"""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._nodes: dict[str, NodeSession] = {}
         self._callback_locks = KeyedLocks()
         self._device_locks = tuple(threading.Lock() for _ in range(64))
-        # sn -> node_id 归属
         self._owner: dict[str, str] = {}
 
     def _callback_lock(self, node_id):
@@ -465,7 +429,6 @@ class NodeRegistry:
                     or node.node_connection_generation != connection_generation
                     or node.scout_process_generation != process_generation):
                 raise PermissionError("callback_connection_retired")
-        # Registration and a callback transaction use the same lock before any DB lock.
         lock = self._callback_lock(node_id)
         while True:
             require_current()
@@ -478,7 +441,6 @@ class NodeRegistry:
         finally:
             lock.release()
 
-    # ---------------- 注册 ----------------
 
     def register(
         self,
@@ -495,12 +457,10 @@ class NodeRegistry:
         on_replaced: Callable[[NodeSession], None] | None = None,
         can_publish: Callable[[], bool] | None = None,
     ) -> tuple[NodeSession, list[str]]:
-        """Return the published generation, never a later registry lookup."""
         with self._callback_lock(reg.node_id):
             return self._register_connection(reg, send, owner_user_id, on_replaced, can_publish)
 
     def _register_connection(self, reg, send, owner_user_id, on_replaced, can_publish):
-        """处理 REGISTER，返回要放进 REGISTERED.warnings 的提示。"""
         from mino_nexus.core.platform_contract import validate_platform_announcement
         validate_platform_announcement(reg)
         warnings: list[str] = []
@@ -583,7 +543,6 @@ class NodeRegistry:
                 for s in ((prev.pending_stale_sns if prev is not None else None) or stored.get("pending_stale_sns") or [])
                 if str(s or "").strip()
             )
-        # The per-node callback lock keeps prev stable while SQLite is read.
         historical_sns = sns_for_node(reg.node_id) if instance_rotated else set()
         with self._lock:
             stale_sns = (
@@ -622,8 +581,6 @@ class NodeRegistry:
             self._update_binding_epoch(session, reg)
             if can_publish is not None and not can_publish():
                 raise ConnectionError("registration_connection_closed")
-        # Persist the epoch and outstanding invalidations before it becomes routable.
-        # The per-node registration lock also serializes disconnects and heartbeats.
         if slot_managed:
             session.persist_snapshot()
         with self._lock:
@@ -660,12 +617,10 @@ class NodeRegistry:
         return session, warnings
 
 
-
     def _record_device(self, session: NodeSession, device: P.DeviceManifest, *, status: str = "") -> None:
         owner_name = ""
         uid = session.owner_user_id
         if is_physical_platform(device.platform) and str(getattr(device, "device_kind", "") or "") != "virtual_slot":
-            # 实体手机不归属账号；只落位置和硬件事实。虚拟槽位仍按节点账号隔离。
             uid = ""
         elif uid:
             try:
@@ -693,7 +648,6 @@ class NodeRegistry:
         )
 
     def _place_device(self, node: NodeSession, device: P.DeviceManifest) -> bool:
-        """Serialize this SN's ownership projection without holding the registry lock over I/O."""
         sn, node_id = device.sn, node.node_id
         lock = self._device_locks[hash(sn) % len(self._device_locks)]
         with lock:
@@ -714,7 +668,6 @@ class NodeRegistry:
                         and _channel_connected(previous_device.channels)):
                     node.devices.pop(sn, None)
                     return False
-        # The stripe keeps a later report for this SN from overtaking this commit.
         self._record_device(node, device)
         with self._lock:
             if prev and prev != node_id:
@@ -772,7 +725,7 @@ class NodeRegistry:
                     SLog.w(TAG, f"收到未注册节点的心跳: {hb.node_id}")
                     return
                 if send is not None and node.send != send:
-                    return  # A retired connection cannot mutate its replacement.
+                    return
                 if hb.node_connection_generation and hb.node_connection_generation != node.node_connection_generation:
                     return
                 from mino_nexus.core.platform_contract import validate_platform_announcement
@@ -861,7 +814,6 @@ class NodeRegistry:
         node.binding_unavailable_reason = reason
 
     def execution_snapshot(self, sn: str):
-        """One connection/manifest view for the caller's authenticated binding input."""
         with self._lock:
             owner = self._owner.get(sn)
             node = self._nodes.get(owner) if owner else None
@@ -879,13 +831,11 @@ class NodeRegistry:
                 "binding_unavailable_reason": node.binding_unavailable_reason})
 
     def note_seen(self, node_id: str, *, send=None) -> None:
-        """Update only this published connection; no DB or mutation lock on the receive pump."""
         node = self._nodes.get(str(node_id or "").strip())
         if node is not None and (send is None or node.send == send):
             node.last_seen = time.time()
 
     def note_host_mode(self, node_id: str, mode: str) -> None:
-        """休眠/启动的回执先于下一次心跳。立刻改 mode，避免列表还显示旧状态。"""
         nid = str(node_id or "").strip()
         want = "asleep" if str(mode or "") == "asleep" else "running"
         with self._lock:
@@ -910,13 +860,6 @@ class NodeRegistry:
             node.last_seen = time.time()
 
     def node_event(self, req: P.Execute, *, node_id: str = "") -> "NodeEventOutcome":
-        """处理 S→N 框架 EXECUTE。
-
-        事件名按 `_NODE_EVENT_HANDLERS` 查表分发，不再在这里堆 if/elif 链：
-        新增 Scout 事件只需在表里登记一个处理函数，Nexus 不需要改判定逻辑。
-        表里没有的事件返回 `handled=False`，调用方必须回 FAIL —— 以前这里静默
-        丢弃却回 PASS，导致事件「收到了、丢掉了、还告诉 Scout 成功」。
-        """
         params = dict(req.params or {})
         nid = str(node_id or params.get("node_id") or "").strip()
         cap = str(req.capability_id or "")
@@ -946,7 +889,6 @@ class NodeRegistry:
                 outcome.persist()
             node.persist_snapshot()
         if event == "device_lost" and outcome.handled:
-            # The callback/registry locks must not be held while taking the run lock.
             from mino_nexus.contract.runs import running_run_ids_for_sn
 
             interrupted = running_run_ids_for_sn(ctx.sn)
@@ -960,11 +902,6 @@ class NodeRegistry:
         return outcome
 
     def disconnect(self, node_id: str, *, send: Callable[..., Any] | None = None) -> list[str]:
-        """连接断了。**不清除设备归属** —— 否则 UI 上的设备会闪现闪灭
-        （NODE_REGISTRY.md §2）。只把连通性标为不可用。
-
-        返回断开时仍挂在该节点上的 run_id，调用方应立刻判失败，不要干等超时。
-        """
         with self._callback_lock(node_id):
             with self._lock:
                 current = self._nodes.get(node_id)
@@ -979,7 +916,7 @@ class NodeRegistry:
             from mino_nexus.contract.runs import running_run_ids_for_sns
             runs.extend(running_run_ids_for_sns(devices))
             if self.get_node(node_id) is not None:
-                return []  # A fresh registration must not inherit old-socket interruption.
+                return []
             runs = list(dict.fromkeys(runs))
             SLog.i(
                 TAG,
@@ -988,27 +925,18 @@ class NodeRegistry:
             )
         return runs
 
-    # ---------------- 查询 / 派单 ----------------
 
     def nodes(self) -> list[NodeSession]:
         with self._lock:
             return [n for n in self._nodes.values()]
 
     def get_node(self, node_id: str) -> Optional[NodeSession]:
-        # Registration publishes a new object; identity rechecks fence stale snapshots.
         return self._nodes.get(node_id)
 
     def resolve_inflight(self, sn: str) -> tuple[Optional[NodeSession], str]:
-        """已在途任务回调/收尾解析：允许 draining（排空中）节点，仍拒绝 offline 与 shutting_down。"""
         return self.resolve(sn, allow_draining=True)
 
     def resolve(self, sn: str, *, allow_draining: bool = False) -> tuple[Optional[NodeSession], str]:
-        """sn → 该设备所在的活节点。
-
-        返回 (session, 拒绝原因)。session 为 None 时原因非空且**必须说清是哪一种**
-        —— 派单失败时立刻明说，不要静默排队（NODE_REGISTRY.md §4）。
-        `allow_draining=True` 仅用于已在途任务的回调与收尾，新任务准入必须保持默认 False。
-        """
         owner = self._owner.get(sn)
         if owner is None:
             known = sorted(self._owner.copy())
@@ -1042,7 +970,6 @@ class NodeRegistry:
         platform: str = "",
         owner_user_id: str = "",
     ) -> list[dict[str, Any]]:
-        """Find online, non-draining devices whose pool_tags satisfy all requested tags."""
         required = {str(t or "").strip() for t in (pool_tags or []) if str(t or "").strip()}
         want_plat = str(platform or "").strip().lower()
         want_owner = sanitize_id(owner_user_id)
@@ -1084,7 +1011,6 @@ class NodeRegistry:
         return [item[3] for item in candidates]
 
     def devices(self) -> list[dict[str, Any]]:
-        """给 UI / 调试接口用的设备清单。连通性来自 Scout 上报。"""
         out: list[dict[str, Any]] = []
         with self._lock:
             for sn, node_id in sorted(self._owner.items()):
@@ -1116,11 +1042,6 @@ _registry: Optional[NodeRegistry] = None
 _registry_lock = threading.Lock()
 
 
-# ---------------- S→N 事件处理表 ----------------
-# 每个处理函数只做「把这一个事件落到 node 上」。新增 Scout 事件 = 在这里加一行，
-# 不再改 node_event 的判定逻辑，也不需要在多张白名单里同步登记。
-
-
 def _ev_device_lost(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEventContext) -> NodeEventOutcome:
     if not ctx.sn:
         return NodeEventOutcome(handled=False, reason="device_lost 缺少 sn")
@@ -1142,11 +1063,6 @@ def _ev_device_found(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEventCon
 
 
 def _ev_channel_changed(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEventContext) -> NodeEventOutcome:
-    """通道上下线。Scout 已经对比出变化才发这条，Nexus 只需把缓存对齐。
-
-    以前的实现没有这个分支：事件进了白名单、回 PASS、然后被丢掉，
-    只能等下一次心跳兜底。这里按 Scout 随事件带来的 channels 覆盖缓存。
-    """
     if not ctx.sn:
         return NodeEventOutcome(handled=False, reason="channel_changed 缺少 sn")
     device = node.devices.get(ctx.sn)
@@ -1154,7 +1070,6 @@ def _ev_channel_changed(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEvent
         return NodeEventOutcome(handled=False, reason=f"节点 {ctx.node_id} 名下没有设备 {ctx.sn}")
     raw = ctx.params.get("channels")
     if not isinstance(raw, dict) or not raw:
-        # 没带明细时不能假装已收敛；让调用方回 FAIL，由心跳兜底。
         SLog.w(TAG, f"channel_changed 未带 channels 明细 node={ctx.node_id} sn={ctx.sn}")
         return NodeEventOutcome(handled=False, reason="channel_changed 缺少 channels 明细")
     device.channels = {str(k): str(v) for k, v in raw.items()}
@@ -1171,7 +1086,6 @@ def _ev_shutting_down(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEventCo
 
 
 def _ev_engine_crashed(reg: "NodeRegistry", node: "NodeSession", ctx: NodeEventContext) -> NodeEventOutcome:
-    """执行引擎崩溃：在途 run 必须立刻判失败，不能等超时。"""
     node.busy = False
     SLog.e(TAG, f"节点 {ctx.node_id} 上报执行引擎崩溃：{ctx.detail[:200]}")
     return NodeEventOutcome(interrupted=list(node.active_runs or []))
@@ -1222,7 +1136,6 @@ _NODE_EVENT_HANDLERS: dict[str, Callable[[NodeRegistry, NodeSession, NodeEventCo
 
 
 def register_node_event(name: str, handler: Callable[..., NodeEventOutcome]) -> None:
-    """新事件从这里登记，协议白名单不再需要手工同步。"""
     key = str(name or "").strip()
     if not key:
         raise ValueError("事件名不能为空")

@@ -1,4 +1,3 @@
-"""Current-frame dialog evidence. Foreground package is never dialog proof."""
 import math
 
 _DIALOG_IDS = frozenset({'dialog_root_view', 'parentpanel', 'alertdialog', 'dialog_container'})
@@ -36,8 +35,6 @@ def dialog_evidence(nodes, report=None, *, frame_ref=''):
         return {'source': 'hierarchy', 'dialog_node_refs': refs}
     report = report if isinstance(report, dict) else {}
     box = report.get('dialog_region')
-    # Screenshot boxes are normalized [left, top, right, bottom], bound by the
-    # caller to the observation actually supplied to the model, never a stale UI hint.
     if (frame_ref and isinstance(box, list) and len(box) == 4
             and all(type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 1 for v in box)
             and box[0] < box[2] and box[1] < box[3]

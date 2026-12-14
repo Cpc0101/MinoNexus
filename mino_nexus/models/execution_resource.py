@@ -1,4 +1,3 @@
-"""One fenced lease set per attempt; domain configuration is explicit."""
 from sqlalchemy import Column, String, Float, JSON, Integer
 from mino_nexus.core.database import Base
 
@@ -30,7 +29,6 @@ class ResourceDomain(Base):
 
 
 class ResourceRecovery(Base):
-    """A recovery decision and all revoked epochs commit with the resource release."""
     __tablename__ = "resource_recoveries"
     recovery_id = Column(String, primary_key=True)
     project_id = Column(String, nullable=False, index=True)

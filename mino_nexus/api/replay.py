@@ -1,4 +1,3 @@
-"""回放只读已有 session_events，不再重新决策。"""
 from __future__ import annotations
 
 from typing import Any

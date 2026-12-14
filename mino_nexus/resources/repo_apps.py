@@ -1,8 +1,3 @@
-"""脚本仓库的应用清单：agent 把 config.yaml 的 apps 同步过来，供 Workbench 只读展示和 case_run 核对。
-
-脚本仓认 key（platform / package / url）；Nexus 认 app_id。同步时若未带 app_id，
-按 key 对齐或自动创建项目下的应用，并把映射写进清单。脚本仓只声明应用身份；登录方式、验证码策略、Gmail 收件箱和自动补号序列属于 Nexus 项目环境配置，不得进入同步载荷。
-"""
 from __future__ import annotations
 
 import re
@@ -18,14 +13,6 @@ _MAX_APPS = 32
 
 
 def validate_apps(apps: Any, *, ignored: dict[str, list[str]] | None = None) -> dict[str, dict[str, Any]]:
-    """返回清洗后的 apps；不合法抛 ValueError，message 指明哪个应用哪一项。
-
-    Nexus 只保存应用身份（platform / app_id / package / bundle_id / url）。脚本仓
-    config.yaml 里的 fixtures、权限选择器等非身份字段会被投影掉；传入 ``ignored``
-    时按应用收集字段名并回报，不因为整项同步而失败。
-
-    app_id 可选：缺省时由 save() 按 key 对齐或创建 Nexus 应用后回填。
-    """
     if not isinstance(apps, dict) or not apps:
         raise ValueError("apps 必须是非空对象")
     if len(apps) > _MAX_APPS:
@@ -118,12 +105,6 @@ def get(project_id: str) -> dict[str, Any]:
 def save(project_id: str, revision: str, branch: str, apps: Any, synced_by: str,
          remove: Any = None, owner: dict[str, Any] | None = None, *,
          replace_all: bool = False) -> dict[str, Any]:
-    """保存脚本仓应用清单。
-
-    默认按差异更新：apps 里的应用按 key 新增或整项替换，remove 里的 key 删除，其余原样保留。
-    当 replace_all=True 时，以 apps 作为该提交下完整 config.yaml 快照覆盖清单（同时保留已有 key 的 app_id 绑定）。
-    未带 app_id 的项会按 key 对齐项目里已有应用，或自动创建后再写入清单。
-    """
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.project_repo_apps import ProjectRepoApps
 
@@ -218,7 +199,6 @@ def _bind_app_ids(
 
 
 def has_app(project_id: str, app_id: str) -> bool | None:
-    """项目没有清单返回 None（不校验）；有清单时看 app_id 是否等于其中某个应用的 app_id。"""
     doc = get(project_id)
     if not doc["apps"]:
         return None
@@ -227,7 +207,6 @@ def has_app(project_id: str, app_id: str) -> bool | None:
 
 
 def key_for_app(project_id: str, app_id: str) -> str:
-    """清单里与 Nexus app_id 对应的脚本仓 key；没有则空串。"""
     wanted = str(app_id or "").strip()
     if not wanted:
         return ""
@@ -242,7 +221,6 @@ _SAFE_REVISION = re.compile(r"^[0-9a-fA-F]{7,64}$")
 
 
 def normalize_repo_url(url: Any) -> str:
-    """把 HTTPS/SSH Git 地址归一化成可比较的 `host/path`（剥离凭据、协议与尾部 .git）。"""
     from urllib.parse import urlsplit
 
     text = str(url or "").strip()
@@ -281,7 +259,6 @@ def sync_from_node(
     apps: Any = None,
     replace_all: bool = True,
 ) -> dict[str, Any]:
-    """由已认证 Scout 节点代表其归属账号同步已提交的 config.yaml 应用清单。"""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.auth import User
     from mino_nexus.models.project_script_repo import ProjectScriptRepo

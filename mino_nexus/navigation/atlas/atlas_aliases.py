@@ -1,4 +1,3 @@
-"""图谱别名。落 m_atlas_alias。"""
 from __future__ import annotations
 
 import uuid

@@ -1,4 +1,3 @@
-"""飞书 docx / 知识库文档 → 文档库 ingest。"""
 from __future__ import annotations
 
 import re

@@ -1,4 +1,3 @@
-"""从 hierarchy 采集样本合成可跑的 NavFSM（Tab 栏优先，其次内容聚类）。"""
 from __future__ import annotations
 
 import re
@@ -19,7 +18,6 @@ def _is_noise(text: str) -> bool:
 
 
 def _is_tab_candidate_text(text: str) -> bool:
-    """底栏 Tab 候选：只看长度/形态，不写 App 文案白名单。"""
     val = str(text or "").strip()
     if not val or len(val) > 10:
         return False
@@ -33,7 +31,6 @@ def _is_tab_candidate_text(text: str) -> bool:
 
 
 def _is_bad_tab_slot_label(text: str) -> bool:
-    """非底栏 Tab 文案：顶栏分段、电量/百分比、多行 feed 等。"""
     val = str(text or "").strip()
     if not val:
         return True
@@ -76,7 +73,6 @@ def _tab_bar_y_min(samples: list[dict[str, Any]], *, bottom_ratio: float = 0.14)
 
 
 def _pick_home_tab(tab_labels: list[str], tab_turns: dict[str, list[dict[str, Any]]], *, app_id: str = "") -> str:
-    """冷启动首页 Tab：读 nav_fsm 配置，不用 tab_labels[0] 当应用逻辑首页。"""
     if not tab_labels:
         return ""
     if len(tab_labels) == 1:
@@ -91,7 +87,6 @@ def _pick_home_tab(tab_labels: list[str], tab_turns: dict[str, list[dict[str, An
 
 
 def _order_tabs_left_to_right(tab_labels: list[str], samples: list[dict[str, Any]], *, y_min: int) -> list[str]:
-    """按底栏从左到右排序，便于生成可读的 state / edge id。"""
     centers: dict[str, list[float]] = {t: [] for t in tab_labels}
     for sample in samples:
         for node in sample.get("nodes") or []:
@@ -111,7 +106,6 @@ def _order_tabs_left_to_right(tab_labels: list[str], samples: list[dict[str, Any
 
 
 def _tab_bar_band(samples: list[dict[str, Any]], *, bottom_ratio: float = 0.14) -> tuple[int, int]:
-    """返回 (band_top_px, band_bottom_px) 底栏垂直带。"""
     from mino_nexus.navigation.geometry.nav_screen_layout import infer_content_bands
 
     height = _screen_height(samples)
@@ -124,7 +118,6 @@ def _tab_bar_band(samples: list[dict[str, Any]], *, bottom_ratio: float = 0.14) 
 
 
 def _horizontal_tab_row_labels(turn: dict[str, Any]) -> list[str]:
-    """底栏 Tab：最底水平行聚类（nav_screen_layout），无屏幕百分比阈值。"""
     from mino_nexus.navigation.geometry.nav_screen_layout import find_bottom_horizontal_tab_row
 
     nodes = turn.get("nodes") or []
@@ -135,7 +128,6 @@ def _horizontal_tab_row_labels(turn: dict[str, Any]) -> list[str]:
 
 
 def _center_tab_slot_label(nodes: list[dict[str, Any]], side_labels: list[str]) -> str:
-    """两侧有文案、中间为图标槽时，用 content_desc / resource-id 作 Tab 标签。"""
     from mino_nexus.navigation.geometry.nav_screen_layout import _button_items, infer_tab_bar_band
 
     sides = {str(t or "").strip() for t in side_labels if str(t or "").strip()}
@@ -155,7 +147,6 @@ def _center_tab_slot_label(nodes: list[dict[str, Any]], side_labels: list[str]) 
             continue
         if row[1] < y0 - 12:
             continue
-        # 取该槽位下最深子节点的可读名
         for node in nodes or []:
             b = node.get("bounds") or []
             if len(b) < 4:
@@ -180,7 +171,6 @@ def extract_tab_bar_slots(
     scope: Any = None,
     app_id: str = "",
 ) -> list[dict[str, Any]]:
-    """底栏槽位（含图标槽），顺序仅几何从左到右；频次只用于挑「哪一帧」最完整。"""
     from mino_nexus.navigation.atlas.nav_capture_store import synthesis_turns
     from mino_nexus.navigation.atlas.nav_tab_slots import find_bottom_tab_slots, tab_labels_from_slots
 
@@ -248,7 +238,6 @@ def extract_tab_bar_slots(
         extracted = tab_labels_from_slots(best)
         merged = merge_configured_tab_labels(extracted, configured)
         if configured and merged != extracted:
-            # 用配置补全中间图标槽文案，保留几何顺序
             by_x = {int(s["center_x"]): s for s in best}
             ordered_x = sorted(by_x.keys())
             out: list[dict[str, Any]] = []
@@ -349,7 +338,6 @@ def _segment_turns(
     y_max: int,
     exclude: set[str],
 ) -> list[list[dict[str, Any]]]:
-    """同一 Tab 内刷 feed 合并为一段；换 Tab 时内容突变开新段。"""
     if not ordered:
         return []
     segments: list[list[dict[str, Any]]] = [[ordered[0]]]
@@ -413,7 +401,6 @@ def _slug_tab(label: str, used: set[str]) -> str:
 
 
 def _slug_semantic_sub(tab: str, role: str, used: set[str]) -> str:
-    """业务子页 id：page.tab_{tab}.feed / profile / detail，不按控件组合编号。"""
     tab_slug = re.sub(r"[^\w\u4e00-\u9fff]", "", tab.strip())[:12] or "tab"
     slug = re.sub(r"[^\w]", "_", str(role or "main").strip())[:16] or "main"
     sid = f"page.tab_{tab_slug}.{slug}"
@@ -431,7 +418,6 @@ def _tab_labels_from_selection(
     *,
     band_top: int,
 ) -> list[str]:
-    """底栏选中态：selected/checked 或 resource-id 结构特征。"""
     selected: list[str] = []
     for node in nodes or []:
         text = str(node.get("text") or node.get("content_desc") or "").strip()
@@ -456,7 +442,6 @@ def infer_selected_tab_label(
     fallback: str = "",
     prev_tab: str = "",
 ) -> str:
-    """单帧 Tab 推断：localize > 选中态；底栏未选中时不在此猜（避免全 Tab 共现误判）。"""
     chosen = str((turn.get("localized") or {}).get("chosen") or "").strip()
     if chosen.startswith("page.tab_"):
         for tab in tab_labels:
@@ -526,7 +511,6 @@ def _infer_tab_from_bottom_diff(
     *,
     band_top: int,
 ) -> str:
-    """Tab 切换时底栏节点状态通常只有一项变化。"""
     prev_states = _bottom_tab_node_states(prev_turn, tab_labels, band_top=band_top)
     cur_states = _bottom_tab_node_states(cur_turn, tab_labels, band_top=band_top)
     changed = [label for label in tab_labels if prev_states.get(label) != cur_states.get(label)]
@@ -547,7 +531,6 @@ def assign_turn_tabs(
     exclude: set[str],
     home_tab: str,
 ) -> list[str]:
-    """逐帧 Tab 对齐：选中态 > 底栏 diff > 结构签名缓存 > 粘性上一帧。"""
     if not turns or not tab_labels:
         return []
     band_top, _ = _tab_bar_band(turns)
@@ -591,7 +574,6 @@ def assign_turn_tabs(
             if tab:
                 shell_tab = tab
         else:
-            # 二级页/全屏：无底栏时继承最近 shell Tab，不强行回到 home_tab
             tab = sig_to_tab.get(sig, "") or shell_tab or prev_tab
             if not tab and i == 0:
                 tab = home_tab
@@ -613,7 +595,6 @@ def assign_turn_tabs(
 
 
 def _is_login_turn(turn: dict[str, Any]) -> bool:
-    """登录屏：多个输入框 / 密码框，不用 App 文案关键字。"""
     edits = 0
     has_password = False
     for node in turn.get("nodes") or []:
@@ -702,7 +683,6 @@ def build_from_tab_bar(
         home_tab=home_tab,
     )
 
-    # 按时间线：每帧 → Tab + 布局框架（不含流式商品文案）
     timeline: list[dict[str, Any]] = []
     for i, turn in enumerate(main_turns):
         tab = turn_tabs[i] if i < len(turn_tabs) else home_tab
@@ -711,7 +691,6 @@ def build_from_tab_bar(
         fp, chrome_key = framework_fingerprint(fw, chrome)
         timeline.append({"tab": tab, "framework": fw, "chrome": chrome, "fp": fp, "chrome_key": chrome_key})
 
-    # 每个 Tab 内按结构分段
     tab_segments: dict[str, list[tuple[str, tuple[str, ...], dict[str, Any], list[str]]]] = {
         t: [] for t in tab_labels
     }
@@ -821,7 +800,6 @@ def build_from_tab_bar(
         if screen.get("is_login"):
             st["role"] = "login"
 
-    # Tab 入口互连 + 时间线轨迹边（Tab 内子页 / 跨 Tab）
     nav_edges: list[dict[str, Any]] = []
     seen_edge: set[str] = set()
 

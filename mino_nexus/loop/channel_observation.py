@@ -1,8 +1,3 @@
-"""渠道观测：页面身份、进展、输入读回。
-
-循环只调用这三个读数。安卓用控件树和布局角色；Web 用 URL、对话框结构和输入值。
-Web 节点不进入安卓布局分类。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -114,7 +109,6 @@ def progress_key(
     width: int = 0,
     height: int = 0,
 ) -> str:
-    """安卓沿用控件树文本指纹。Web 用 URL、对话框/表单、DOM 结构和焦点值。"""
     rows = _nodes(nodes if nodes is not None else getattr(ctx, "nav_hierarchy_nodes", None))
     if ctx is not None and ui_channel_from_ctx(ctx) == UiChannel.WEB:
         focus = normalize_web_focus(getattr(ctx, "web_focus", None))
@@ -154,7 +148,6 @@ def read_field(
     nodes: list[dict[str, Any]] | None,
     field: str,
 ) -> str:
-    """读输入框当前值。Web 优先 activeElement.value，其次 DOM 节点。"""
     fld = str(field or "").strip().lower()
     rows = _nodes(nodes if nodes is not None else getattr(ctx, "nav_hierarchy_nodes", None))
     focus = normalize_web_focus(getattr(ctx, "web_focus", None) if ctx is not None else None)
@@ -206,7 +199,6 @@ def _focused_input(nodes: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def capture_decision_frame(proxy: Any, ctx: Any, *, hierarchy: bool = True) -> tuple[Any, str]:
-    """先采层级，再截屏。截屏不早于这次层级，卡片和判断用同一时刻。纯视觉只截屏。"""
     from mino_nexus.loop.observe.agent_stream import make_thumb
     from mino_nexus.navigation.geometry.hierarchy_slots import capture
 
@@ -238,7 +230,6 @@ def capture_decision_frame(proxy: Any, ctx: Any, *, hierarchy: bool = True) -> t
         shot = proxy.observe("screenshot", force_fresh=True)
     except Exception:
         shot = None
-    # full-page 截图的图片高度不等于交互视口；只有层级没有给出视口时才用图片尺寸兜底。
     if ctx.viewport_wh == (0, 0) and shot is not None and int(getattr(shot, "width", 0) or 0) > 0 and int(getattr(shot, "height", 0) or 0) > 0:
         ctx.viewport_wh = (int(shot.width), int(shot.height))
     thumb = ""
@@ -250,7 +241,6 @@ def capture_decision_frame(proxy: Any, ctx: Any, *, hierarchy: bool = True) -> t
 from mino_nexus.navigation.geometry.ui_dom import login_credential_form_open  # noqa: F401,E402
 
 def read_field_after_input(ctx: Any, proxy: Any, field: str) -> str | None:
-    """动作后读回。纯视觉没有层级，返回 None：这次没读，不是框里是空的。"""
     scheme = str(
         getattr(proxy, "action_scheme", "") or getattr(ctx, "action_scheme", "") or ""
     ).strip().lower()
@@ -261,7 +251,6 @@ def read_field_after_input(ctx: Any, proxy: Any, field: str) -> str | None:
 
 
 def bind_fresh_observation(ctx: Any, proxy: Any) -> None:
-    """动作后再取一帧 hierarchy，把节点和 web_focus 写回 ctx。"""
     if ctx is None or proxy is None:
         return
     if ui_channel_from_ctx(ctx) == UiChannel.DESKTOP:
@@ -276,7 +265,6 @@ def bind_fresh_observation(ctx: Any, proxy: Any) -> None:
 
 
 def attach_input_readback(ctx: Any, params: dict[str, Any] | None) -> dict[str, Any]:
-    """输入回看只认节点里的字。不改派给设备的原参数，也不用焦点回显。"""
     out = dict(params or {})
     if ctx is None or ui_channel_from_ctx(ctx) == UiChannel.DESKTOP:
         return out

@@ -1,4 +1,3 @@
-"""当前里程碑的 match 在树上只有一个整词命中时，直接点它，不打看图。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -18,7 +17,6 @@ def tap_surface_blocks_pass(
     writer: Any = None,
     ctx: Any = None,
 ) -> bool:
-    """DOM 落点落在排除表时不记 pass。看图点下去即成功，不查这张表。"""
     from mino_nexus.action_space.scheme import execution_scheme as action_scheme
 
     if action_scheme(ctx) != "dom":
@@ -118,7 +116,6 @@ def dom_intent_tap_decision(cursor: Any, ctx: Any, writer: Any = None) -> Option
 def dom_checkbox_tap_decision(
     cursor: Any, ctx: Any, writer: Any = None
 ) -> tuple[bool, Optional[AgentDecision]]:
-    """勾选只在 DOM 路线按勾选框角色 + 文案唯一命中。不是勾选步时 applicable 为假。"""
     row = in_progress_milestone(read_state(cursor))
     if not isinstance(row, dict):
         return False, None
@@ -149,7 +146,6 @@ def dom_checkbox_tap_decision(
     if node.get("enabled") is False or node.get("checked_known") is False:
         return True, None
     if isinstance(rules.get("checked"), bool) and bool(node.get("checked")) == rules["checked"]:
-        # This is observed satisfaction of an explicit state goal, not a fabricated tool call.
         from mino_nexus.loop.milestones import write_state
         from mino_nexus.loop.milestone_orchestrator import advance_in_progress_focus
         state = read_state(cursor)

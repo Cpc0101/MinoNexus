@@ -1,18 +1,3 @@
-"""hierarchy 通道：采集结构化 UI 层级、派生文本槽、提供统一匹配原语。
-
-为什么单独一个模块
-------------------
-`inspect_slots["hierarchy_text"]` 早先长期恒空（见 docs/专题/导航图谱.md §17.3），
-而 `planner` / `knowledge_hint.infer_screen_role` / `session_gate` / `step_pointer.screen_fingerprint`
-都已经在读它。这里把「取一帧层级」收成一处，顺带把 guard / localize / effect_assert 三处
-要用的匹配语义也收进来 —— 三份各写一遍必然漂移。
-
-形态由协议钉死：`docs/接口/协议.md` §4.4.2，`RESULT.data["nodes"]` 结构化节点数组
-（`extra["nodes"]` 是镜像）。**文本形态是派生物**，只喂 prompt；所有判定走结构化 `nodes`。
-
-坐标警告：节点的 `bounds` / `center` 是**设备像素**，与 `EXECUTE.params` 的 0–1000 千分比
-不是同一个体系（协议 §4.4.2）。本模块不做换算，也不把像素坐标交给决策层。
-"""
 from __future__ import annotations
 
 import os
@@ -20,10 +5,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-# 协议 §4.4.2 钉死的唯一 hierarchy 形态
 HIERARCHY_FORMAT = "accessibility_json"
 
-# 派生文本的规模上限。层级动辄几百个节点，全塞 prompt 既贵又淹没信号。
 _MAX_TEXT_NODES = 220
 _MAX_TEXT_CHARS = 6000
 
@@ -31,9 +14,7 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off"})
 
 
-
 def safe_int(value: Any, default: int = 0) -> int:
-    """层级/VLM 坐标常夹杂空串、空格或浮点字符串，不能直接 int()。"""
     if value is None or isinstance(value, bool):
         return default
     if isinstance(value, int):
@@ -55,12 +36,7 @@ def safe_int(value: Any, default: int = 0) -> int:
             return default
 
 
-
 def observe_hierarchy_enabled(ctx: Any) -> bool:
-    """跑用例时默认采集 hierarchy；仅 env 显式关时才停（不再经 playbook 开关）。
-
-    `MINO_OBSERVE_HIERARCHY=0` 可在一键回滚。
-    """
     env = str(os.environ.get("MINO_OBSERVE_HIERARCHY", "") or "").strip().lower()
     if env in ("0", "false", "no", "off"):
         return False
@@ -68,11 +44,6 @@ def observe_hierarchy_enabled(ctx: Any) -> bool:
 
 
 def nav_calibration_enabled(ctx: Any) -> bool:
-    """【遗留】walkthrough 高密度批次模式（§8.4）。
-
-    v2.5 起默认用被动采集（`nav_capture_store`），`observe_hierarchy` 开着即每 turn 落盘。
-    本开关仅保留给需要旧版 `calibration_id` 目录的兼容场景。
-    """
     if not observe_hierarchy_enabled(ctx):
         return False
     env = str(os.environ.get("MINO_NAV_CALIBRATION", "") or "").strip().lower()
@@ -85,7 +56,6 @@ def nav_calibration_enabled(ctx: Any) -> bool:
 
 
 def calibration_step_keys(ctx: Any, case: dict[str, Any] | None = None) -> list[str]:
-    """walkthrough 有序步标（W1…W5）。playbook 优先，其次 case.nav_calibration.steps。"""
     playbook = getattr(ctx, "playbook", None)
     if isinstance(playbook, dict):
         raw = playbook.get("nav_calibration_steps") or playbook.get("calibration_step_keys")
@@ -101,7 +71,6 @@ def calibration_step_keys(ctx: Any, case: dict[str, Any] | None = None) -> list[
 
 @dataclass
 class HierarchySnapshot:
-    """一帧 UI 层级。`stale` 时调用方必须按「无 hierarchy」处理（设计稿 §10.0.2）。"""
 
     ok: bool = False
     nodes: list[dict[str, Any]] = field(default_factory=list)
@@ -116,11 +85,9 @@ class HierarchySnapshot:
     observation: dict[str, Any] = field(default_factory=dict)
 
     def usable(self) -> bool:
-        """能不能拿来判 guard / effect_assert。空层级不算可用 —— 无输入不误判。"""
         return bool(self.ok and self.nodes and not self.stale)
 
     def brief(self) -> dict[str, Any]:
-        """写 session_log 用的摘要，不带正文。"""
         return {
             "ok": self.ok,
             "node_count": len(self.nodes),
@@ -135,11 +102,6 @@ class HierarchySnapshot:
 
 
 def capture(proxy: Any, *, turn_id: int, screenshot_turn_id: int | None = None) -> HierarchySnapshot:
-    """取一帧层级。**失败不抛** —— 拿不到层级只降级，不该让整个 turn 挂掉。
-
-    `screenshot_turn_id` 给出时用于对齐：两个信号不同轮 → `stale`，本 turn 不评 effect_assert。
-    纯视觉（proxy.action_scheme=visual）不向 Scout 要层级。
-    """
     if str(getattr(proxy, "action_scheme", "") or "").strip().lower() == "visual":
         return HierarchySnapshot(turn_id=turn_id, error="skipped:visual")
     try:
@@ -202,7 +164,6 @@ _WEAK_LABEL_MAX = 2
 
 
 def content_label_count(nodes: list[dict[str, Any]] | None) -> int:
-    """非系统噪声、且带可见文案/描述的节点数。flatten 长度会被 id/cls 撑长，不能当弱层级判据。"""
     n = 0
     for node in nodes or []:
         if not isinstance(node, dict) or is_system_ui_noise(node):
@@ -213,13 +174,11 @@ def content_label_count(nodes: list[dict[str, Any]] | None) -> int:
 
 
 def hierarchy_is_weak(nodes: list[dict[str, Any]] | None) -> bool:
-    """有节点但几乎没有可引用文案时，localize 只能走结构。"""
     rows = [n for n in (nodes or []) if isinstance(n, dict)]
     return bool(rows) and content_label_count(rows) <= _WEAK_LABEL_MAX
 
 
 def is_system_ui_noise(node: dict[str, Any]) -> bool:
-    """状态栏 / 通知栏节点，不参与层级判据与采集聚类。"""
     rid = str(node.get("resource_id") or "")
     if any(m in rid for m in _SYSTEMUI_MARKERS):
         return True
@@ -238,7 +197,6 @@ def is_system_ui_noise(node: dict[str, Any]) -> bool:
 
 
 def normalize_nodes(raw: Any) -> list[dict[str, Any]]:
-    """协议节点 → 内部形状。缺字段按空值补齐，未知字段丢弃（协议 §7 允许对方加字段）。"""
     out: list[dict[str, Any]] = []
     for item in raw or []:
         if not isinstance(item, dict):
@@ -272,7 +230,6 @@ def normalize_nodes(raw: Any) -> list[dict[str, Any]]:
 
 
 def rid_short(resource_id: str) -> str:
-    """去掉包名前缀。代码里不该出现具体包名，比较时统一用后半段。"""
     rid = str(resource_id or "")
     return rid.split("/", 1)[-1] if "/" in rid else rid
 
@@ -282,7 +239,6 @@ def _cls_short(cls: str) -> str:
 
 
 def flatten(nodes: list[dict[str, Any]]) -> str:
-    """节点 → 供 prompt 的紧凑文本。只留有语义的节点，纯布局容器不进。"""
     from mino_nexus.navigation.geometry.nav_layout import is_status_bar_chrome_text
 
     lines: list[str] = []
@@ -293,7 +249,6 @@ def flatten(nodes: list[dict[str, Any]]) -> str:
         text = str(node.get("text") or "").strip()
         desc = str(node.get("content_desc") or "").strip()
         labels = [value for value in (text, desc) if value]
-        # 空辅助文案不是噪声证据；仅所有实际标签都是系统文案时丢弃节点。
         if labels and all(is_status_bar_chrome_text(value) for value in labels):
             continue
         if not (rid or text or desc or node.get("node_ref") or node.get("editable")):
@@ -334,9 +289,6 @@ def flatten(nodes: list[dict[str, Any]]) -> str:
     return out if len(out) <= _MAX_TEXT_CHARS else out[:_MAX_TEXT_CHARS] + "\n...(截断)"
 
 
-# ---------------- 匹配原语（guard / localize / effect_assert 共用） ----------------
-
-
 def _node_blob(node: dict[str, Any]) -> str:
     return "\n".join(
         str(node.get(k) or "") for k in ("resource_id", "text", "content_desc")
@@ -344,11 +296,6 @@ def _node_blob(node: dict[str, Any]) -> str:
 
 
 def node_matches(node: dict[str, Any], cond: Any) -> bool:
-    """单节点是否命中一条 detect 条件。
-
-    条件形状见设计稿 §8.3。裸字符串等价于 `{"hierarchy_contains": <str>}`，
-    这样 `match_none: ["未关注"]` 这种简写也能直接用。
-    """
     if isinstance(cond, str):
         cond = {"hierarchy_contains": cond}
     if not isinstance(cond, dict) or not cond:
@@ -379,7 +326,6 @@ def node_matches(node: dict[str, Any], cond: Any) -> bool:
             if bool(node.get("clickable")) is not bool(want):
                 return False
         else:
-            # 未知条件键：宁可不命中，也不要静默当成命中（漏拦好过误拦）
             return False
     return True
 
@@ -392,7 +338,6 @@ def _search(pattern: str, target: str) -> bool:
 
 
 def match_any(nodes: list[dict[str, Any]], conds: Any) -> Optional[dict[str, Any]]:
-    """命中任一条件的第一个节点；都不命中返回 None。"""
     for cond in conds or []:
         for node in nodes or []:
             if node_matches(node, cond):
@@ -401,12 +346,10 @@ def match_any(nodes: list[dict[str, Any]], conds: Any) -> Optional[dict[str, Any
 
 
 def match_none(nodes: list[dict[str, Any]], conds: Any) -> bool:
-    """所有反证条件都不命中才为真。`match_none` 为空视为通过。"""
     return match_any(nodes, conds) is None
 
 
 def dom_structure_fingerprint(nodes: list[dict[str, Any]] | None) -> str:
-    """Web DOM 结构摘要（class+bounds，不含输入框实时文案），供熔断/进展判断。"""
     import hashlib
 
     parts: list[str] = []
@@ -415,7 +358,6 @@ def dom_structure_fingerprint(nodes: list[dict[str, Any]] | None) -> str:
             continue
         cls = str(node.get("class") or "")[:48]
         b = int_list(node.get("bounds"), 4)
-        # 不把 text/content_desc 纳入指纹：输入/焦点会让同屏误判为「有进展」或困局抖动。
         parts.append(f"{cls}|{b}")
     if not parts:
         return ""
@@ -425,7 +367,6 @@ def dom_structure_fingerprint(nodes: list[dict[str, Any]] | None) -> str:
 
 
 def screen_contains(nodes: list[dict[str, Any]], term: str) -> bool:
-    """整屏是否出现某段文本。用于 landmark 类判定。"""
     needle = str(term or "").strip()
     if not needle:
         return False

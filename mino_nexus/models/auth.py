@@ -27,7 +27,6 @@ class AuthSession(Base):
 
 
 class AuthState(Base):
-    """codes / agent_sessions 等尚未拆开的账号附属状态。"""
 
     __tablename__ = "auth_state"
 

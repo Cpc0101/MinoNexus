@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Bounded/fair update scheduling and cancellation through actual SQLite handoff."""
 import asyncio
 from collections import Counter
 import os
@@ -71,12 +70,12 @@ async def run():
         await asyncio.wait_for(first.wait(), 5)
         assert list(seen) == ids[:8]
         await asyncio.sleep(.025)
-        assert len(limits) == 1  # no preloaded/semaphore-queued jobs
+        assert len(limits) == 1
         release.set()
         await asyncio.wait_for(last.wait(), 5)
         assert seen == Counter(ids) and len(limits) >= 5
         await asyncio.sleep(.05)
-        assert seen == Counter(ids)   # no hot polling of returning waits
+        assert seen == Counter(ids)
         await stop(worker)
         assert not active and cancelled == {ids[0], ids[-1]}
     with session_scope() as db:

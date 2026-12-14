@@ -1,4 +1,3 @@
-"""CaseRunner：启动、取消、重跑任务。会话轨迹的读接口在 rObserve。"""
 from __future__ import annotations
 
 from typing import Any, List, Literal, Optional
@@ -58,21 +57,11 @@ class DebugControlRequest(BaseModel):
 
 
 def _busy_detail(exc) -> dict:
-    """One structured refusal shape for formal runs and local debug sessions."""
     from mino_nexus.resources.resource_claim_tx import admission_block
     block = admission_block(getattr(exc, "busy_task_id", ""), getattr(exc, "sn", ""))
-    # A refusal computed at the refusal point is more precise than one
-    # reconstructed later (e.g. a Web lane pool snapshot with no write-safety
-    # ledger). Prefer its code/capacity and keep the ledger only as fallback.
     own_code = str(getattr(exc, "reason_code", "") or "")
-    # ``resource_busy`` is ResourceBusy's constructor default, not a finding.
-    # Let the holder ledger supply the precise code (write_outcome_unknown /
-    # write_safety_isolated) instead of masking it with the generic default.
     if own_code == "resource_busy":
         own_code = ""
-    # A generic ResourceBusy also carries constructor defaults for retryability.
-    # When the ledger is the only precise source, those defaults must not turn an
-    # isolation hold into a retryable conflict.
     precise = bool(own_code)
     own_capacity = getattr(exc, "capacity", None) or {}
     return {"operation_started": False, "message": "device busy", "busy_task_id": getattr(exc, "busy_task_id", ""),
@@ -112,9 +101,6 @@ def start_debug(body: DebugStartRequest, sess: dict = Depends(current_session)):
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="App not found") from exc
     except (cr.DeviceBusy, ResourceBusy) as exc:
-        # Local authoring binds the same admission. A debug refusal must keep the
-        # same 409 decision/capacity payload as a formal run; a plain 422 would
-        # hide the conflict and invite blind retries.
         raise HTTPException(status_code=409, detail=_busy_detail(exc)) from exc
     except cr.WebSlotFull as exc:
         raise HTTPException(status_code=409, detail=_web_full_detail(exc)) from exc
@@ -194,7 +180,6 @@ def _plugin_user(sess: dict[str, Any]) -> str:
     return str(sess.get("user_id") or "").strip()
 
 
-
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -233,9 +218,6 @@ class RunRequest(BaseModel):
     quality_context_id: str = Field(default="", max_length=200)
     source_context: dict = Field(default_factory=dict)
     debug_origin: dict = Field(default_factory=dict)
-    # 0 keeps the per-case default; a positive value caps every case in this
-    # run after matrix expansion. Data-sweep runs use a short cap so one
-    # stuck product cannot consume the whole batch window.
     case_wall_budget_sec: int = Field(default=0, ge=0, le=86400)
     run_wall_budget_sec: int = Field(default=0, ge=0, le=86400)
     queue_timeout_sec: int = Field(default=DEFAULT_QUEUE_TIMEOUT_SEC, ge=1, le=MAX_QUEUE_TIMEOUT_SEC, strict=True)
@@ -343,7 +325,6 @@ def list_devices(only_online: bool = Query(False), compatible_only: bool = False
             row["web_parallel_max"] = 0
             row["web_parallel_full"] = False
             row["busy_task_id"] = ids[0] if ids else ""
-    # 槽位与运行索引必须先按物理 SN 统计，最后才把 Agent 可见身份切到应用维度。
     items = [apply_target_identity(row, app=app, surface=env_surface, profile=env_profile) for row in items]
     return ok({"count": len(items), "items": items})
 
@@ -540,7 +521,6 @@ def request_receipt(request_id: str, _sess: dict = Depends(current_session)):
     receipt = run_store.request_receipt(request_id)
     if receipt is None:
         raise HTTPException(status_code=404, detail="run_request_not_found")
-    # This durable admission binds the request to a task, not to a Scout verdict.
     return ok({**receipt, "task_id": receipt["run_id"], "admission_state": "accepted"})
 
 
@@ -915,7 +895,6 @@ async def download_allure_report(request: Request, task_id: str, filename: str, 
         nonlocal chunks
         try:
             index, chunks = await read_async(task_id, filename, report_id or None)
-            # Keep Scout and integrity failures visible as HTTP errors before the first body chunk.
             first = await anext(chunks)
         except KeyError as exc:
             raise HTTPException(404, detail="task_not_found") from exc

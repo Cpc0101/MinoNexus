@@ -1,4 +1,3 @@
-"""里程碑 Plan / Exec 编排与 in_progress 焦点（见 docs/架构/V2/里程碑-Plan-Exec-状态机.md）。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -43,7 +42,6 @@ def in_progress_milestone_id(cursor: Any) -> str:
 
 
 def _mark_model_recovery(cursor: Any, ctx: Any) -> None:
-    """平时菜单没有 fsm_navigate。模型卡住，或当前步就是导航时，才放回菜单。"""
     if ctx is None:
         return
     focus = in_progress_milestone(read_state(cursor)) or {}
@@ -55,7 +53,6 @@ def _mark_model_recovery(cursor: Any, ctx: Any) -> None:
 
 
 def ensure_single_in_progress(cursor: Any, *, writer: Any = None) -> bool:
-    """至多一条 in_progress；若无则首条 pending → in_progress。"""
     state = _sync_scope(cursor, read_state(cursor))
     ms = _milestones_list(state)
     if not ms:
@@ -142,10 +139,6 @@ def ensure_single_in_progress(cursor: Any, *, writer: Any = None) -> bool:
         state["status"] = "in_progress"
         write_state(cursor, state)
         if writer:
-            # 同一里程碑在同一回合里会被反复 focus（观察、恢复、块派发各查一次），
-            # 以前每次都写一条，导致 milestone/focus 是回合数的 2.8 倍
-            # （cr-1dd866f93044 的 api-1-214：65 回合 187 条），时间线上看起来「同一步做了三次」。
-            # 去重键带上 turn，跨回合仍然留痕。
             turn = int(getattr(writer, "_turn", 0) or 0)
             key = f"{turn}:{focus_id}:{step_scope_key(cursor)}"
             seen = getattr(cursor, "milestone_focus_emitted", None)
@@ -162,7 +155,6 @@ def ensure_single_in_progress(cursor: Any, *, writer: Any = None) -> bool:
 
 
 def _required_failed_before(ms: list[dict[str, Any]], row: dict[str, Any]) -> bool:
-    """这条之前已有必做步骤失败。失败的前置不能被后面的 pending 顶掉。"""
     for prev in ms:
         if prev is row:
             return False
@@ -181,7 +173,6 @@ def required_milestone_blocker(state: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def required_milestone_failure(state: dict[str, Any]) -> dict[str, Any] | None:
-    """第一条失败的必做里程碑。后面的步骤还开着也不能越过它。"""
     for row in _milestones_list(state):
         if row.get("optional"):
             continue
@@ -191,10 +182,6 @@ def required_milestone_failure(state: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def program_hook_to_dispatch(focus: dict[str, Any] | None) -> str:
-    """取码、租号这类钩子由程序派发，不进看图设备菜单。
-
-    钩子已经完成、下一步是设备动作（例如租到号之后要输入）时返回空，交给看图。
-    """
     if not isinstance(focus, dict):
         return ""
     from mino_nexus.catalog.skill_channel import canonical_cap, is_program_caller
@@ -214,12 +201,10 @@ def program_hook_to_dispatch(focus: dict[str, Any] | None) -> str:
 
 
 def advance_in_progress_focus(cursor: Any, *, writer: Any = None) -> bool:
-    """焦点完成后：下一条 pending → in_progress。"""
     return ensure_single_in_progress(cursor, writer=writer)
 
 
 def needs_vision_plan_gate(state: dict[str, Any]) -> bool:
-    """空列表或仅 1 条 open 时规划。prep/do 全部终态但未准出时再规划一次，决定追加或准出。"""
     if milestones_empty(state):
         return True
     open_n = count_open_milestones(state)
@@ -264,7 +249,6 @@ def _milestone_cap(row: dict[str, Any]) -> str:
 
 
 def _blocking_overlay(ctx: Any) -> str:
-    """权限二选一或系统挡屏。协议勾选框不算，登录页上本来就有。"""
     if ctx is None:
         return ""
     overlay = str(getattr(ctx, "system_overlay", "") or "").strip().lower()
@@ -279,7 +263,6 @@ def _blocking_overlay(ctx: Any) -> str:
 
 
 def _sparse_blocking_sheet(ctx: Any) -> bool:
-    """少按钮、有长文案、底部一条宽按钮：像还没写进里程碑的协议层。信息流按钮很多，不算。"""
     if ctx is None:
         return False
     from mino_nexus.navigation.geometry.ui_consent import _bounds, _center, _label_text, _screen_wh
@@ -311,7 +294,6 @@ def _sparse_blocking_sheet(ctx: Any) -> bool:
 
 
 def _login_form_mismatches_focus(ctx: Any, row: dict[str, Any]) -> bool:
-    """当前步不是登录块，屏上却已经是登录表单：仍要规划，把登录插到前面。"""
     mid = str(row.get("id") or "")
     if mid in _LOGIN_FOCUS_IDS or str(row.get("source_block") or "").strip():
         return False
@@ -331,7 +313,6 @@ def _login_form_mismatches_focus(ctx: Any, row: dict[str, Any]) -> bool:
 
 
 def seeded_single_focus_skips_plan(state: dict[str, Any], ctx: Any) -> bool:
-    """程序种下的焦点动作已经明确：直接执行，不再打一轮规划。挡屏或失败除外。"""
     if count_open_milestones(state) != 1:
         return False
     row = in_progress_milestone(state)
@@ -350,8 +331,6 @@ def seeded_single_focus_skips_plan(state: dict[str, Any], ctx: Any) -> bool:
         from mino_nexus.action_space.scheme import execution_scheme
 
         if execution_scheme(ctx) == "visual" or not getattr(ctx, "nav_hierarchy_nodes", None):
-            # 旧 DOM 仍有节点不能证明新截图无挡屏；首次截图设备动作前必须重规划。
-            # 已派发动作的下一轮回看由 skip_visual_prior gate 处理，不重复规划或点击。
             return False
     mid = str(row.get("id") or "")
     source = str(row.get("source") or "")
@@ -380,7 +359,6 @@ def seeded_single_focus_skips_plan(state: dict[str, Any], ctx: Any) -> bool:
 
 
 def _unlisted_agree_control(state: dict[str, Any], ctx: Any) -> bool:
-    """屏上有「同意」类按钮，但当前里程碑还没写这一步。前置收工和跳过规划都会漏掉协议弹窗。"""
     if ctx is None:
         return False
     from mino_nexus.navigation.geometry.ui_consent import _label_text
@@ -406,7 +384,6 @@ def _unlisted_agree_control(state: dict[str, Any], ctx: Any) -> bool:
 
 
 def _login_finished_but_form_open(state: dict[str, Any], ctx: Any) -> bool:
-    """登录块步骤都点过了，登录表单还在：不能据此进入校验。"""
     ids = {str(row.get("id") or "") for row in _milestones_list(state)}
     if "submit_login" not in ids and "account_fill" not in ids:
         return False
@@ -427,9 +404,7 @@ def _login_finished_but_form_open(state: dict[str, Any], ctx: Any) -> bool:
     )
 
 
-
 def _current_business_review(state: dict[str, Any], ctx: Any) -> bool:
-    """完整当前观察中的业务回看可消除弱几何猜测，仅允许进入独立 check。"""
     if state.get("phase") != "do" or ctx is None:
         return False
     observation = dict(getattr(ctx, "observation_contract", None) or {})
@@ -439,7 +414,6 @@ def _current_business_review(state: dict[str, Any], ctx: Any) -> bool:
     current = str(getattr(ctx, "decision_screenshot_hash", "") or "")
     if not current:
         return False
-    # 正向 dialog/modal 结构不能由一般的动作回看覆盖。
     for node in getattr(ctx, "nav_hierarchy_nodes", None) or []:
         if not isinstance(node, dict):
             continue
@@ -453,14 +427,12 @@ def _current_business_review(state: dict[str, Any], ctx: Any) -> bool:
 
 
 def program_exit_allowed(state: dict[str, Any], ctx: Any) -> bool:
-    """必填都终态，且屏上没有还没写进列表的障碍：程序准出，不打 exit_latch。"""
     phase = str(state.get("phase") or "").strip().lower()
     from mino_nexus.resources.step_requirements import condition_complete
     if any(r.get('requirement') == 'conditional' and not condition_complete(r) for r in _milestones_list(state)):
         return False
     if state.get("screen_obstacle"):
         return False
-    # 前置的协议弹窗是 exit_latch 规划追加的。这里提前准出会直接跳过「同意」。
     if phase == "prep":
         return False
     if _blocking_overlay(ctx) or _unlisted_agree_control(state, ctx):
@@ -472,9 +444,6 @@ def program_exit_allowed(state: dict[str, Any], ctx: Any) -> bool:
     login_rows = [r for r in _milestones_list(state) if r.get("id") == "login_state"]
     if login_rows and any(r.get("status") != "pass" for r in login_rows if not r.get("optional")):
         return False
-    # login_entry may be skipped because the credential form is already open.
-    # This is an observed precondition satisfaction, not missing capability.
-    # Only accept that exact skip once submission and login confirmation passed.
     verified_login = all(any(r.get("id") == mid and r.get("status") == "pass"
                              for r in _milestones_list(state))
                          for mid in ("submit_login", "login_state"))
@@ -500,7 +469,6 @@ def program_exit_allowed(state: dict[str, Any], ctx: Any) -> bool:
 
 
 def _may_eval_auto_phase_transition(cursor: Any, state: dict[str, Any]) -> bool:
-    """open=0 时是否允许仅凭 evaluate 自动 phase 流转（do 须有过操作或 do 子里程碑）。"""
     from mino_nexus.loop.milestones import milestones_for_phase_eval
 
     _, ph = step_scope_key(cursor)
@@ -521,7 +489,6 @@ def _may_eval_auto_phase_transition(cursor: Any, state: dict[str, Any]) -> bool:
 
 
 def needs_stuck_replan(cursor: Any, ctx: Any, state: dict[str, Any]) -> bool:
-    """全部终态但未 phase_complete（含失败）→ 停止空转。未准出不算失败，交给规划补准出。"""
     if milestones_empty(state) or count_open_milestones(state) > 0:
         return False
     phase = str(state.get("phase") or "").strip().lower()
@@ -567,7 +534,6 @@ _PHASE_DEVICE_SKILLS = frozenset({
 
 
 def focus_exec_menu_ids(cursor: Any, ctx: Any = None) -> Optional[set[str]]:
-    """视觉步放开本阶段设备技能。租号、取码、清缓存仍只出现在自己的里程碑上。"""
     row = in_progress_milestone(read_state(cursor))
     if not row:
         return None
@@ -592,7 +558,6 @@ def focus_exec_menu_ids(cursor: Any, ctx: Any = None) -> Optional[set[str]]:
 
 
 def milestone_exec_menu_ids(cursor: Any, row: dict[str, Any], ctx: Any = None) -> set[str]:
-    """执行和回看分支共用同一能力范围，不按步骤来源改变设备事件契约。"""
     from mino_nexus.catalog.skill_channel import canonical_cap, is_program_caller
     from mino_nexus.loop.case_menu import case_menu_ids
 
@@ -631,7 +596,6 @@ def _phase_device_menu(cursor: Any, ctx: Any) -> set[str]:
 
 
 def success_criteria_for_exec_llm(cursor: Any) -> dict[str, Any]:
-    """exec 注入：标出 in_progress 为 active_focus。"""
     state = dict(read_state(cursor))
     fid = in_progress_milestone_id(cursor)
     from mino_nexus.loop.visual_review import prior_action_payload, same_turn_review_targets
@@ -663,7 +627,6 @@ def complete_in_progress_on_tool(
     summary: str = "",
     writer: Any = None,
 ) -> bool:
-    """仅更新当前 in_progress 里程碑终态，并推进焦点。"""
     state = _sync_scope(cursor, read_state(cursor))
     ms = _milestones_list(state)
     focus = in_progress_milestone(state)
@@ -672,7 +635,7 @@ def complete_in_progress_on_tool(
     cap = str(capability_id or "").strip()
     declared = str(focus.get("hook_cap") or focus.get("device_cap") or "")
     if cap in ("wait_ms", "wait_screen_ready") and declared not in ("wait_ms", "wait_screen_ready"):
-        return False  # 等待与恢复不能确认原来的点击/输入里程碑。
+        return False
     if ok:
         focus["status"] = "pass"
         focus["evidence"] = (summary or cap)[:400]
@@ -699,7 +662,6 @@ def apply_step_requirements_complete(
     in_prep: bool = False,
     in_check: bool = False,
 ) -> Optional[str]:
-    """plan 声明本步要求已满足且无 open 里程碑 → 阶段流转。"""
     from mino_nexus.loop.step_phase_fsm import apply_phase_transition, milestone_phase_active
 
     if not milestone_phase_active():
@@ -743,7 +705,6 @@ def run_vision_orchestrated_turn(
     in_check: bool = False,
     review_program_fail: str = "",
 ) -> OrchestratedTurn:
-    """单 turn：按状态机 gate plan → 可选 exec。"""
     from mino_nexus.loop.vision_plan import run_vision_plan_turn_if_enabled
     from mino_nexus.loop.vision_exec import (
         blocked_visual_decision, run_vision_exec_turn, visual_execution_block_reason,
@@ -882,7 +843,6 @@ def run_vision_orchestrated_turn(
         )
     plan_gate = planning_phase_active() and needs_vision_plan_gate(state)
     observation_block = visual_execution_block_reason(shot, inspect_slots, send_image=send_image)
-    # 缺少有效观察时不规划猜测页面；已有程序里程碑仍可执行恢复/等待。
     if observation_block:
         plan_gate = False
     if plan_gate:

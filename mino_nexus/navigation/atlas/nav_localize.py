@@ -1,23 +1,9 @@
-"""我现在在哪一屏。设计稿 docs/专题/导航图谱.md §2。
-
-主路径**不调 VLM**：规则信号 + 置信度就够跑通主链，VLM 的延迟/成本/误判会把迭代拖死。
-`extra_signals` 是给 pHash / VLM 预留的入口，默认没人传。
-
-三档决策（§2.2）：
-  ≥ 0.75  推荐边 + 允许动作集
-  0.45–0.75  只探索（recover + 允许动作集内）
-  < 0.45  恢复边优先
-
-hierarchy 拿不到时（§10.0.2 降级）：tab_bar / text_landmarks 判不了，只剩 session + history，
-`degraded=True`，置信度天然上不去 —— 这正是我们要的，宁可退回恢复边也别瞎点。
-"""
 from __future__ import annotations
 
 from typing import Any, Optional
 
 from mino_nexus.navigation.geometry.hierarchy_slots import match_any, node_matches
 
-# 默认权重，与设计稿 §2.2 的「高/中/低」对应
 DEFAULT_WEIGHTS: dict[str, float] = {
     "session": 1.0,
     "skeleton_wireframe": 0.88,
@@ -37,12 +23,8 @@ _NAV_STABLE_FIXED_CAP = 0.85
 BAND_HIGH = 0.75
 BAND_LOW = 0.45
 
-# tab_bar 只靠文案命中（hierarchy 不暴露 selected 属性，§17.1）时的折价。
-# 底栏 Tab 文案会同时出现在每一屏，0.6 会把所有 tab 根态打成平手，淹没骨骼。
 _TAB_TEXT_ONLY = 0.2
-# required 信号明确不命中时的降权。不清零 —— 还要靠它排序，全零就没法给候选了
 _REQUIRED_MISS_FACTOR = 0.25
-# 两个候选差距小于此值即判 ambiguous
 _AMBIGUOUS_DELTA = 0.08
 
 
@@ -67,7 +49,6 @@ def localize(
     current_wireframe: dict[str, Any] | None = None,
     hierarchy_weak: bool = False,
 ) -> dict[str, Any]:
-    """返回 §2.1 的输出形状。`extra_signals` 形如 `{state_id: {"vlm_screen": 0.8}}`。"""
     w = {**DEFAULT_WEIGHTS, **(weights or {})}
     nodes = list(nodes or [])
     degraded = not nodes or bool(hierarchy_weak and nodes)
@@ -139,7 +120,6 @@ def apply_evidence_policy(
     state_meta: dict[str, Any] | None = None,
     fsm_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """按 hierarchy 质量、证据 tier、layout_extent 封顶置信（方案二 M1）。"""
     from mino_nexus.navigation.atlas.nav_viewport import evidence_tier_from_counts
 
     out = dict(localized or {})
@@ -180,7 +160,6 @@ def apply_evidence_policy(
 
 
 def _weighted(signals: dict[str, float], weights: dict[str, float]) -> float:
-    """只对**评得出来**的信号做加权平均。判不了的信号不该拉低也不该抬高置信度。"""
     total = 0.0
     hit = 0.0
     for name, val in signals.items():
@@ -219,9 +198,8 @@ def _score_state(
                 last_edge_passed=last_edge_passed,
                 state_id=state_id,
             )
-            if val is None:  # 判不了（没 hierarchy / 没这信号），不计入
+            if val is None:
                 continue
-            # 同名信号出现多次取最高分：多条 landmark 规则命中任一即可
             signals[name] = max(signals.get(name, 0.0), val)
             if is_required and val <= 0.0:
                 required_miss = True
@@ -238,7 +216,6 @@ def _eval_signal(
     last_edge_passed: bool,
     state_id: str,
 ) -> Optional[float]:
-    """返回 0..1；`None` 表示这条信号本轮判不了。"""
     if name == "session":
         return _eval_session(spec, session_block)
     if name == "history":
@@ -246,7 +223,7 @@ def _eval_signal(
             return None
         return 1.0 if (last_edge_passed and last_edge_to == state_id) else 0.0
     if not nodes:
-        return None  # 剩下的都要 hierarchy，没有就判不了（§10.0.2 降级）
+        return None
     if name == "tab_bar":
         return _eval_tab_bar(spec, nodes)
     if name == "layout_framework":
@@ -274,10 +251,6 @@ def _eval_session(spec: dict[str, Any], session_block: str) -> Optional[float]:
 
 
 def _eval_tab_bar(spec: dict[str, Any], nodes: list[dict[str, Any]]) -> Optional[float]:
-    """hierarchy 不暴露 `selected`（§17.1），所以文案命中只能算部分证据。
-
-    配置里给了 `selected_resource_id_regex` 才算强证据 —— 那是校准时实测出来的选中态 id。
-    """
     match = spec.get("match") if isinstance(spec.get("match"), dict) else {}
     rid_re = str(match.get("selected_resource_id_regex") or "").strip()
     if rid_re and match_any(nodes, [{"resource_id_regex": rid_re}]):
@@ -297,7 +270,6 @@ def _eval_tab_bar(spec: dict[str, Any], nodes: list[dict[str, Any]]) -> Optional
 
 
 def _landmark_terms_are_noise(terms: Any) -> bool:
-    """状态栏/通知头不得当 required landmark，否则整页 required_miss。"""
     from mino_nexus.navigation.geometry.nav_layout import is_status_bar_chrome_text
 
     rows = [str(t).strip() for t in (terms or []) if str(t).strip()]

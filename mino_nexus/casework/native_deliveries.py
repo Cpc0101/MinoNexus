@@ -1,4 +1,3 @@
-"""Receive external snapshots/receipts; no upstream calls or credential storage."""
 from copy import deepcopy
 from types import SimpleNamespace
 from sqlalchemy import text
@@ -92,8 +91,6 @@ def source(project_id, args):
         db.add(row)
         receipt = {}
         try:
-            # Source, locked snapshot and delivery receipt commit together. A
-            # failure rolls back only the import, retaining its failure receipt.
             with db.begin_nested():
                 body = SimpleNamespace(kind='upload', configuration=config, requirement_id=args.get('requirement_id', ''),
                                        expected_generation=args.get('expected_generation', 0), confirm_rebind=args.get('confirm_rebind', False))

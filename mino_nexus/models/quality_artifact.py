@@ -1,4 +1,3 @@
-"""Immutable standards/artifact revisions and owner-scoped default selections."""
 from sqlalchemy import Column, Integer, String
 from sqlalchemy.types import JSON
 from mino_nexus.core.database import Base

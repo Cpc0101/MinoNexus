@@ -1,4 +1,3 @@
-"""Human-labelled evaluation metrics, separated from execution verdicts."""
 from copy import deepcopy
 from sqlalchemy import text
 from mino_nexus.contract.quality import bounded, digest, now
@@ -40,7 +39,6 @@ def record(project_id, body):
         if pack is None or pack.project_id != project_id:
             raise ValueError('context_missing')
         cutoff = body.knowledge_cutoff
-        # Keep temporal evaluation explicit; post-cutoff facts cannot enter the pack.
         from mino_nexus.knowledge.quality_memory import _normalize_time
         cutoff = _normalize_time(cutoff)
         facts = pack.sections['memories'] + pack.sections['rules']

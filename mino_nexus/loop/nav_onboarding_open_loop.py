@@ -1,4 +1,3 @@
-"""无底栏 onboarding 墙：FSM Tab 导航不可用时的开环降级（结构推断，不写 App 词表）。"""
 from __future__ import annotations
 
 import re
@@ -73,7 +72,6 @@ def should_consider_onboarding_wall(
 
 
 def static_onboarding_wall_nav_hint(*, precondition: str, instruction: str) -> str:
-    """步骤要点 Tab 且前置未配置形象时，预先提示开环（不依赖 ctx）。"""
     from mino_nexus.loop.step_intent import instruction_required_intents
 
     if not precondition_expects_avatar_unconfigured(precondition):
@@ -100,7 +98,6 @@ def note_fsm_degrade_for_open_loop(
     raw_resp: dict[str, Any],
     nav_target_hint: str = "",
 ) -> None:
-    """fsm_navigate declined（fsm_degraded）后激活开环模式。"""
     if str(raw_resp.get("local_reason") or "") != "fsm_degraded":
         return
     err = str(raw_resp.get("error") or "").strip()

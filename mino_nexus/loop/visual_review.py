@@ -1,8 +1,3 @@
-"""截图动作保持待确认；下一次新观察裁定目标及结果，不凭执行 pass 完成业务。
-
-结构证据不足时保留同一已派发动作交给截图回看，不重复派发或消耗业务失败预算。
-独立恢复只确认恢复目标，完成后恢复原业务焦点与尚未裁定的动作。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -35,11 +30,6 @@ _FOCUS_INPUT_PAIRS = {
 def _visible_expected(
     capability_id: str, milestone_id: str, title: str, step_expected: str = "",
 ) -> str:
-    """检查单写画面上能看见的结果，不写「已完成」。
-
-    step_expected 是用例本步声明的达成信号；通用 hook 里程碑（无专属文案）必须以它为准，
-    否则回看只会按「标题的结果已出现」判，把「点赞→拉起登录页」这类预期跳转误判为走偏。
-    """
     mid = str(milestone_id or "")
     name = str(title or "")
     if mid.startswith("prep_reauth_nav_") and step_expected:
@@ -151,7 +141,6 @@ def input_focus_milestone_id(cursor: Any) -> str:
 
 
 def input_focus_field(cursor: Any, ctx: Any) -> str:
-    """聚焦点击的字段取自当前输入配对和已租凭证，不沿用上一次填写。"""
     pair = _input_focus_pair(cursor)
     if pair is None:
         return ""
@@ -190,7 +179,6 @@ def input_focus_menu_ids(cursor: Any, ctx: Any) -> set[str] | None:
     waits = {"wait_screen_ready", "wait_ms"}
     from mino_nexus.action_space.visual import bind_focus_ref
 
-    # 聚焦里程碑正在做、还没有本会话的聚焦点击：只能点，不许直接写入（否则会撞 _focus_unresolved 硬阻塞）。
     if focus.get("status") == "in_progress" and following.get("status") == "pending":
         unresolved = bind_focus_ref(
             {"target_mode": "current_focus", "field": (following.get("params") or {}).get("field", "")}, ctx,
@@ -255,7 +243,6 @@ def recover_input_focus(
     execution_started: bool = False,
     writer: Any = None,
 ) -> str:
-    """每个填写里程碑最多恢复一次；重新点击后仍须输入结果回看。"""
     from mino_nexus.action_space.scheme import execution_scheme as action_scheme
     from mino_nexus.loop.milestones import read_state, write_state
 
@@ -270,7 +257,6 @@ def recover_input_focus(
     ):
         return "none"
     attempts = int(following.get("input_recovery_attempts") or 0)
-    # A write that may have started cannot be automatically replayed.
     exhausted = attempts >= 1 or execution_started
     if writer:
         writer.append(
@@ -308,7 +294,6 @@ def defer_input_focus(
     capability_id: str,
     writer: Any = None,
 ) -> bool:
-    """聚焦点击只允许尝试输入，聚焦与填写在输入结果确认后一起完成。"""
     from mino_nexus.action_space.scheme import execution_scheme as action_scheme
     from mino_nexus.loop.milestones import read_state, write_state
 
@@ -352,7 +337,6 @@ def defer_visual_pass(
     writer: Any = None,
     ctx: Any = None,
 ) -> bool:
-    """截图动作和缺结构目标证据的 DOM 点击等下一回合裁定，保留同一已派发动作。"""
     cap = str(capability_id or "").strip()
     if cap in _INTERNAL_CAPS or cap not in _REVIEW_CAPS:
         return False
@@ -379,7 +363,6 @@ def defer_visual_pass(
     if mid.startswith(("login_evidence_nav_", "login_context_restore_", "prep_reauth_nav_")):
         from mino_nexus.core.secret_redaction import sanitize
         from mino_nexus.loop.milestones import write_state
-        # 把真实派发目标保存在里程碑中，后续导航能避开已经打开的入口。
         state = read_state(cursor)
         for item in state.get("milestones") or []:
             if item.get("id") == mid:
@@ -458,7 +441,6 @@ def remember_visual_prior(
     params: dict[str, Any] | None,
     summary: str,
 ) -> None:
-    """下一张决策图要回看的上一步。带落点、元素类型、字段和预期。"""
     kept = params if isinstance(params, dict) else {}
     from mino_nexus.loop.milestones import read_state
 
@@ -570,7 +552,6 @@ def prior_action_payload(cursor: Any) -> dict[str, str] | None:
 
 def _review_contract_reask(cursor: Any, prior: dict[str, Any], reason: str, message: str,
                            *, writer: Any = None, details: dict[str, Any] | None = None) -> str:
-    """同一已派发动作的矛盾回看最多补答一次，不能无限重复消耗模型和墙钟。"""
     mid = str(prior.get("milestone_id") or "")
     key = str(prior.get("attempt_ref") or f"{mid}:{prior.get('dispatch_turn')}")
     budget = getattr(cursor, "visual_review_contract_budget", None)
@@ -602,14 +583,6 @@ def apply_same_turn_prior(
     in_prep: bool = False,
     in_check: bool = False,
 ) -> str:
-    """同一张决策图上的回看，区分补答、输出契约阻塞和实际画面失败。
-
-    redo：上一步没完成，里程碑改回 in_progress，本回合用返回的坐标继续做。
-    stop：连续回看未通过。
-    contract_stop：连续没有合法回看输出，尚不能判定页面成败。
-    settled：上一步已完成，这次返回的还是同一步，不再下发。
-    confirmed：上一步已完成，这次返回的是下一步。
-    """
     from mino_nexus.action_space.scheme import execution_scheme as action_scheme
     from mino_nexus.catalog.tool_schema import CONFIRM_ACTION_RESULT
 
@@ -682,7 +655,6 @@ def apply_same_turn_prior(
                     **budget, "milestone_id": mid, "reason": "review_wait_exhausted",
                 })
             return "wait_stop"
-        # 加载中的等待不是裁定。给下一轮具体补答提示，不能只留下通用登录范围提示。
         cursor.correction_hint = (
             f"{mid} 上轮选择了等待，尚未裁定已派发动作。请核对这张新图与 prior_action.expected："
             "可见结果已达成且 if_pass 为空/程序事件时，调用 confirm_action_result(prior_status=pass)，说明画面证据；"
@@ -703,7 +675,6 @@ def apply_same_turn_prior(
         return "none"
     if raw_status not in {"pass", "fail"}:
         reason = "prior_omitted" if not raw_status else "prior_invalid"
-        # 没填不是画面结论。留着检查单再问一次，不要把下一步吃成重做。
         asked = getattr(cursor, "visual_prior_reask", None)
         if not isinstance(asked, dict):
             asked = {}
@@ -751,9 +722,6 @@ def apply_same_turn_prior(
     cursor.review_wait_budget = None
     transition = same_turn_review_targets(cursor)
     if status == "fail" and confirmation and review_only:
-        # 独立补答第一次就说「没达成」不等于用例失败：此时还没换过路径。
-        # 没导航图时模型本来就靠截图猜落点（cr-f35d6cae59f2 的 api-1-211 在登录入口被这里直接停掉），
-        # 先按普通回看失败处理，允许换入口重做；重做过之后仍不达成才停。
         prior_tries = _redo_attempts(getattr(cursor, "visual_redo_sent", None), mid)[0]
         if prior_tries >= 1:
             cursor.semantic_stop = f"{mid} 的动作结果经独立补答仍未达成；停止执行，保留失败证据。"
@@ -769,10 +737,6 @@ def apply_same_turn_prior(
     if status != "pass" and transition and transition.get("if_fail"):
         allowed = transition["if_fail"]["capabilities"]
         if confirmation:
-            # 用 confirm_action_result 回答「没达成」是**回看回答**，不是重做动作，
-            # 不能拿它去比 if_fail 白名单。以前这样比会把回答判成违约，
-            # 整条用例停在 review_redo_action_mismatch
-            # （cr-1dd866f93044 的 api-1-211：allowed=[press_key,tap_element,...]，cap=confirm_action_result）。
             hint = (f"上一动作没有达成目标。下一步必须用 {'、'.join(allowed) or '当前目标允许的能力'} "
                     f"重做本步，不要再次只回答回看。")
             if str(getattr(decision, "thought", "") or "").strip():
@@ -780,9 +744,6 @@ def apply_same_turn_prior(
             setattr(cursor, "correction_hint", hint)
             asked = dict(getattr(cursor, "visual_redo_reask", None) or {})
             if asked.get(mid):
-                # 已经明确要求过一次「别只回看、给动作」，模型还是照旧：这时才停，
-                # 而且要给可读原因 —— 不能把 confirm_action_result 当设备动作派发出去
-                # （那会变成 event_not_registered，cr-8d33bcfe4537 的 api-1-211）。
                 asked.pop(mid, None)
                 setattr(cursor, "visual_redo_reask", asked)
                 setattr(cursor, "semantic_stop",
@@ -837,13 +798,9 @@ def apply_same_turn_prior(
             sent = {}
         attempts, last_sig = _redo_attempts(sent, mid)
         sig = _action_signature(prior)
-        # 没有上一次指纹（例如 guard 侧发起的重做）时无法判断是否换路，按「允许」处理，次数仍封顶。
         changed = (not last_sig) or sig != last_sig
-        # 回看判未达成：同位置再点不能被「重复点击=已满足」直接记 pass（见 focus_turn）。
         setattr(cursor, "visual_failed_milestone", mid)
         hint = _hint(cursor, mid, "画面上上一步还没完成")
-        # 把模型自己给的「为什么没达成」带回提示：以前只写一句 prior_fail，
-        # 模型下一回合看不到任何新信息，只能再猜一个坐标（api-1-214 的 60 次空转）。
         said = str(getattr(decision, "thought", "") or "").strip()
         if said:
             hint = f"{hint} 上一次的判断：{said[:160]}"
@@ -856,9 +813,6 @@ def apply_same_turn_prior(
                 {"milestone_id": mid, "reason": "prior_fail", "attempts": attempts,
                  "path_changed": changed},
             )
-        # 只惩罚「原地重复同一个点」：换个入口/换条路径重试不算无效重做。
-        # 以前第二次失败一律停止，坐标靠猜的模型在无导航图时必然踩中
-        # （cr-c950174d1217 的 211/233：login_entry 点 (85,76) → (808,955) → 停止）。
         if attempts and not (changed and attempts < 3):
             sent.pop(mid, None)
             setattr(cursor, "visual_redo_sent", sent)
@@ -878,8 +832,6 @@ def apply_same_turn_prior(
     setattr(cursor, "semantic_stop", "")
     repeated = _action_repeats(cursor, prior, decision)
     if repeated and not confirmation:
-        # 只禁止重复派发不够：重复原动作也不能被消费成业务通过。
-        # 同一 attempt 保留待裁定，最多补答一次；成功必须用独立确认或合法下一目标。
         expected = str(prior.get("expected") or "当前里程碑结果")[:200]
         return _review_contract_reask(
             cursor, prior, "review_repeated_action_is_not_confirmation",
@@ -907,8 +859,6 @@ def apply_same_turn_prior(
         labels = landed_labels(params if isinstance(params, dict) else {}, "")
         if labels and (following.get("match") or following.get("match_when") or following.get("exclude")):
             nodes = list(getattr(ctx, "nav_hierarchy_nodes", None) or [])
-            # prior_status has already been validated above. A screenshot-confirmed OTP
-            # input is usable even when DOM readback does not expose its value.
             facts = {"otp_filled"} if (
                 mid == "otp_fill" and prior.get("capability_id") == "input_text"
                 and str(prior.get("field") or "").lower() in ("sms_code", "otp", "验证码")
@@ -980,7 +930,6 @@ def settle_pending_review(
     in_prep: bool = False,
     in_check: bool = False,
 ) -> str:
-    """下一回合一开始回看。返回 stop / pass / fail / none。"""
     pending = getattr(cursor, "pending_visual_review", None)
     if not isinstance(pending, dict) or not pending.get("milestone_id"):
         return "none"
@@ -1006,7 +955,6 @@ def settle_pending_review(
         pending.get("landed_labels") if isinstance(pending.get("landed_labels"), list) else [],
     )
     if reason == "visual_review_required":
-        # 无结构目标/落点证据不是失败。保留原 attempt，后续截图确认业务结果。
         from mino_nexus.action_space.scheme import use_visual_fallback
 
         use_visual_fallback(ctx, reason=reason, writer=writer)
@@ -1047,10 +995,6 @@ def settle_pending_review(
                 {"milestone_id": mid, "capability_id": cap, "reason": reason, "label": label},
             )
         return "pass"
-    # 「落点不在目标面」（unlisted）和「点到了明确不该点的」（exclude）不是一回事。
-    # 没有导航图时目标面本身很弱，unlisted 只能说明这次没落在预期文字上，
-    # 不能据此把里程碑打回重来 —— 那会让模型原地重复同一个点，最后以「重做之后仍未达成」收场
-    # （cr-a390541e5dd2 的 211/212/218/225）。
     soft = reason == "unlisted"
     if not soft:
         _rewind(cursor, mid)
@@ -1267,7 +1211,6 @@ def _clear_streak(cursor: Any, milestone_id: str) -> None:
 
 
 def _normalize_prior_status(raw: Any) -> str:
-    """上一回合只有通过或失败。没填、或旧的 done/pending，都收成这两个。"""
     text = str(raw or "").strip().lower()
     if text in ("pass", "done", "complete", "completed", "ok", "true"):
         return "pass"
@@ -1275,7 +1218,6 @@ def _normalize_prior_status(raw: Any) -> str:
 
 
 def _prior_still_current(state: dict[str, Any], milestone_id: str) -> bool:
-    """这一步还没通过，回看就还有效。后面有别的步骤通过，不能把这次回看丢掉。"""
     for row in state.get("milestones") or []:
         if not isinstance(row, dict):
             continue
@@ -1286,7 +1228,6 @@ def _prior_still_current(state: dict[str, Any], milestone_id: str) -> bool:
 
 
 def _action_repeats(cursor: Any, prior: dict[str, Any], decision: Any) -> bool:
-    """仅拦截同一能力且目标相同的再次下发。"""
     action = getattr(decision, "action", None)
     cap = str(getattr(action, "capability_id", "") or "")
     if not cap or cap != str(prior.get("capability_id") or ""):
@@ -1315,7 +1256,6 @@ def _action_repeats(cursor: Any, prior: dict[str, Any], decision: Any) -> bool:
         return True
     if matched_target:
         return True
-    # 只有能力 ID 一样不足以证明目标相同，下一步可能仍需点击另一个控件。
     return False
 
 
@@ -1329,7 +1269,6 @@ def _confirm_visual_prior(
     in_prep: bool = False,
     in_check: bool = False,
 ) -> None:
-    """看图确认上一步已完成。不读层级，避免空节点把已输入判成未写入。"""
     from mino_nexus.loop.milestone_orchestrator import advance_in_progress_focus
     from mino_nexus.loop.milestones import read_state, write_state
 
@@ -1391,7 +1330,6 @@ def _confirm_visual_prior(
 
 
 def _redo_attempts(sent: Any, milestone_id: str) -> tuple[int, str]:
-    """这个里程碑已经重做过几次、上一次是什么动作（用于判断是否只是原地重复）。"""
     raw = (sent or {}).get(milestone_id) if isinstance(sent, dict) else None
     if isinstance(raw, dict):
         return int(raw.get("attempts") or 0), str(raw.get("sig") or "")
@@ -1399,7 +1337,6 @@ def _redo_attempts(sent: Any, milestone_id: str) -> tuple[int, str]:
 
 
 def _action_signature(prior: dict[str, Any]) -> str:
-    """动作指纹：能力 + 落点/文案。只用来区分「换路」和「原地再点一次」。"""
     params = prior.get("params") if isinstance(prior.get("params"), dict) else {}
     return "|".join((
         str(prior.get("capability_id") or ""),

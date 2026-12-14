@@ -1,8 +1,3 @@
-"""正式脚本执行必须绑定已经锁定来源的 Agent workflow。
-
-技能层的提示可以被跳过；这里把“来源回执 → expected_units → 本次 case_ids”
-做成服务端硬门禁，任何带 script_targets 的正式执行都不能绕开。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -76,8 +71,6 @@ def require_run_scope(
             raise RunScopeRejected(
                 f"workflow 来源回执已失效：{exc}", reason_code="workflow_source_unverified"
             ) from exc
-        # The receipt is the only authoritative case list. A workflow may never
-        # lock a subset of it: that is how pre "locked 31" while test had 80.
         canonical_units = sorted(str(unit) for unit in canonical.get("expected_units") or [])
         locked_sorted = sorted(locked)
         if not canonical_units or canonical_units != locked_sorted:
@@ -126,9 +119,6 @@ def require_run_scope(
         _business_admission(state, requested)
         if not requested:
             raise RunScopeRejected('formal_case_ids_required')
-        # A run is admitted only against a machine-generated reuse plan for its
-        # environment. This catches scripts that exist but belong to a different
-        # requirement, source revision, or selection before a device is touched.
         plan_record = state.get('reuse_plan') if isinstance(state.get('reuse_plan'), dict) else {}
         plans = plan_record.get('envs') if isinstance(plan_record.get('envs'), dict) else {}
         incremental = (state.get('incremental_bindings') or {}).get(environment, {})
@@ -226,7 +216,6 @@ def require_run_scope(
 
 
 def register_task(owner_user_id, task, *, db=None):
-    """Persist immutable target admissions; no execution results are inferred here."""
     from copy import deepcopy
     from mino_nexus.contract.quality import digest, bounded
     from sqlalchemy import text

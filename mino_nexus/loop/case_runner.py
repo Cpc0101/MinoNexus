@@ -1,4 +1,3 @@
-"""创建回归任务并落库。逐条执行在 case_exec。"""
 from __future__ import annotations
 
 
@@ -56,7 +55,6 @@ def _sn_for_case_index(
     *,
     coverage: str,
 ) -> str:
-    """once + 多机：轮询分片；单机或 per_device 外层已展开。"""
     if not device_sns:
         return ""
     cov = str(coverage or "once").strip().lower()
@@ -66,7 +64,6 @@ def _sn_for_case_index(
 
 
 def _worker_sns_for_cases(cases: list[dict[str, Any]], doc: dict[str, Any]) -> list[str]:
-    """本 run 上实际有 case 绑定的设备列表（保持 sns 顺序）。"""
     bound = {str(c.get("sn") or "").strip() for c in cases if str(c.get("sn") or "").strip()}
     if not bound:
         head = str(doc.get("sn") or "").strip()
@@ -83,7 +80,6 @@ def _worker_sns_for_cases(cases: list[dict[str, Any]], doc: dict[str, Any]) -> l
 
 
 def apply_case_wall_budget(cases: list[dict], cap: int) -> list[dict]:
-    """Cap each case after matrix expansion; a shorter per-case value still wins."""
     if int(cap or 0) <= 0:
         return cases
     for case in cases:
@@ -149,7 +145,7 @@ def run_cases(
     def mark(name: str) -> None:
         phases.append((name, int((time.perf_counter() - t0) * 1000)))
 
-    execution_mode = "native" if native else "agent"  # Public labels never select the engine.
+    execution_mode = "native" if native else "agent"
     action_scheme = normalize_action_scheme(action_scheme)
     require_user_id(plugin_user_id or None)
     from mino_nexus.core.stable_digest import digest
@@ -162,9 +158,6 @@ def run_cases(
     if quality_binding and quality_baseline_id:
         raise ValueError("quality_binding_conflict")
     targets = normalize_script_targets(script_targets)
-    # Resolve the run environment before anything is selected or leased: the
-    # reuse-plan gate is per environment, so a mismatched env must fail here
-    # instead of after devices were picked and a run was expanded.
     from mino_nexus.resources.project_env import resolve_run_env_profile
 
     cfg = aas.get_automation_config(app)
@@ -438,15 +431,11 @@ def run_cases(
     for seeded_case in seeded:
         seeded_case["platform"] = platforms_by_sn[seeded_case["sn"]]
         if seeded_case["platform"] == "web" and not seeded_case.get("web_capabilities"):
-            # Debug and scripted Web runs have no ProjectCase grant; the baseline is
-            # what a scripted browser run needs to open pages, read state and copy.
             seeded_case["web_capabilities"] = list(DEFAULT_WEB_CAPABILITIES)
 
     provider, gate = ({}, {}) if native else resolve_regression_provider(str(provider_id or "").strip() or None)
     from mino_nexus.loop.step_pointer import compute_case_wall_budget_sec
     parallelism = max_parallelism or (4 if case_matrix else 0)
-    # Admission can grant one lane; default SLA is safe for that fallback.
-    # Explicit run SLA remains independent of per-case/phase budgets.
     from mino_nexus.contract.batch_policy import batch_budget_seconds
     batch_budget = run_wall_budget_sec or batch_budget_seconds(
         seeded, platforms_by_sn, 1, compute_case_wall_budget_sec)
@@ -569,7 +558,6 @@ def run_cases(
         return run_store.to_task_json(finished)
 
     from mino_nexus.loop.run_reconciler import wake
-    # The initial RunReconciliation row committed with the task above.
     wake()
     if not async_exec and not any(entry["state"] == "waiting" for entry in (doc.get("resource_queue") or {}).values()):
         end = time.monotonic() + _SYNC_WAIT_BUDGET_SEC
@@ -578,7 +566,6 @@ def run_cases(
         latest = run_store.get(run_id) or doc
         return run_store.to_task_json(latest)
     return run_store.to_task_json(doc)
-
 
 
 class UiNotCoverable(Exception):
@@ -608,11 +595,6 @@ class WebSlotFull(Exception):
 
 
 def resolve_admitted_case(case, ctx, *, expected_build, started_at, max_steps):
-    """Seal after the per-device binding transaction, before the ordinary loop.
-
-    run_cases only schedules targets; a committed binding does not exist there.
-    The shared factory is invoked at the actual per-case admission boundary.
-    """
     from mino_nexus.loop.resolved_case import resolve_case
     return resolve_case(case, ctx, expected_build=expected_build,
                         started_at=started_at, max_steps=max_steps)

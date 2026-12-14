@@ -1,4 +1,3 @@
-"""单次任务写入：请求回执、准入、任务及后续工作共享同一个提交边界。"""
 from __future__ import annotations
 
 import copy
@@ -9,7 +8,6 @@ from mino_nexus.contract.execution_report import LIVE_TASK_STATUSES, task_is_liv
 
 
 def slim_doc(doc: dict[str, Any]) -> dict[str, Any]:
-    """落库前去掉 engine_steps 里的截图，避免单条任务涨到几十 MB。"""
     for case in doc.get("cases") or []:
         if not isinstance(case, dict):
             continue
@@ -49,7 +47,6 @@ def run_row(row: dict) -> Any:
 
 
 def _reuse_or_register_request(db, doc: dict) -> bool:
-    """命中同一身份的同一请求时，原地换回首次提交的任务，不再准入。"""
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.models.run_admission import RunAdmission
 

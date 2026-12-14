@@ -1,4 +1,3 @@
-"""One durable creation permission per owner/destination/failure fingerprint."""
 import hashlib
 import json
 import re
@@ -48,6 +47,5 @@ def coordinate(node_id, params):
                 row.issue = params['issue']
                 row.updated_at = int(time.time())
             permitted = not row.issue and row.node_id == node_id and row.job_id == params['job_id']
-            # A claimed but unobserved external write is never handed to another node.
             return {'contract': 'defect_creation.v1', 'claim_id': key, 'can_create': permitted,
                 'issue': row.issue, 'state': 'published' if row.issue else 'claimed'}

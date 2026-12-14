@@ -1,4 +1,3 @@
-"""测试账号租用：Requirement DSL 选号、run 级租约、TTL、幂等释放。"""
 from __future__ import annotations
 
 from mino_nexus.resources.accounts.env_scope import account_envs, account_matches_env
@@ -33,13 +32,11 @@ DEFAULT_ACCOUNT_SLOT = "default"
 
 
 def normalize_account_slot(value: Any) -> str:
-    """Lenient internal normalization; public API validation is strict."""
     slot = str(value or "").strip()
     return slot[:80] if slot else DEFAULT_ACCOUNT_SLOT
 
 
 def validate_account_slot(value: Any) -> str:
-    """Validate the idempotency key used to address one leased identity."""
     if value is None:
         return DEFAULT_ACCOUNT_SLOT
     if type(value) is not str:
@@ -73,7 +70,6 @@ def slot_conflict(ctx, slot, account, code="account_slot_already_bound"):
 
 
 def leased_account_entries(ctx: Any) -> list[dict[str, Any]]:
-    """Return every leased account in this execution unit, without mutating ctx."""
     rows = getattr(ctx, "leased_accounts", None)
     return [dict(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
@@ -97,7 +93,6 @@ def _excluded_accounts_for_slot(ctx: Any, slot: Any) -> set[str]:
 
 
 def _seed_legacy_account_views(ctx: Any) -> None:
-    """Adopt the old single-account fields before adding a second slot."""
     accounts = getattr(ctx, "leased_accounts", None)
     leases = getattr(ctx, "leased_account_leases", None)
     if (isinstance(accounts, list) and accounts) or (isinstance(leases, list) and leases):
@@ -128,7 +123,6 @@ def _seed_legacy_account_views(ctx: Any) -> None:
 
 
 def _rebuild_account_views(ctx: Any) -> None:
-    """Keep one compatibility view and a slot-addressed aggregate in sync."""
     account_rows: list[dict[str, Any]] = []
     lease_rows: list[dict[str, Any]] = []
     for row in getattr(ctx, "leased_accounts", None) or []:
@@ -138,8 +132,6 @@ def _rebuild_account_views(ctx: Any) -> None:
         if isinstance(row, dict) and _account_id(row):
             lease_rows.append(dict(row))
 
-    # Same slot is an idempotency key; later data replaces earlier data. Account
-    # ids remain unique across slots because allocation excludes other slots.
     by_slot: dict[str, dict[str, Any]] = {}
     for row in account_rows:
         by_slot[normalize_account_slot(row.get("slot"))] = row
@@ -167,7 +159,6 @@ def _rebuild_account_views(ctx: Any) -> None:
         resource_env["project_id"] = str(selected_lease.get("project_id") or resource_env.get("project_id") or "")
         resource_env["account_id"] = _account_id(selected)
     ctx.resource_env = resource_env
-
 
 
 def _lease_ttl_sec() -> int:
@@ -328,7 +319,6 @@ def _diagnose_lease_unavailable(
     ctx: Any | None = None,
     prompt: str = "",
 ) -> tuple[str, dict[str, Any]]:
-    """租号失败时输出分层可操作诊断（保留脱敏边界，不改变选号逻辑）。"""
     import hashlib
     from mino_nexus.resources.accounts.app_scope import account_matches_app
     from mino_nexus.resources.accounts.pool_templates import merged_pool_field_defs
@@ -574,7 +564,6 @@ def _lease_unavailable_hint(
     ctx: Any | None = None,
     prompt: str = "",
 ) -> str:
-    """租号失败时附一句可操作的池内统计（不改变选号逻辑）。"""
     hint, _ = _diagnose_lease_unavailable(
         env_doc,
         project_id=project_id,
@@ -587,7 +576,6 @@ def _lease_unavailable_hint(
 
 
 def _purge_expired_leases(project_id: str) -> None:
-    """TTL expiry never proves stopped effects. Run finalization/recovery releases leases."""
     return
 
 
@@ -646,7 +634,6 @@ def _pick_row(
     )
     kind = login_kind_from_secrets(secrets)
     matched_kind = filter_accounts_for_login_kind(ranked, kind=kind)
-    # 登录身份是硬约束：没有匹配账号时进入自动补池，不能回退租另一种身份。
     ranked = matched_kind
     from mino_nexus.resources.account_data_match import rank_account_data
     ranked = rank_account_data(project_id, ranked, requirements.get("data_requirements"), app_id=app_id)
@@ -754,7 +741,6 @@ def _clear_leased(
     *,
     account_slot: str = "",
 ) -> None:
-    """幂等释放当前 slot；未指定 slot 只允许释放 default。"""
     from mino_nexus.resources.pool_account_store import set_account_lease
 
     doc = ps.project_env(project_id)
@@ -789,7 +775,6 @@ def _clear_leased(
 
 
 def renew_run_lease(ctx: Any) -> bool:
-    """Renew every account in the execution-unit ledger; one failure fails all."""
     leases = [
         dict(row) for row in (getattr(ctx, "leased_account_leases", None) or [])
         if isinstance(row, dict) and _account_id(row)
@@ -838,7 +823,6 @@ def apply_lease_to_ctx(
     target_package: str = "",
     env_surface: str = "",
 ) -> bool:
-    """Add or replace one slot while retaining every other leased account."""
     from mino_nexus.resources.accounts.app_scope import (
         normalize_app_ids,
         validate_project_apps,
@@ -872,8 +856,6 @@ def apply_lease_to_ctx(
         or (getattr(ctx, "target_package", "") if same_primary_app else "")
         or ""
     ).strip()
-    # A device surface belongs to the current application. Cross-application
-    # credentials must carry their own surface and must never inherit the device's.
     resolved_surface = str(
         env_surface
         or lease.get("env_surface")
@@ -968,7 +950,6 @@ def apply_lease_to_ctx(
         "id": account_id,
         "account_id": account_id,
         "display_name": str(row.get("display_name") or ""),
-        # ident 仅供展示；登录填表必须读 email/phone 的真实字段。
         "ident": ident,
         "phone": str(row.get("phone") or ""),
         "email": str(row.get("email") or ""),
@@ -980,8 +961,6 @@ def apply_lease_to_ctx(
         "env": lease_meta["env"],
         "envs": account_envs(row),
         "label": account_label(row),
-        # App scope is a lease invariant and is consumed again by callbacks.
-        # Dropping it made a successfully leased row look out of scope later.
         "app_ids": normalize_app_ids(row.get("app_ids", [resolved_app])),
         "slot": resolved_slot,
         "app_id": resolved_app,
@@ -1005,7 +984,6 @@ def apply_lease_to_ctx(
     return True
 
 def current_lease_is_active(ctx: Any, account_id: str = "") -> bool:
-    """Verify one leased account, or the compatibility/default account when omitted."""
     wanted = str(account_id or "").strip()
     leases = [
         dict(row) for row in (getattr(ctx, "leased_account_leases", None) or [])
@@ -1089,7 +1067,6 @@ def _restore_leases_for_run(
     *,
     target_slot: str = "",
 ) -> tuple[list[dict[str, Any]], str]:
-    """Restore context only after all matching slots pass identity and scope checks."""
     if str(run_id or "").strip() != str(getattr(ctx, "run_id", "") or "").strip():
         return [], "account_restore_run_mismatch"
     from mino_nexus.resources.accounts.app_scope import (
@@ -1236,7 +1213,6 @@ def _restore_leases_for_run(
 
 
 def restore_leases_for_run(ctx: Any, run_id: str) -> tuple[list[dict[str, Any]], str]:
-    """Restore every active account slot for this run/session atomically."""
     return _restore_leases_for_run(ctx, run_id)
 
 
@@ -1245,7 +1221,6 @@ def restore_lease_slot_for_run(
     run_id: str,
     slot: Any = DEFAULT_ACCOUNT_SLOT,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Restore only one slot while preserving every independently leased slot."""
     rows, err = _restore_leases_for_run(ctx, run_id, target_slot=normalize_account_slot(slot))
     if not rows:
         return None, err
@@ -1254,7 +1229,6 @@ def restore_lease_slot_for_run(
 
 
 def restore_lease_for_run(ctx: Any, run_id: str) -> tuple[dict[str, Any] | None, str]:
-    """Compatibility wrapper: restore all and return default/first for old callers."""
     rows, err = restore_leases_for_run(ctx, run_id)
     if not rows:
         return None, err
@@ -1293,7 +1267,6 @@ def row_satisfies_requirements(
     return bool(ok and score >= 0)
 
 
-
 def persist_account_facets(
     project_id: str,
     account_id: str,
@@ -1326,7 +1299,6 @@ def _lease_for_context(
     need_facets: dict[str, Any] | None = None,
     observed_by_account: dict[str, dict[str, str]] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """从 ctx.app_id 对应项目号池租号。成功返回 (row, '')，失败返回 (None, reason)。"""
     run_id = str(getattr(ctx, "run_id", "") or "").strip()
     slot = normalize_account_slot(getattr(ctx, "account_slot", ""))
 
@@ -1360,7 +1332,6 @@ def _lease_for_context(
 
     requirements = relax_pool_session_for_device_login(requirements)
     if (need_facets or {}).get("advisory_business_data"):
-        # Script allocation uses business state as a preference, never as inventory certification.
         strict = {"id", "account_id", "phone", "email", "username", "env"}
         required = list(requirements.get("all") or [])
         requirements["all"] = [clause for clause in required if clause.get("facet") in strict]
@@ -1589,8 +1560,6 @@ def _lease_for_context(
             row = candidate
 
     if not row:
-        # The normal ranker excludes held accounts. Probe only hard identity
-        # matches to report the real holder instead of provisioning a substitute.
         identity_clauses = [clause for clause in requirements.get("all", [])
                             if clause.get("facet") in {"id", "account_id", "email", "phone", "username"}]
         if identity_clauses:
@@ -1693,7 +1662,6 @@ def _lease_for_context(
 
 
 def account_login_policy(ctx: Any) -> dict[str, Any]:
-    """Return the OTP/login policy effective for one scoped account context."""
     from mino_nexus.resources.otp_resolve import otp_context, resolve_gmail_inbox
 
     try:
@@ -1739,12 +1707,6 @@ def lease_scoped_script_account(
     app_id: Any = None,
     platform: Any = None,
 ) -> tuple[dict[str, Any] | None, Any | None, str]:
-    """Idempotently lease one account slot across any supported app/platform.
-
-    ``slot`` addresses an independent identity. Reusing it returns the same
-    active lease; changing its app/platform is rejected rather than silently
-    replacing the account.
-    """
     from mino_nexus.resources.resource_claim_tx import reset_claim_failure
     reset_claim_failure()
     try:
@@ -1814,8 +1776,6 @@ def lease_scoped_script_account(
             from mino_nexus.resources.accounts.runtime_wait import still_matches
             if not still_matches(account_id, learned, (case or {}).get("account_requirements")):
                 return None, None, slot_conflict(ctx, slot, existing)
-        # This context represents one slot, so compatibility fields must not
-        # retain the default or most-recent account from the parent context.
         scoped_ctx.picked_account = dict(existing)
         scoped_ctx.resource_lease = dict(existing_lease)
         return existing, scoped_ctx, ""
@@ -1889,7 +1849,6 @@ def lease_scoped_script_account(
     scoped_ctx.target_package = str(package or "")
     scoped_ctx.env_surface = surface
     scoped_ctx.project_id = project_id
-    # Compatibility fields belong to default/first, never to the slot being allocated.
     scoped_ctx.picked_account = {}
     scoped_ctx.resource_lease = {}
     leased, err = lease_script_account(scoped_ctx, case)
@@ -1903,7 +1862,6 @@ def lease_scoped_script_account(
 
 
 def lease_script_account(ctx: Any, case: dict[str, Any] | None) -> tuple[dict[str, Any] | None, str]:
-    """脚本要账号时再租。只认用例上写明的 facet 子句和模板，不扫描前置散文。"""
     from mino_nexus.resources.resource_pool import empty_requirements
 
     row = case if isinstance(case, dict) else {}
@@ -1946,7 +1904,6 @@ def ensure_case_account_lease(
     scene: dict[str, Any] | None = None,
     plugin_user_id: str = "",
 ) -> tuple[bool, str]:
-    """按当前用例前置租号；与同 run 已有租约冲突时释放并重新选号。"""
     from mino_nexus.resources.session.ensure import account_need_from_case
 
     from mino_nexus.resources.session.scene_gate import ensure_case_scene
@@ -2018,7 +1975,6 @@ def ensure_run_account_lease(
     case: dict[str, Any] | None = None,
     scene: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
-    """兼容旧调用：等同 ensure_case_account_lease。"""
     return ensure_case_account_lease(
         run_id,
         app_id=app_id,
@@ -2031,7 +1987,6 @@ def ensure_run_account_lease(
 
 
 def release_ctx_account(ctx: Any, account_id: str = "", *, slot: str = "") -> None:
-    """Release one account from ctx without touching any other leased slot."""
     wanted_id = str(account_id or "").strip()
     wanted_slot = normalize_account_slot(slot) if str(slot or "").strip() else ""
     account_rows = [
@@ -2091,7 +2046,6 @@ def release_ctx_account(ctx: Any, account_id: str = "", *, slot: str = "") -> No
 
 
 def release_ctx_slot(ctx: Any, slot: Any = DEFAULT_ACCOUNT_SLOT) -> None:
-    """Release one idempotency slot; other slots stay leased."""
     wanted = normalize_account_slot(slot)
     lease = next(
         (
@@ -2109,7 +2063,6 @@ def release_ctx_slot(ctx: Any, slot: Any = DEFAULT_ACCOUNT_SLOT) -> None:
 
 
 def release_ctx_lease(ctx: Any) -> None:
-    """Explicitly release every slot owned by this execution context."""
     lease_rows = [
         dict(row) for row in (getattr(ctx, "leased_account_leases", None) or [])
         if isinstance(row, dict) and _account_id(row)
@@ -2143,7 +2096,6 @@ def release_ctx_lease(ctx: Any) -> None:
     ctx.accounts_brief = ""
 
 def release_run_lease(run_id: str, *, app_id: str = "") -> int:
-    """run 结束：按 run_id 清空号池占用（兜底，幂等）。返回释放条数。"""
     from mino_nexus.resources.pool_account_store import clear_leases_for_run
 
     rid = str(run_id or "").strip()

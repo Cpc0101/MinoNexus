@@ -1,4 +1,3 @@
-"""Source-linked calibration in the existing workflow ledger; never a verdict."""
 from copy import deepcopy
 import hashlib
 import json
@@ -13,7 +12,6 @@ def scope(raw):
         raise ValueError('investigation_scope_invalid')
     if any(not isinstance(v, str) or (k != 'surface' and not v.strip()) or len(v) > 256 for k, v in raw.items()):
         raise ValueError('investigation_scope_incomplete')
-    # Empty/unknown conditions cannot establish cross-case equivalence.
     if any(v.strip().lower() in {'unknown', 'unverified', '?'} for v in raw.values()):
         raise ValueError('investigation_scope_unverified')
     import re
@@ -130,7 +128,6 @@ def update(state, raw, now):
         from mino_nexus.contract.agent_workflow import _time
         if _time(payload['expires_at']) <= _time(now):
             raise ValueError('workflow_calibration_approval_expired')
-        # Approval is context for a new baseline, not authority to edit this one.
     if len(entries) >= 1000 and not previous:
         raise ValueError('workflow_calibration_limit')
     for dependency in payload['dependencies']:
@@ -249,7 +246,6 @@ def metrics(state, now):
             'rates_note': 'Requires reviewed comparison samples; unknown is not zero.'}
 
 
-
 def dependencies(raw):
     import re
     if not isinstance(raw, list) or len(raw) > 32:
@@ -343,8 +339,6 @@ def review(state, raw, now, actor):
     if decision == 'assess_sample':
         if classification not in {'false_block', 'correct_block', 'missed_defect', 'detected_defect'}:
             raise ValueError('calibration_review_sample_invalid')
-        # One reference is one sample; conflicting assessments require a new
-        # comparison reference instead of silently rewriting historical rates.
         for c in state.get('calibrations', []):
             for r in c.get('reviews', []):
                 if r['decision'] == 'assess_sample' and r['reference'] == reference:
@@ -357,7 +351,6 @@ def review(state, raw, now, actor):
                     'classification': classification, 'actor': actor, 'at': now, 'payload': deepcopy(raw)})
     row.update(revision=row['revision'] + 1, updated_at=now)
     return deepcopy(row)
-
 
 
 def review_hash(row):

@@ -1,4 +1,3 @@
-"""Capture real Nexus entry points; external local work requires explicit events."""
 import asyncio
 import json
 from mino_nexus.contract.agent_question_policy import internal_question
@@ -125,7 +124,6 @@ def _event(owner, task_id, summary, status):
 def observe_links(owner, task_id, args, outcome):
     if not outcome.ok:
         return
-    # A lookup is an activity, not evidence that its objects belong to this task.
     linked_tools = {"agent.workflow.init", "agent.workflow.bootstrap", "agent.workflow.start",
                     "agent.workflow.finish", "agent.workflow.plan", "agent.workflow.execution",
                     "agent.workflow.draft", "agent.workflow.report", "agent.workflow.context",
@@ -159,7 +157,6 @@ def observe_links(owner, task_id, args, outcome):
             try:
                 tasks.link(owner, task_id, kind, str(reference))
             except Exception:
-                # A tool receipt is not proof that every returned reference is an owned object.
                 continue
 
 
@@ -217,9 +214,7 @@ def _finish_tracked_tool(owner, tracked, args, outcome):
             tasks.mutate(owner, task_id, "question", {"event_id": call_id + ":question", "question_id": call_id,
                          "question": str(outcome.ask)[:2000], "missing": str(outcome.field or "")[:2000]})
     except Exception:
-        # The action already returned; losing its receipt must not cause a replay.
         logging.getLogger(__name__).exception("Agent tool receipt recording failed: %s/%s", task_id, call_id)
-
 
 
 def tracked_tool(call, spec, args, *, owner):
@@ -240,7 +235,6 @@ async def tracked_tool_async(call, spec, args, *, owner):
     try:
         tracked = await asyncio.shield(start)
     except asyncio.CancelledError:
-        # A stopped await may have committed tool_begin in the worker.
         try:
             tracked = await start
         except Exception:
@@ -257,7 +251,6 @@ async def tracked_tool_async(call, spec, args, *, owner):
 
 
 def _end_standalone(uid, task_id, ok, summary):
-    """A standalone MCP task must never stay active after its call returned or raised."""
     try:
         state = tasks.get(uid, task_id)
         if state["reported_status"] in {"running", "waiting_tool"} and not state["active_calls"]:
@@ -428,7 +421,6 @@ def _record_result(owner, task_id, result):
     try:
         return _finish_result(owner, task_id, dict(result))
     except Exception:
-        # An unreconciled ledger remains open; the returned operation is not replayed.
         logging.getLogger(__name__).exception("Agent closeout recording failed: %s", task_id)
         return {**result, "agent_task_id": task_id, "agent_board_sync_failed": True}
 
@@ -468,7 +460,6 @@ def tracked_resume(fn):
         task_id = tasks.for_request(owner, request_id)
         if not task_id:
             return fn(request_id, revision, patch, **kwargs)
-        # Original request processing validates revision before any answer is acknowledged.
         nested = current.get() == (owner, task_id)
         with bound(owner, task_id, heartbeat=True):
             prior_questions = {q["question_id"] for q in tasks.get(owner, task_id)["questions"] if q["status"] == "open"}

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Durable Allure scheduler and publication with synthetic Scout receipts."""
 import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor

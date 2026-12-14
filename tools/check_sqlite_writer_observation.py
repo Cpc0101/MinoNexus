@@ -1,4 +1,3 @@
-"""Disposable DBAPI writer observations; no real service, account or credentials."""
 import json
 import os
 from pathlib import Path
@@ -21,7 +20,7 @@ def main():
         with patch.dict(os.environ,{W.SETTING:'1120'}):assert W.configured_factory() is not None
         with patch.dict(os.environ,{W.SETTING:'1301'}):assert W.configured_factory() is None
     with patch.object(W.time,'time',return_value=1121),patch.dict(os.environ,{W.SETTING:'1120'}):
-        assert W.configured_factory() is None  # Restart cannot re-arm an expired absolute window.
+        assert W.configured_factory() is None
     production_bounds=W.Observation(300,sink=lambda row:None)
     for i in range(1000):production_bounds.emit('bounded',i,0)
     for i in range(256):production_bounds.writer_start(i,0)
@@ -52,7 +51,6 @@ def main():
         o.drain();events={r['event'] for r in rows}
         assert {'writer_acquired','commit_complete','rollback_complete','context_commit_complete','context_rollback_complete','outer_release_complete','connection_mode_boundary_unknown','autocommit_write_interval_unknown','statement_write_ownership_unknown','close_returned_release_unknown'} <= events
         assert 'PRIVATE' not in json.dumps(rows) and 'markers' not in json.dumps(rows)
-        # Deferred FK violation is a real failed commit. The writer remains live.
         c=sqlite3.connect(path,factory=factory);c.execute('PRAGMA foreign_keys=ON')
         c.execute('CREATE TABLE parent(id INTEGER PRIMARY KEY)');c.execute('CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)');c.commit()
         c.execute('INSERT INTO child VALUES (999)')
@@ -74,7 +72,6 @@ def main():
         assert c.in_transaction and c._observation_writer is not None
         c.rollback();c.close();o.drain()
         assert 'close_error' in {r['event'] for r in rows}
-        # Real held writer versus real BEGIN waiter: only A is acquired until release.
         acquired=threading.Event();requested=threading.Event();release=threading.Event()
         def writer():
             db=sqlite3.connect(path,factory=factory);db.execute('BEGIN IMMEDIATE');acquired.set();assert release.wait(3);db.commit();db.close()
@@ -84,7 +81,6 @@ def main():
             a=pool.submit(writer);assert acquired.wait(2);b=pool.submit(waiter);assert requested.wait(2)
             release.set();a.result(timeout=3);b.result(timeout=3)
         o.drain();assert not o.active
-        # Pool reuse has one physical anonymous ID, increasing transaction generations.
         from sqlalchemy import create_engine
         from sqlalchemy.pool import QueuePool
         engine=create_engine('sqlite:///'+path,connect_args={'factory':factory},poolclass=QueuePool,pool_size=1,max_overflow=0)
@@ -94,7 +90,6 @@ def main():
         ids={r['connection'] for r in rows if r['event']=='connection_open'}
         assert len(ids)>=5
         assert any(r['generation']>=2 for r in rows)
-        # Observer/sink/queue failure must never change SQL semantics.
         broken=W.Observation(300,cap=2,active_cap=1,sink=lambda r:(_ for _ in ()).throw(RuntimeError('PRIVATE')))
         db=sqlite3.connect(':memory:',factory=W.connection_factory(broken));db.execute('CREATE TABLE x(id)')
         with patch.object(broken,'writer_start',side_effect=RuntimeError('PRIVATE')):
@@ -105,7 +100,6 @@ def main():
         timer=[0.0];background=W.Observation(1,clock=lambda:timer[0],sink=lambda r:(_ for _ in ()).throw(RuntimeError('PRIVATE')))
         background.start();background.emit('safe',1,1);timer[0]=2;background.wake.set();background.worker.join(timeout=2)
         assert not background.worker.is_alive() and background.closed and background.sink_failures>0
-        # Coordinate whitelist excludes arbitrary code filenames/locals/parameters.
         assert W.operation('/* PRIVATE */ INSERT INTO secret VALUES (1)')=='unknown'
         assert W.operation('WITH sensitive AS (SELECT 1) UPDATE private SET x=1')=='unknown'
         assert all(len(r.get('locations',[]))<=3 for r in rows)
@@ -190,7 +184,6 @@ def review_counterexamples():
         assert busy() and db._observation_writer is None
         assert any(row['event']=='close_returned_release_unknown' for row in rows)
         del cursor;gc.collect();assert not busy()
-        # Classification and each sampling failure must call the DBAPI once.
         db=sqlite3.connect(path,factory=factory)
         for target in ['operation','coordinates']:
             with patch.object(W,target,side_effect=RuntimeError('PRIVATE_OBSERVER_ERROR')):
@@ -301,8 +294,6 @@ def transient_failures_after_writer():
             if scenario=='context_mode':
                 assert not any(row['event']=='context_commit_complete' for row in rows)
                 db.execute('ROLLBACK')
-            # Restore every sampler and begin a new real transaction. This
-            # connection must remain unobserved rather than reusing old identity.
             db.execute('INSERT INTO u VALUES (?)',(100+index,))
             assert db._observation_writer is None and not db._observation_valid
             db.commit();db.close();observer.drain()

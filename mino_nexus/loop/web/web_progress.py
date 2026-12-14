@@ -1,4 +1,3 @@
-"""Web 进展信号：不依赖「弹键盘式」的整屏指纹变化，以 activeElement 为主。"""
 from __future__ import annotations
 
 import hashlib
@@ -49,7 +48,6 @@ def web_focus_fingerprint(focus: Any) -> str:
 
 
 def refresh_web_focus(ctx: Any, proxy: Any) -> dict[str, Any]:
-    """拉一帧 hierarchy，把 Scout 上报的 web_focus 写入 ctx。"""
     out: dict[str, Any] = {}
     if proxy is None or ctx is None:
         return out
@@ -68,7 +66,6 @@ def refresh_web_focus(ctx: Any, proxy: Any) -> dict[str, Any]:
 
 
 def web_tap_coarse_key(cap_id: str, params: dict[str, Any] | None) -> str:
-    """Web 熔断用：同文案/选择器连点，忽略坐标抖动。"""
     cid = str(cap_id or "").strip()
     p = dict(params or {})
     if cid == "tap_element":

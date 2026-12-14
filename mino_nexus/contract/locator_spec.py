@@ -1,4 +1,3 @@
-"""Typed locator_spec by target platform. No version token in the execution path."""
 from __future__ import annotations
 
 from typing import Any
@@ -27,7 +26,6 @@ def spec_cell(platform: str) -> str:
 
 
 def spec_contract(platform: str) -> str:
-    """Web Workbench already publishes locator_spec under this name. Other platforms have none."""
     plat = target_platform(platform)
     if plat == "web":
         return str(CONTRACTS.get("locator_contract") or "")
@@ -35,7 +33,6 @@ def spec_contract(platform: str) -> str:
 
 
 def validate_locator_spec(spec: Any, platform: str) -> None:
-    """Validate the cell that belongs to this platform. Other cells are ignored."""
     plat = target_platform(platform)
     if not isinstance(spec, dict):
         raise ValueError("invalid_locator")

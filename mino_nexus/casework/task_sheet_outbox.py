@@ -1,4 +1,3 @@
-"""Persist prepared task-column bindings with run admission, without remote IO."""
 from mino_nexus.contract.quality import digest, now
 from mino_nexus.models.task_sheet_result import TaskSheetResult
 

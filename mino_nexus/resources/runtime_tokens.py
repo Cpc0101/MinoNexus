@@ -1,4 +1,3 @@
-"""短期安装凭证、原子绑定及单节点长期凭证。"""
 from __future__ import annotations
 
 import hashlib
@@ -114,8 +113,6 @@ def authenticate_registration(token: str, requested: str) -> dict[str, Any]:
             owner = credential_owner or node_owner
             if not owner:
                 raise PermissionError("节点尚未绑定执行账号，请管理员认领后再连接")
-            # Repair legacy rows where only one side of the ownership pair was
-            # populated. The two persisted values must agree before execution.
             if credential.user_id != owner:
                 credential.user_id = owner
             if node.owner_user_id != owner:
@@ -166,7 +163,6 @@ def authenticate_registration(token: str, requested: str) -> dict[str, Any]:
 
 
 def authenticate_node_credential(token: str, requested_node_id: str) -> dict[str, Any]:
-    """只读校验已注册节点的长期凭证，绝不接受短期安装凭证或改写归属。"""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.node import Node
     from mino_nexus.models.token import NodeCredential
@@ -193,7 +189,6 @@ def authenticate_node_credential(token: str, requested_node_id: str) -> dict[str
 
 
 def issue_slot_node_credential(slot_node_id: str, *, user_id: str, rotate: bool = False) -> dict[str, Any]:
-    """Pre-issue or rotate a long-lived NodeCredential bound to a fixed 16-char logical slot_node_id."""
     import re
     from sqlalchemy import text
     from mino_nexus.core.database import session_scope

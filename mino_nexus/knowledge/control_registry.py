@@ -1,4 +1,3 @@
-"""控件身份。执行渠道和设备渠道决定读哪一格，空了只补这一格。"""
 from __future__ import annotations
 
 import re
@@ -15,11 +14,6 @@ _COMPILE_INSERTS: ContextVar[list | None] = ContextVar("control_compile_inserts"
 
 @contextmanager
 def capture_compile_controls():
-    """Record exact inserted rows so a compile does not invalidate itself.
-
-    This is local to one compiler worker. Changes to existing controls, or
-    subsequent edits to an inserted control, still invalidate its dependency.
-    """
     rows = []
     token = _COMPILE_INSERTS.set(rows)
     try:
@@ -52,8 +46,6 @@ def registry_runtime(execution_mode: str = "agent") -> Iterator[None]:
         yield
     finally:
         _RUNTIME_MODE.reset(token)
-
-
 
 
 def _assert_runtime_writable() -> None:
@@ -122,8 +114,6 @@ def _public(row: Any) -> dict[str, Any]:
         "published_at": row.published_at or "",
         "updated_by": row.updated_by or "",
         "updated_at": row.updated_at or "",
-        # 只读派生值：历史控件表里混入过动作/断言句，Workbench 用它把
-        # 真正的元素和用例句子分开，不改旧记录。
         "semantic_role": control_semantic_role(str(merged.get("vlm_text") or row.desc_key or "")),
     }
 
@@ -139,7 +129,6 @@ def ensure_control(
     container_id: str = "",
     platform: str = "",
 ) -> str:
-    """有明确页面/容器身份时按其作用域复用；历史无身份的控件保留旧键。"""
     _assert_runtime_writable()
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.ui_control import UiControl
@@ -210,7 +199,6 @@ def ensure_control(
 
 
 def _find_control_row(db: Any, pid: str, cid: str) -> Any:
-    """All execution modes require exact project ownership."""
     from mino_nexus.models.ui_control import UiControl
 
     rows = db.query(UiControl).filter(UiControl.project_id == pid, UiControl.control_id == cid).all()
@@ -238,7 +226,6 @@ def _control_label_token(row: Any) -> str:
 
 
 def find_control_by_label(project_id: str, label: str) -> dict[str, Any] | None:
-    """Unique control whose visible copy equals this label. resource_id is not required."""
     token = _desc_key(label)
     if len(token) < 2:
         return None
@@ -256,7 +243,6 @@ def find_control_by_label(project_id: str, label: str) -> dict[str, Any] | None:
 
 
 def find_control_in_text(project_id: str, text: str) -> dict[str, Any] | None:
-    """Unique longest control copy that appears in this clause. Ties are not a match."""
     blob = _desc_key(text)
     if len(blob) < 2:
         return None
@@ -307,7 +293,6 @@ def fill_locator(
     value: str,
     source: str,
 ) -> str:
-    """只补当前渠道那一格。看图不接受坐标。"""
     _assert_runtime_writable()
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.ui_control import UiControl
@@ -351,7 +336,6 @@ def fill_locator(
 
 
 def fill_locator_spec_draft(project_id: str, control_id: str, spec: dict[str, Any]) -> None:
-    """Write typed locator_spec cells that are still empty. Never publishes."""
     _assert_runtime_writable()
     if not isinstance(spec, dict) or not spec:
         return
@@ -443,11 +427,6 @@ def assert_of(step: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 
 def stamp_compiled_plans(case: dict[str, Any], do_plan: dict[str, Any], check_plan: dict[str, Any]) -> list[dict[str, Any]]:
-    """给操作和预期补上 control_id 与步骤字段。未实现的动作返回阻塞说明。
-
-    控件身份只来自明确的元素目标。导航步骤、检查步骤和只有整句描述的
-    动作不会创建控件；它们分别属于入口/断言，不能污染控件表。
-    """
     project_id = str(case.get("project_id") or "")
     if not project_id or project_id == "_project":
         raise ValueError("control_project_missing: 编译控件必须携带真实 project_id")
@@ -532,8 +511,6 @@ def stamp_compiled_plans(case: dict[str, Any], do_plan: dict[str, Any], check_pl
         step["step_id"] = first_step
         step["assert_type"] = kind
         step["target_desc"] = desc[:200]
-        # 预期是断言，不是控件。只有以后明确指向已注册元素时才允许引用
-        # control_id；这里不创建、也没有整句兜底。
         step["control_id"] = ""
         step["target_role"] = "assertion" if desc else "unknown"
         step["assert_params"] = assert_params
@@ -548,7 +525,6 @@ def locator_stop_reason(
     dom_locator: str = "",
     target_desc: str = "",
 ) -> str:
-    """选中的格补不上时，这一步不执行。看图只补描述。"""
     if not str(control_id or "").strip():
         return ""
     cell = locator_cell(scheme, platform)
@@ -586,7 +562,6 @@ def note_execution_locator(
     dom_locator: str = "",
     target_desc: str = "",
 ) -> None:
-    """记这次用了哪一格。空格只补当前渠道，看图不写坐标。"""
     if writer is None or not str(control_id or "").strip():
         return
     cell = locator_cell(scheme, platform)

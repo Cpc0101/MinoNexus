@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Authenticated Nexus -> registered owner -> separate Scout -> JSON RESULT smoke."""
 import argparse
 import json
 import os

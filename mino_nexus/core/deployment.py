@@ -1,5 +1,3 @@
-"""Read-only identity for wheel/containers; deployments are managed externally."""
-
 def identity() -> dict:
     from mino_nexus.core.build_info import identity as build_identity
     from mino_nexus.core.runtime_mode import is_development

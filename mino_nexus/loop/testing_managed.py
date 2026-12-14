@@ -1,4 +1,3 @@
-"""Claim before dispatch; a restarted worker only reconciles original admissions."""
 from copy import deepcopy
 from sqlalchemy import text
 from mino_nexus.core.database import session_scope

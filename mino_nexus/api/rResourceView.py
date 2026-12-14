@@ -1,9 +1,3 @@
-"""测试资源 MCP 读模型、预约/释放与统一取码。
-
-账号列表/详情/预约只返回元数据和凭据配置状态，绝不回传密码/OTP；账号读取、
-预约、选择与取码都必须显式绑定应用范围。取码路由聚合账号固定码、环境固定码、
-Gmail 和人工兜底。
-"""
 from __future__ import annotations
 
 from typing import Optional
@@ -189,7 +183,6 @@ def resource_account_otp(
     body: AccountOtpBody,
     sess: dict = Depends(current_session),
 ):
-    """统一取码：账号固定码 -> 环境固定码 -> Gmail -> 人工。"""
     try:
         data = resource_view.account_otp(
             project_id, account_id,

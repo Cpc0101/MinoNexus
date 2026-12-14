@@ -1,4 +1,3 @@
-"""Revisioned dependency ledger; preparation never supplies a business verdict."""
 from copy import deepcopy
 from mino_nexus.contract.agent_workflow import text, facts, _time
 

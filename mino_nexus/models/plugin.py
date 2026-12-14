@@ -6,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class PluginPolicy(Base):
-    """集成插件是否对客户端可见 / 启用。不含密钥。"""
 
     __tablename__ = "plugin_policies"
 
@@ -16,7 +15,6 @@ class PluginPolicy(Base):
 
 
 class UserPluginSecret(Base):
-    """每用户集成配置（飞书/禅道 key、机器人）。"""
 
     __tablename__ = "user_plugin_secrets"
 

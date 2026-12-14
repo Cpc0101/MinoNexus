@@ -6,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class KnowledgeEntry(Base):
-    """业务知识条目。独立于扩展包 / settings.payload。"""
 
     __tablename__ = "knowledge_entries"
 

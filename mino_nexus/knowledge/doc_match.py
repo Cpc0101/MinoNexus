@@ -1,4 +1,3 @@
-"""文档库执行期检索。离线索引，在线只做 FTS，失败降级为空。"""
 from __future__ import annotations
 
 from typing import Any
@@ -20,7 +19,6 @@ def match_step_docs(
     max_chars: int = 1200,
     query_vec: list[float] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """按查询串检索文档分片。返回 (hits, doc_context 块)。"""
     aid = str(app_id or "").strip()
     q = str(query or "").strip()
     if not aid or not q:
@@ -48,7 +46,6 @@ def match_stuck_docs(
     limit: int = DOC_STUCK_LIMIT,
     query_vec: list[float] | None = None,
 ) -> str:
-    """遇阻时以屏文案为主的二次检索（T3）。"""
     aid = str(app_id or "").strip()
     screen = str(screen_text or "").strip()[:2000]
     q = str(query or "").strip()

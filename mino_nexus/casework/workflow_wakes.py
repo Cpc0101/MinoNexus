@@ -1,4 +1,3 @@
-"""Explicit fixed-script wake requests, isolated by workflow owner."""
 from copy import deepcopy
 import re
 from datetime import datetime, timezone
@@ -54,7 +53,6 @@ def register(owner, workflow_id, raw):
             raise ValueError('workflow_wake_original_revision_mismatch')
         frozen = {**deepcopy(raw), 'due_at': due, 'original_task_id': dep['original_task_id'],
                   'original_job_id': dep['original_job_id'], 'inputs_hash': dep['inputs_hash']}
-        # The same original inputs enter the fixed resume recipe; no guessed replacement job.
         from mino_nexus.models.run import AppRegressionRun
         old_run = db.get(AppRegressionRun, dep['original_task_id'])
         if not old_run or old_run.owner_user_id != owner or old_run.app_id != run['app_id'] or old_run.payload.get('env_profile') != run['env_profile']:

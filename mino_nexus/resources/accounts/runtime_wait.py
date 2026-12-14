@@ -1,4 +1,3 @@
-"""Capture the resolved pool predicate, rather than replaying a Scout to rediscover it."""
 from contextvars import ContextVar
 from copy import deepcopy
 import json
@@ -53,7 +52,6 @@ def fact_scope(selector, owner):
 
 
 def still_matches(account_id, selector, requirements):
-    """Recheck explicit conditions if the restarted script asks for the learned slot."""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.pool_account import PoolAccount
     from mino_nexus.platform.identity import require_user_id

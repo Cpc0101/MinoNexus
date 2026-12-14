@@ -1,4 +1,3 @@
-"""Independent thread admission; a timed-out await never frees a running worker."""
 from __future__ import annotations
 
 import asyncio
@@ -69,7 +68,6 @@ class BoundedWorkers:
                 future.set_result(value)
                 del value
             finally:
-                # The idle thread must not retain the previous call's context/result.
                 del item, future, callback
 
     def _submit(self, callback):
@@ -104,13 +102,11 @@ class BoundedWorkers:
     async def run(self, fn, *args, timeout: float, label: str):
         submitted = self.submit(fn, *args, label=label)
         wrapped = asyncio.wrap_future(submitted)
-        # Client cancellation/deadline leaves the thread and its admission intact.
         wrapped.add_done_callback(lambda future: None if future.cancelled() else future.exception())
         try:
             return await asyncio.wait_for(asyncio.shield(wrapped), timeout)
         except asyncio.TimeoutError as exc:
             if wrapped.done():
-                # A worker's own TimeoutError is not an admission deadline.
                 return wrapped.result()
             self.log_stacks()
             raise WorkerDeadline(self.name) from exc
@@ -122,7 +118,6 @@ class BoundedWorkers:
         logger = logging.getLogger(__name__)
         for call_id, (thread_id, started, label) in active:
             frame = frames.get(thread_id)
-            # No source text, locals, arguments, credentials or payloads.
             locations = _stack_locations(frame)
             logger.warning("worker_deadline pool=%s call=%s operation=%s elapsed=%.3f stack=%s",
                            self.name, call_id, label, time.monotonic() - started, locations)

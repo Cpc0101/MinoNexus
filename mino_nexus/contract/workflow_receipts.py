@@ -1,11 +1,9 @@
-"""Match immutable admissions before reducing any workflow execution result."""
 from copy import deepcopy
 from mino_nexus.contract.quality import digest
 
 from mino_nexus.contract.case_receipts import project
 from mino_nexus.contract.execution_report import has_formal_evidence, purpose, result
 
-# Task statuses whose receipts are still allowed to arrive.
 LIVE_TASK = frozenset({'running', 'queued'})
 
 
@@ -24,7 +22,6 @@ def require_task_scope(state, task, *, owner=None):
 
 
 def reduce_receipts(state, tasks, *, owner):
-    """Each required target is reduced only from its newest registered admission."""
     latest = {}
     for task_id, admission in sorted((state.get('task_contexts') or {}).items(),
                                      key=lambda pair: (pair[1].get('sequence', 0), pair[0])):

@@ -1,4 +1,3 @@
-"""截图可读性：黑屏 / 无图检测（pillow 只做采样，不做识别）。"""
 from __future__ import annotations
 
 import base64
@@ -7,7 +6,6 @@ from typing import Any, Optional
 
 from mino_nexus.core.schemas import CapturedScreen
 
-# 所有采样点都低于此阈值才视为近乎全黑；深色页面的平均亮度不是不可读证据。
 _BLACK_PIXEL_THRESHOLD = 12
 _SAMPLE_MAX_SIDE = 64
 
@@ -19,7 +17,6 @@ def _yes_no(cond: Optional[bool]) -> str:
 
 
 def analyze_shot(shot: Any) -> dict[str, str]:
-    """返回 capture_ok / capture_black（yes|no|unknown）。"""
     if shot is None:
         return {"capture_ok": "no", "capture_black": "unknown"}
     has = bool(getattr(shot, "has_image", lambda: False)())
@@ -59,7 +56,6 @@ def shot_usable(shot: Any) -> bool:
 
 
 def merge_shot_evidence(evidence: Any, shot: Any) -> None:
-    """把截图信号写入 Evidence（原地）。"""
     facts = analyze_shot(shot)
     for key in ("capture_ok", "capture_black"):
         val = facts.get(key)

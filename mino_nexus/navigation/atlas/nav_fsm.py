@@ -1,17 +1,3 @@
-"""NavFSM 运行时：在满足守卫的前提下，下一步转移是什么 + 本步允许哪些动作。
-
-设计稿 docs/专题/导航图谱.md §3、§5、§10.4。
-
-**配置全部来自 DB**（`nav_fsm_store`），本文件不含任何被测 App 的文案、包名、resource-id。
-guards 是单一真源（§0.1「guards 单一真源」），不另建 Rule Cards。
-
-widget 状态的判定模型
----------------------
-设计稿 §3.2 把 `detect` 画在 widget 层，§8.3 的 guard 表却是**一行一个 widget 状态**
-（filled / outline 各有自己的 `guard_id` 与 `strength`）。这里按后者实现：
-每个 widget 状态可以有自己的 `detect`，widget 层的 `detect` 作为默认值合并下去。
-widget 的当前状态 = 第一个 `detect` 命中的状态。两种写法都能读。
-"""
 from __future__ import annotations
 
 import re
@@ -20,7 +6,6 @@ from typing import Any, Optional
 
 from mino_nexus.navigation.geometry.hierarchy_slots import match_any, match_none
 
-# guard 强度（§8.3）。medium / weak 永远不得进 block/stop 计数。
 STRENGTH_STRONG_ID = "strong_id"
 STRENGTH_STRONG_TEXT = "strong_text"
 STRENGTH_MEDIUM = "medium"
@@ -32,7 +17,6 @@ _TEMPLATE_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}")
 
 @dataclass
 class GuardHit:
-    """一个 widget 状态的判定结果。"""
 
     guard_id: str
     widget: str
@@ -44,13 +28,10 @@ class GuardHit:
     tap_forbidden: list[dict[str, Any]] = field(default_factory=list)
     tap_recommended: list[str] = field(default_factory=list)
     wiki_ref: str = ""
-    # 这个态是 VLM 判出来的而不是 hierarchy 判出来的。§8.2：guard 违反只认 hierarchy + 规则，
-    # 所以 VLM 结论**永远不得进 block/stop**，只能用于推荐与选边。
     via_vlm: bool = False
     vlm_confidence: float = 0.0
 
     def blockable(self) -> bool:
-        """够不够格进 GuardGate 的 block/stop 阶梯（§8.2 硬约束）。"""
         if self.via_vlm:
             return False
         return self.detected and self.strength in BLOCKABLE_STRENGTHS
@@ -58,7 +39,6 @@ class GuardHit:
 
 @dataclass
 class NavPlan:
-    """本 turn 交给 compiler 的全部结论。"""
 
     state_id: str = ""
     confidence: float = 0.0
@@ -78,9 +58,6 @@ class NavPlan:
     case_navigation_goal: bool = False
 
 
-# ---------------- 取配置 ----------------
-
-
 def state_by_id(fsm: dict[str, Any], state_id: str) -> Optional[dict[str, Any]]:
     if not isinstance(fsm, dict):
         return None
@@ -91,7 +68,6 @@ def state_by_id(fsm: dict[str, Any], state_id: str) -> Optional[dict[str, Any]]:
 
 
 def recover_edges(fsm: dict[str, Any]) -> list[dict[str, Any]]:
-    """全局恢复边（§2.3）。`from` 为空或 `*` 表示从任意状态可走。"""
     out = []
     for ed in fsm.get("edges") or []:
         if str(ed.get("kind") or "nav") != "recover":
@@ -103,7 +79,6 @@ def recover_edges(fsm: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def goal_from_case_fields(fsm: dict[str, Any], case: dict[str, Any] | None = None) -> str:
-    """用例显式声明的导航目标（不含 meta.recover 默认回家）。"""
     meta = fsm.get("meta") if isinstance(fsm.get("meta"), dict) else {}
     recover = meta.get("recover") if isinstance(meta.get("recover"), dict) else {}
     for field in (
@@ -119,7 +94,6 @@ def goal_from_case_fields(fsm: dict[str, Any], case: dict[str, Any] | None = Non
 
 
 def navigation_goal_state(fsm: dict[str, Any], case: dict[str, Any] | None = None) -> str:
-    """迷路恢复终点：case 字段优先，否则 meta.recover 默认 state。"""
     goal = goal_from_case_fields(fsm, case)
     if goal:
         return goal
@@ -129,7 +103,6 @@ def navigation_goal_state(fsm: dict[str, Any], case: dict[str, Any] | None = Non
 
 
 def recover_target_state(fsm: dict[str, Any], case: dict[str, Any] | None = None) -> str:
-    """迷路后的目标页（运行时路径规划终点，不画在路线图里）。"""
     goal = navigation_goal_state(fsm, case)
     if goal:
         return goal
@@ -141,7 +114,6 @@ def recover_target_state(fsm: dict[str, Any], case: dict[str, Any] | None = None
 
 
 def recover_capabilities(fsm: dict[str, Any]) -> list[str]:
-    """恢复动作列表。`meta.recover.runtime_only` 时不走 edges 表。"""
     meta = fsm.get("meta") if isinstance(fsm.get("meta"), dict) else {}
     recover = meta.get("recover") if isinstance(meta.get("recover"), dict) else {}
     if recover.get("runtime_only"):
@@ -155,7 +127,6 @@ def recover_capabilities(fsm: dict[str, Any]) -> list[str]:
 
 
 def recover_edges_for_case(fsm: dict[str, Any], case: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """遗留：带固定 to 的 recover 边。新配置请用 recover_capabilities + shortest_nav_path。"""
     if recover_capabilities(fsm) and (fsm.get("meta") or {}).get("recover", {}).get("runtime_only"):
         return []
     target = recover_target_state(fsm, case)
@@ -187,7 +158,6 @@ def shortest_nav_path(
     from_state: str,
     to_state: str,
 ) -> list[dict[str, Any]]:
-    """在 nav 边图上 BFS 最短路（仅运行时，recover 不参与构图）。"""
     start = str(from_state or "").strip()
     goal = str(to_state or "").strip()
     if not start or not goal or start == goal:
@@ -225,7 +195,6 @@ def choose_edge_toward_goal(
     case: dict[str, Any] | None = None,
     success_rate: dict[str, float] | None = None,
 ) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]], bool, str]:
-    """朝目标页选本步 nav 边：最短路第一步；无路则不给边（由 compiler 提示路线图未覆盖）。"""
     goal = str(goal_state_id or "").strip()
     cur = str(state_id or "").strip()
     if goal and goal != cur:
@@ -260,11 +229,7 @@ def edges_from(fsm: dict[str, Any], state_id: str) -> list[dict[str, Any]]:
     ]
 
 
-# ---------------- guard 判定 ----------------
-
-
 def evaluate_guards(state: dict[str, Any] | None, nodes: list[dict[str, Any]]) -> list[GuardHit]:
-    """跑一遍这一屏所有 widget 的 detect。hierarchy 为空时返回全 `detected=False`。"""
     hits: list[GuardHit] = []
     guards = (state or {}).get("guards") if isinstance((state or {}).get("guards"), dict) else {}
     for widget, cfg in (guards or {}).items():
@@ -310,11 +275,7 @@ def widget_state_of(hits: list[GuardHit], widget: str) -> str:
     return ""
 
 
-# ---------------- 选边 ----------------
-
-
 def render_template(value: Any, case: dict[str, Any] | None) -> Any:
-    """把 `{{case.nav_anchor.author_name}}` 换成用例里的值。取不到留空串。"""
     if isinstance(value, dict):
         return {k: render_template(v, case) for k, v in value.items()}
     if isinstance(value, list):
@@ -348,11 +309,6 @@ def edge_guard_ok(
     nodes: list[dict[str, Any]],
     case: dict[str, Any] | None,
 ) -> tuple[bool, bool, str]:
-    """边的 guard 是否满足。返回 `(ok, anchor_missing, reason)`。
-
-    anchor 与 widget 态是**独立**的两件事（§10.4）：anchor 没命中只说明目标行还没滚出来，
-    不代表 widget 态不成立，所以单独回一个 `anchor_missing`，由上层去 steer 滚动。
-    """
     guard = edge.get("guard") if isinstance(edge.get("guard"), dict) else {}
     for key, want in (guard or {}).items():
         if key == "anchor":
@@ -381,7 +337,6 @@ def choose_edge(
     case: dict[str, Any] | None = None,
     success_rate: dict[str, float] | None = None,
 ) -> tuple[Optional[dict[str, Any]], bool, str]:
-    """在线选边（§0.1「规划是条件转移」）。返回 `(edge, anchor_missing, reason)`。"""
     rates = success_rate or {}
     ready: list[tuple[float, dict[str, Any]]] = []
     anchor_missing = False
@@ -400,9 +355,6 @@ def choose_edge(
     return ready[0][1], anchor_missing, ""
 
 
-# ---------------- 允许动作集 ----------------
-
-
 def build_plan(
     fsm: dict[str, Any],
     *,
@@ -415,10 +367,6 @@ def build_plan(
     success_rate: dict[str, float] | None = None,
     hits: list[GuardHit] | None = None,
 ) -> NavPlan:
-    """把「在哪 + guard 判定 + 选边」拼成 compiler 要的一份结论。
-
-    低置信档（§2.2）只给恢复边与探索，不推荐 nav 边 —— 都不知道在哪就别指路。
-    """
     state = state_by_id(fsm, state_id)
     if hits is None:
         hits = evaluate_guards(state, nodes)
@@ -473,7 +421,6 @@ def build_plan(
 
 
 def _scroll_hint(fsm: dict[str, Any], state_id: str, case: dict[str, Any] | None) -> dict[str, Any]:
-    """anchor 没命中时，从边上的 `scroll_into_view` 取滚动参数（§10.4）。"""
     for edge in edges_from(fsm, state_id):
         cfg = edge.get("scroll_into_view") if isinstance(edge.get("scroll_into_view"), dict) else {}
         if not cfg:
@@ -501,9 +448,6 @@ def _dedupe(rows: list[str]) -> list[str]:
     return out
 
 
-# ---------------- effect_assert（§10.1） ----------------
-
-
 def evaluate_effect_assert(
     spec: dict[str, Any] | None,
     *,
@@ -511,11 +455,6 @@ def evaluate_effect_assert(
     chosen_state: str = "",
     state_kind: str = "",
 ) -> tuple[str, str]:
-    """边执行后的**强断言**。返回 `(result, reason)`，result ∈ pass / fail / skip。
-
-    刻意**不依赖 localize 高置信**（§7 的循环依赖：localize 不准 → 判不了成功 → 更不敢自动改图）。
-    主判据是 hierarchy 里稳定存在的元素；`state_delta` 只作附加条件。
-    """
     if not spec:
         return "skip", "边没有配 effect_assert"
     if not nodes:
@@ -551,25 +490,19 @@ def _assert_cond(cond: Any, nodes: list[dict[str, Any]]) -> bool:
     if "text_landmarks" in cond:
         return match_any(nodes, cond.get("text_landmarks") or []) is not None
     if "tab_bar" in cond:
-        # hierarchy 不暴露 selected（§17.1），退化为文案存在性
         label = str((cond.get("tab_bar") or {}).get("selected") or "").strip()
         return bool(label) and match_any(nodes, [{"text_eq": label}]) is not None
     return match_any(nodes, [cond]) is not None
 
 
 def _state_matches(actual: str, pattern: str) -> bool:
-    """支持 `page.profile.*` 这种尾部通配。"""
     pat = str(pattern or "")
     if pat.endswith("*"):
         return str(actual or "").startswith(pat[:-1])
     return str(actual or "") == pat
 
 
-# ---------------- VLM 兜底（§2.2、§8.3） ----------------
-
-
 def vlm_fallback_cfg(fsm: dict[str, Any]) -> dict[str, Any]:
-    """全局开关。**默认关** —— 主链稳定前不该让 VLM 进每 turn 的路径（§2.2「VLM 克制」）。"""
     meta = fsm.get("meta") if isinstance(fsm.get("meta"), dict) else {}
     cfg = meta.get("vlm_fallback") if isinstance(meta.get("vlm_fallback"), dict) else {}
     return {
@@ -580,10 +513,6 @@ def vlm_fallback_cfg(fsm: dict[str, Any]) -> dict[str, Any]:
 
 
 def vlm_candidates(state: dict[str, Any] | None, hits: list[GuardHit]) -> list[dict[str, Any]]:
-    """哪些 widget 值得问 VLM：hierarchy **一个态都没判出来**，且配置里声明了兜底 job。
-
-    判出来了就不问 —— 规则信号比 VLM 稳，问了只会引入噪声和延迟。
-    """
     guards = (state or {}).get("guards") if isinstance((state or {}).get("guards"), dict) else {}
     out: list[dict[str, Any]] = []
     for widget, cfg in (guards or {}).items():
@@ -609,10 +538,6 @@ def vlm_candidates(state: dict[str, Any] | None, hits: list[GuardHit]) -> list[d
 def apply_vlm_state(
     hits: list[GuardHit], *, widget: str, widget_state: str, confidence: float
 ) -> bool:
-    """把 VLM 的结论写回对应的 GuardHit。返回是否命中了某一条。
-
-    强度不改，但 `via_vlm=True` 让 `blockable()` 恒为 False —— 这是 §8.2 的硬约束落点。
-    """
     for hit in hits:
         if hit.widget == str(widget) and hit.widget_state == str(widget_state):
             hit.detected = True
@@ -620,12 +545,6 @@ def apply_vlm_state(
             hit.vlm_confidence = float(confidence)
             return True
     return False
-
-
-# ---------------- 跑前状态校验（§11.2） ----------------
-#
-# 设计稿把它叫 `check_follow_state`，那是按某个具体 App 的语义起的名。这里用中性名字，
-# 因为「期望哪个控件处于哪个态」完全由 `test_data.precondition` 配置说了算，代码不认识业务。
 
 
 def precondition_spec(fsm: dict[str, Any]) -> dict[str, Any]:
@@ -641,11 +560,6 @@ def check_precondition(
     nodes: list[dict[str, Any]],
     hits: list[GuardHit] | None = None,
 ) -> dict[str, Any]:
-    """跑前确认租号处于用例要求的初态（§11.2）。
-
-    结果只有三种：`ok` / `mismatch` / `skip`。**首期不自动恢复账号状态**（§11.1「跑后默认
-    不自动回滚」），发现不符就把事实摆出来让人换租号或先恢复 —— 自动改账号状态比不改危险得多。
-    """
     spec = precondition_spec(fsm)
     if not spec:
         return {"result": "skip", "reason": "未配置 test_data.precondition"}

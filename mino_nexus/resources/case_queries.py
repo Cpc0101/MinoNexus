@@ -1,7 +1,3 @@
-"""用例行的只读查询：资源域直接用 SQL 读，不 import 用例域。
-
-同一张 sqlite 表上的读取不构成模块依赖——用例的写入口仍在 `casework`。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -47,7 +43,6 @@ def list_cases(project_id: str, requirement_id: str = "") -> list[dict[str, Any]
 
 
 def list_project_requirements(project_id: str) -> list[dict[str, Any]]:
-    """聚合项目下各 App 的 qa_process.requirements（按 id 去重）。"""
     from mino_nexus.resources import app_automation as aas
     from mino_nexus.resources import project_store as ps
 
@@ -108,7 +103,6 @@ def case_public(row) -> dict[str, Any]:
             job_status = str((out.get("compile_job") or {}).get("status") or out.get("compile_state") or "").lower()
             in_flight = job_status in ("queued", "running", "claimed", "preparing")
             if not (spk and in_flight):
-                # Do not display an old frozen plan as the understanding of new text.
                 meta["step_program_keys"] = {}
                 for key in ("steps_parsed", "expected_parsed", "automation_details", "precondition_parsed", "payload"):
                     out.pop(key, None)

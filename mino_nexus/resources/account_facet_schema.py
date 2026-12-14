@@ -1,4 +1,3 @@
-"""项目级账号 Facet 扩展：五维默认 + 每项目自定义字段（含 AI 建议）。"""
 from __future__ import annotations
 
 import json
@@ -144,7 +143,6 @@ def facets_for_storage(
     facets: dict[str, Any] | None,
     field_defs: list[dict[str, Any]] | None,
 ) -> dict[str, str]:
-    """只落盘用户显式配置过的 facet；其余展示/租号时按模板默认推断。"""
     src = facets if isinstance(facets, dict) else {}
     defs = {
         str(d.get("key") or ""): d
@@ -163,8 +161,6 @@ def facets_for_storage(
             continue
         val = str(raw or "").strip().lower()
         if k in CORE_KEYS:
-            # 五维核心 facet 不在扩展 defs 里，但用户显式改过就必须落盘；
-            # 否则 lifecycle/session 会被下一次读取当成 unknown。
             norm = normalize_facets({k: val}).get(k)
             if norm and norm != "unknown" and not (k == "health" and norm == "available"):
                 out[k] = norm

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Isolated HTTP/MCP smoke for chunked quality documents and recovery errors."""
 import hashlib
 import json
 import os

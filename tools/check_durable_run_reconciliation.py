@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable queue/coordinator regression; no devices or production database."""
 from contextlib import ExitStack
 from contextvars import Context
 import os

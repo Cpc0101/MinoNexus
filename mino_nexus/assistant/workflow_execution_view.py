@@ -1,4 +1,3 @@
-"""Bounded execution and recovery projection of one locked workflow."""
 from copy import deepcopy
 
 from mino_nexus.contract.testing_plan import SHA, target_key
@@ -177,7 +176,6 @@ def _writeback(rows, position, source):
     native = bool(source.get('provider')) or source.get('kind') == 'sheets'
     if not native:
         return None
-    # One spreadsheet row represents the case across all required targets.
     if not rows or not all(terminal_decision(r) for r in rows):
         return None
     outcomes = [(r.get('status'), r.get('disposition')) for r in rows]
@@ -346,7 +344,6 @@ def _rerun(state, item, requested, request, part_progress, receipts, *, owner, d
 
 
 def formal_writebacks(state, source, output=None, case_id=''):
-    """Aggregate the current admitted formal lineage across every required target."""
     from mino_nexus.contract.agent_workflow import coverage
     from mino_nexus.contract.workflow_results import receipt_index
     progress = coverage(state)
@@ -509,7 +506,6 @@ def project(state, summary, *, owner, db, args):
     unknown_units = {a['unit'] for a in summary.get('unresolved_writes', [])}
     closed -= active_units | unknown_units
     receipts = receipt_index(state)
-    # Only an admitted incremental lineage may overlay a frozen full execution.
     part_progress = {p['part_id']: p for p in (progress.get('testing_plan') or {}).get('parts', [])}
     planned_rows = {}
     unfinished = set()
@@ -631,7 +627,6 @@ def project(state, summary, *, owner, db, args):
             identities[stored.id]['writeback'] = {'writeback_id': stored.id, 'status': stored.status,
                                                   'reason_code': stored.reason_code}
         if rerun_units:
-            # Slot guards also cover an older unknown write, not just this receipt set.
             prior = db.query(WorkflowSheetWriteback).filter(
                 WorkflowSheetWriteback.owner_user_id == owner,
                 WorkflowSheetWriteback.workflow_id == base['workflow_id'],
@@ -653,7 +648,6 @@ def project(state, summary, *, owner, db, args):
         pending_rerun_units.update(c['case_id'] for c in writebacks if c.get('unresolved_writeback')
                                   or (c.get('writeback') or {}).get('status') != 'confirmed')
         pending = len(pending_rerun_units)
-        # Keep the bounded preview actionable as earlier rows/parts finish.
         items.sort(key=lambda i: (i['action'] == 'report', i['action'] in {'blocked', 'waiting_business_answer'}))
         writebacks.sort(key=lambda c: not (c.get('unresolved_writeback')
                         or (c.get('writeback') or {}).get('status') != 'confirmed'))

@@ -1,4 +1,3 @@
-"""Persisted wall-clock limits for Nexus resource queues (not execution attempts)."""
 import time
 
 DEFAULT_QUEUE_TIMEOUT_SEC = 900
@@ -19,7 +18,6 @@ def timeout_seconds(doc):
 def deadline_at(doc, entry):
     if "queued_at" not in entry:
         return None
-    # Old durable rows inherit the default from the original enqueue time.
     return entry.get("queue_deadline_at") or entry["queued_at"] + timeout_seconds(doc)
 
 

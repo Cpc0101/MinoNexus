@@ -1,4 +1,3 @@
-"""qa-process tick / 脑图 / 用例草稿。LLM 有 Key 就调，没有就结构化失败，绝不 501。"""
 from __future__ import annotations
 
 import json
@@ -271,7 +270,6 @@ def run_llm_job(job: str, *, requirement: dict, cases: list | None = None, qa_pr
     return {"job": job, "status": "error", "error": f"未知 job：{job}"}
 
 
-
 def _default_jobs(req: dict, requested: list[str], *, project_id: str = "") -> list[str]:
     want = [j for j in requested if j in LLM_JOBS]
     if want:
@@ -371,7 +369,6 @@ def tick(
 
     errors = [a for a in actions if a.get("action") == "error"]
     if errors and not [a for a in actions if a.get("action") == "wrote"]:
-        # 全部失败：仍返回 done + qa_process，让 UI 展示 error 文案
         detail = errors[0].get("detail") or "推进失败"
         SLog.w(TAG, detail)
     return {

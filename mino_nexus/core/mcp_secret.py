@@ -1,4 +1,3 @@
-"""Service-local authentication key for MCP response and session bindings."""
 from functools import lru_cache
 import hmac
 import json

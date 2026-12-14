@@ -1,4 +1,3 @@
-"""Official entrypoints, never credentials or provider execution proxies."""
 from copy import deepcopy
 
 ENTRIES = [

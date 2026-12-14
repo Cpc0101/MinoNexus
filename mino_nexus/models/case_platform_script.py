@@ -1,4 +1,3 @@
-"""同一条用例在安卓、iOS、Web 上各自的脚本。"""
 from __future__ import annotations
 
 from sqlalchemy import Column, String, Text

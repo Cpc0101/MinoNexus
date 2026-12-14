@@ -1,5 +1,3 @@
-"""Immutable native release allow-list. Clients select opaque bindings, never commands."""
-
 import json
 import os
 from pathlib import Path

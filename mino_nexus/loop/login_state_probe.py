@@ -1,4 +1,3 @@
-"""当前屏正向证据确认登录；凭据与旧登记仅作线索。"""
 from __future__ import annotations
 
 from mino_nexus.navigation.login.transition import update_auth_state
@@ -20,7 +19,6 @@ def _task_browser_key(ctx: Any) -> str:
 
 
 def note_web_context_start(ctx: Any) -> None:
-    """新浏览器作用域标记待观察；打开本身不能证明未登录。"""
     if _platform(ctx) not in _WEB_PLATFORMS:
         return
     key = _task_browser_key(ctx)
@@ -60,7 +58,6 @@ def _sn_pkg(ctx: Any) -> tuple[str, str]:
 
 
 def remember_session(ctx: Any, session: str, source: str) -> None:
-    """写入本趟上下文，并在有设备标识时落到 device_app_sessions。"""
     from mino_nexus.resources.device_app_session_store import upsert_session
     from mino_nexus.resources.accounts.session_match import normalize_device_session
 
@@ -121,7 +118,6 @@ def remember_session(ctx: Any, session: str, source: str) -> None:
 
 
 def stored_session(ctx: Any) -> tuple[str, str]:
-    """返回 (session, note)。跨任务记录只作提示，不覆盖本趟已写入的值。"""
     sn, pkg = _sn_pkg(ctx)
     if not sn or not pkg:
         return "unknown", "没有当前设备会话证据，须观察确认"
@@ -140,7 +136,6 @@ def stored_session(ctx: Any) -> tuple[str, str]:
 
 
 def screen_proves_session(row: dict[str, Any]) -> bool:
-    """只认结构化 session。不从模型说明文字里找「已登录」「登录页」。"""
     if not row or not row.get("ok"):
         return False
     session = str(row.get("session") or "").strip().lower()
@@ -178,7 +173,6 @@ def _unknown_probe(summary: str) -> dict[str, Any]:
 
 
 def _web_probe_session(data: dict[str, Any], app_url: str) -> str:
-    """当前站点的令牌只证明已登录；读失败或没令牌须 UI 观察。"""
     evidence = str(data.get("evidence") or "").strip()
     host = str(data.get("host") or "").strip().lower()
     expected = _host_of(app_url)
@@ -192,7 +186,6 @@ def _web_probe_session(data: dict[str, Any], app_url: str) -> str:
 
 
 def probe_web_auth(ctx: Any, router: Any) -> dict[str, Any] | None:
-    """网页登录存储。无可靠证据时返回 unknown，交给当前截图观察。"""
     if router is None or not _is_web_ctx(ctx):
         return None
     from mino_nexus.core.protocol import EventStatus
@@ -253,7 +246,6 @@ def probe_web_auth(ctx: Any, router: Any) -> dict[str, Any] | None:
 
 
 def ensure_read_web_auth_capability() -> int:
-    """目录里登记网页登录存储读取。visible_to=system，不进模型菜单。"""
     from mino_nexus.catalog import registry as catalog
     from mino_nexus.catalog.writer import upsert
 
@@ -278,7 +270,6 @@ def ensure_read_web_auth_capability() -> int:
 
 
 def _log_probe_diagnostic(ctx: Any, event_type: str, payload: dict[str, Any]) -> None:
-    """Only attach probe diagnostics to the current case's session."""
     from mino_nexus.core.log import SLog
     from mino_nexus.records.eventlog.writer import active_writer
 
@@ -291,13 +282,11 @@ def _log_probe_diagnostic(ctx: Any, event_type: str, payload: dict[str, Any]) ->
 
 
 def observe_login_state(ctx: Any, router: Any, shot: Any) -> tuple[str, str]:
-    """当前接口或界面证明登录态；缺少证据时保留 unknown。"""
     from mino_nexus.loop.observe.session_persist import stamp_session_observation
     ctx.web_auth_hint = None
     ctx.session_contradiction = None
     if _is_web_ctx(ctx):
         api = probe_web_auth(ctx, router) or {}
-        # Storage is only a hint. Never return early or update account state.
         ctx.web_auth_hint = bool(api.get("credential_present"))
         _log_probe_diagnostic(ctx, "login/web_auth_hint", {
             "credential_present": ctx.web_auth_hint,

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Authenticated file-source registration through tracked tools, on a disposable DB."""
 import json
 import os
 from pathlib import Path

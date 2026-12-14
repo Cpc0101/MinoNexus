@@ -1,4 +1,3 @@
-"""Metadata-only admission for the finite same-node Gmail OTP child contract."""
 from mino_nexus.resources.execution_dependencies import fact, plugin_fact
 
 GMAIL_CAP = 'plugin.gmail.fetch_otp'

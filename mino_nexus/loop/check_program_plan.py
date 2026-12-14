@@ -1,4 +1,3 @@
-"""check 阶段：step_program_keys → checkpoint 里程碑 + check_program_plan。"""
 from __future__ import annotations
 
 from typing import Any

@@ -1,4 +1,3 @@
-"""job 读取的薄封装。正文在 prompts/，由 prompt_repo 加载。"""
 from __future__ import annotations
 
 import copy
@@ -42,7 +41,7 @@ def preview_job(
     system_blocks: list[dict[str, Any]] | None = None,
     user_blocks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    del flags  # 条件块已去掉，预览不再按 flag 裁剪
+    del flags
     row = get_job(job_id)
     if not row:
         raise ValueError(f"prompts 里没有 {job_id}")

@@ -6,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class UiControl(Base):
-    """用例和采集共用的控件。定位分格存放，不存看图坐标。"""
 
     __tablename__ = "ui_controls"
     __table_args__ = (UniqueConstraint("project_id", "desc_key", name="uq_ui_control_desc"),)

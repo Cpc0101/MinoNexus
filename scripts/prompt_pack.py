@@ -1,8 +1,3 @@
-"""prompt 文件的读写与内容哈希。
-
-导出、核对、以及之后的 `prompt_repo` 共用同一套规则，避免「写进去」和「读出来」各算一遍。
-`prompts/` 目录本身不放 Python。
-"""
 from __future__ import annotations
 
 import json
@@ -13,7 +8,6 @@ import yaml
 
 from mino_nexus.ai.prompt_repo import content_sha256, expand_blocks, job_to_public, load_yaml
 
-# 超过这个长度，或本身带换行，就拆成独立 .md。短句留在 job.yaml 里。
 _INLINE_TEXT_MAX = 80
 
 _BLOCK_KEYS = (
@@ -72,7 +66,6 @@ def _ordered_block(block: dict[str, Any]) -> dict[str, Any]:
 
 
 def split_blocks(blocks: list[dict[str, Any]], *, side: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """长文本块改成 file: 引用。返回 yaml 块列表，以及相对路径 → 原文。"""
     yaml_blocks: list[dict[str, Any]] = []
     files: dict[str, str] = {}
     n = 0

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Isolated maintenance expiry semantics and WAL reader/writer concurrency."""
 import asyncio
 import os
 from pathlib import Path
@@ -46,7 +45,6 @@ def main():
             def diagnostic(db, node_id, owner='', **kwargs):
                 db.execute(text('BEGIN'))
                 result = actual(db, node_id, owner, **kwargs)
-                # This is a second physical connection while the diagnostic's read transaction is live.
                 with sqlite3.connect(DB_PATH, timeout=0.05) as writer:
                     writer.execute('BEGIN IMMEDIATE')
                     writer.execute('INSERT INTO diagnostic_writer_fixture VALUES (1)')
@@ -125,7 +123,6 @@ def main():
                                 with session_scope() as db:
                                     assert updates.public(db.get(ScoutUpdate, recovery)) == before
                             send.assert_not_called()
-                # Unknown transport result is queried under the same operation even beyond deadline.
                 unknown = 'unknown-receipt-fixture'
                 updates.request('empty', 'owner', unknown, params)
                 with patch.object(updates, '_send', new_callable=AsyncMock, side_effect=ConnectionError('fixture')) as send:

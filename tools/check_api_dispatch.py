@@ -1,4 +1,3 @@
-"""Formal Nexus dispatch to a local Scout API or Chromium fixture plus native delivery receipts."""
 from __future__ import annotations
 from dataclasses import asdict
 from copy import deepcopy
@@ -21,7 +20,6 @@ class ScoutPeer:
     def __init__(self, web=False):
         scout = Path(__file__).resolve().parents[2] / 'MinoScout'
         self.errors = tempfile.TemporaryFile(mode='w+')
-        # Child logging must not share stdout with the fixture's JSON frames.
         bootstrap = """import logging, os, runpy, sys
 original = logging.StreamHandler.__init__
 def stderr_handler(handler, stream=None):
@@ -208,7 +206,6 @@ def main():
                     db.add(User(user_id=owner, username=owner))
                     db.add(Project(id='api-project', name='API fixture', env=env, created_by=owner))
                     db.add(App(id='api-app', project_id='api-project', name='API fixture', platforms=platform, created_by=owner))
-                    # Local Git repository belongs to the temporary Scout fixture, not a Nexus checkout.
                     db.add(ProjectScriptRepo(project_id='api-project', url=actual['repo'], branch='', updated_at=now))
                     db.add(ProjectRequirement(uid='fixture-req', project_id='api-project', requirement_id='API', title='HTTP fixture',
                         app_ids=['api-app'], created_by=owner, created_at=now, updated_at=now))

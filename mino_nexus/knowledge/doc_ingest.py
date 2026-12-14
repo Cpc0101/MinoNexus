@@ -1,4 +1,3 @@
-"""文档解析与分片（离线 ingest）。执行期不调用。"""
 from __future__ import annotations
 
 import re
@@ -68,7 +67,6 @@ def _extract_pdf_text(data: bytes) -> str:
 
 
 def _collapse_cjk_spaces(text: str) -> str:
-    """pypdf 常在汉字间插入空格。"""
     body = str(text or "")
     if not body:
         return ""

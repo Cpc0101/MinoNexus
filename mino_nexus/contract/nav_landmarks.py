@@ -1,4 +1,3 @@
-"""导航文档与屏幕识别共用的文本噪声规则，不读取设备或存储。"""
 from __future__ import annotations
 
 import re
@@ -18,7 +17,6 @@ _STATUS_BAR_TEXT_RE = re.compile(
 
 
 def is_status_bar_chrome_text(text: str) -> bool:
-    """系统状态栏 / 通知头：不得参与聚类、拆分、预览标题。"""
     val = str(text or "").strip()
     if not val:
         return True
@@ -32,7 +30,6 @@ def is_status_bar_chrome_text(text: str) -> bool:
 
 
 def is_volatile_text(text: str) -> bool:
-    """流式/商品/价格类文案，不能进 identify。"""
     val = str(text or "").strip()
     if len(val) < 2 or len(val) > 64:
         return True
@@ -46,7 +43,6 @@ def is_volatile_text(text: str) -> bool:
 
 
 def identify_is_volatile_only(st: dict[str, Any] | None) -> bool:
-    """identify 仅由电量百分比/时钟等易变文案构成、且无结构信号 → 噪声态。"""
     row = st if isinstance(st, dict) else {}
     sid = str(row.get("id") or row.get("state_id") or "").strip()
     if sid and not _NUMERIC_PAGE_ID_RE.match(sid):
@@ -76,7 +72,6 @@ def identify_is_volatile_only(st: dict[str, Any] | None) -> bool:
 
 
 def drop_volatile_landmark_states(doc: dict[str, Any] | None) -> tuple[dict[str, Any], list[str]]:
-    """从 NavFSM doc 去掉电量百分比等噪声 state 及其边。"""
     out = dict(doc or {})
     states = list(out.get("states") or [])
     drop_ids = [str(st.get("id") or "") for st in states if identify_is_volatile_only(st)]

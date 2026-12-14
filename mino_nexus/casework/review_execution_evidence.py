@@ -1,4 +1,3 @@
-"""Read-only verification of persisted evidence. Never upgrades ordinary outcomes."""
 from datetime import datetime, timezone
 
 

@@ -1,5 +1,3 @@
-"""Positive session evidence; credentials and disappearing forms are only hints."""
-
 from mino_nexus.navigation.login.transition import update_auth_state
 from copy import deepcopy
 import hashlib
@@ -49,7 +47,6 @@ def scope(ctx):
 
 def record(ctx, row, *, form_left=None):
     row = normalize_observation(row)
-    # Android requires the leased identity or an explicitly configured observed fact.
     identity_required = str(getattr(ctx, 'platform', '')).lower() == 'android'
     evidence = {'version': 1, 'scope': scope(ctx), 'observation_ref': row.get('observation_ref', ''),
         'observed_at_monotonic': row.get('observed_at_monotonic', time.monotonic()),
@@ -79,7 +76,6 @@ def record(ctx, row, *, form_left=None):
     from mino_nexus.records.eventlog.writer import active_writer
     writer = active_writer()
     if writer:
-        # No account identifiers, credential values, model text or screenshot body.
         writer.append('login/evidence', {k: v for k, v in evidence.items() if k not in {'scope', 'observed_at_monotonic'}})
     return row, evidence
 

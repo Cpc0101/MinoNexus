@@ -1,4 +1,3 @@
-"""前置收工：session_block / session_fact / 登记簿 分层信任，防并行污染与空收工。"""
 from __future__ import annotations
 
 import re
@@ -23,7 +22,6 @@ def prep_lease_account_signal_done_block_reason(
     scene: dict[str, Any] | None,
     history_lines: list[str] | None = None,
 ) -> Optional[str]:
-    """need_account 时须先 lease_account，禁止前置看屏假收工。"""
     from mino_nexus.resources.session.ensure import account_need_from_case
 
     need = account_need_from_case(
@@ -57,7 +55,6 @@ def prep_session_signal_done_block_reason(
     session_block: str,
     ctx: Any | None,
 ) -> Optional[str]:
-    """prep + signal_done 是否允许收工。返回 None 表示通过。"""
     case_row = getattr(ctx, "case", None) if ctx is not None else None
     hist = getattr(ctx, "prep_signal_done_history", None) if ctx is not None else None
     lease_reason = prep_lease_account_signal_done_block_reason(

@@ -1,15 +1,3 @@
-"""页面/控件语义边界。
-
-用例原文不是页面目录，也不是控件目录。这里只做确定性的中文短语归类：
-- 页面目标：短名词（商品详情页、帖子详情页、海报页）；
-- 页面状态：同一页面上的业务状态（新人折扣、退款成功后）；
-- 动作：进入/点击/返回/生成/分享/放弃支付；
-- 断言：查看/观察/检查/停留；
-- 控件：明确可点的元素文案（发起支付、首条帖子、快门）。
-
-不调用模型，不写死某个 App 的文案。调用方拿到 role 后再决定是否建页面、
-是否建控件、是否只记入口缺口。
-"""
 from __future__ import annotations
 
 import re
@@ -64,7 +52,7 @@ _TRIM_EDGES = " \t\r\n\"'“”‘’「」『』`[]()（）【】<>《》"
 @dataclass(frozen=True)
 class ClauseSemantics:
     raw: str
-    role: str  # page / nav / action / assertion / flow / unknown
+    role: str
     page_label: str = ""
     variant: str = ""
     data: dict[str, Any] = field(default_factory=dict)
@@ -103,7 +91,6 @@ def _strip_edges(text: str) -> str:
 
 
 def _strip_action_prefix(text: str) -> str:
-    """去掉“生成分享至微信生成”这类动作前缀，只留页面名词。"""
     value = str(text or "")
     for verb in sorted(_ACTION_VERBS + _NAV_VERBS, key=len, reverse=True):
         if verb in value:
@@ -148,7 +135,6 @@ def _known_page_labels(labels: Iterable[str]) -> list[str]:
         if text.startswith(_CHECK_VERBS) or text.startswith(_ACTION_VERBS):
             continue
         if any(text.endswith(suffix) for suffix in _NON_ELEMENT_SUFFIX):
-            # 页面标题允许“页面”，但不能把模块/状态当页面别名。
             if not _has_page_suffix(text):
                 continue
         out.append(_canonical_suffix(text))
@@ -163,7 +149,6 @@ def _match_known(text: str, known: list[str]) -> str:
     if not hits:
         return ""
     hits.sort(key=lambda item: (len(_key(item)), len(item)), reverse=True)
-    # 只接受唯一最长匹配；同样长的两个候选说明有歧义。
     best = hits[0]
     if len(hits) > 1 and len(_key(hits[1])) == len(_key(best)):
         return ""
@@ -175,7 +160,6 @@ def _page_mention(text: str, known: list[str]) -> str:
     if matched:
         return matched
     value = normalize(text)
-    # 只从页面名词后缀往前取，不带“查看/观察/进入”等动词。
     for m in re.finditer(
         r"([\u4e00-\u9fa5A-Za-z0-9_\-]{1,12}(?:详情页面|详情页|列表页面|列表页|结果页面|结果页|首页|主页|页面|页|界面|弹窗|对话框|浮层))",
         value,
@@ -193,7 +177,6 @@ def _qualifier(text: str, page_label: str) -> str:
     key = _key(page_label)
     if not key:
         return ""
-    # 从原文里去掉页面名，剩下的前缀就是状态/动作线索。
     for label in (page_label, page_label.replace("页", "页面"), page_label.replace("页", "界面")):
         if label and label in raw:
             prefix = raw.split(label, 1)[0]
@@ -242,13 +225,10 @@ def _role(text: str, page_label: str) -> str:
         return "unknown"
     if _starts_with_any(raw, _CHECK_VERBS) or re.search(r"(?:状态|展示|显示|提示)$", raw):
         return "assertion"
-    # 导航优先于“支付/授权/点击”等动作前缀：
-    # “支付成功后返回商品详情页”“授权后正常进入相机页面”仍然是导航。
     if page_label and any(verb in raw for verb in ("进入", "跳转到", "跳转至", "回到", "返回", "打开", "前往")):
         return "nav"
     if _starts_with_any(raw, _ACTION_VERBS):
         return "action" if page_label or _FLOW_PUNCT.search(raw) is None else "flow"
-    # “在相机页面按下快门拍照”：页面名词只是定位，动作在页面名词之后。
     if page_label and any(verb in raw for verb in _ACTION_VERBS if verb not in _NAV_VERBS):
         return "action"
     if page_label:
@@ -318,11 +298,6 @@ def canonical_page_label(value: Any, *, known_labels: Iterable[str] = ()) -> str
 
 
 def control_semantic_role(value: Any, *, explicit: bool = False) -> str:
-    """控件文案归类：element / action / assertion / page / unknown。
-
-    explicit=True 表示来自解析器的 target.name，不是整句兜底；仍然拒绝
-    页面名和动作/断言，避免把“进入相机页面”当成元素。
-    """
     text = normalize(value)
     if not text:
         return "unknown"
@@ -351,6 +326,5 @@ def is_element_label(value: Any, *, explicit: bool = False) -> bool:
 
 
 def page_key(value: Any) -> str:
-    """页面分组键：状态变体归到同一页面。"""
     text = _canonical_suffix(normalize(value))
     return _key(text) or text

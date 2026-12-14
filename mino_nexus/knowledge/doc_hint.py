@@ -1,11 +1,9 @@
-"""文档库检索结果 → prompt 块。"""
 from __future__ import annotations
 
 from typing import Any
 
 
 def build_doc_context(hits: list[dict[str, Any]], *, max_chars: int = 1200) -> str:
-    """把 FTS 命中格式化为 agent-decide 的 doc_context 槽。"""
     budget = max(200, int(max_chars or 1200))
     lines: list[str] = []
     for row in hits or []:

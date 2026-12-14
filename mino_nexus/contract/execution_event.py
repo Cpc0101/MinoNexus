@@ -1,7 +1,3 @@
-"""统一执行事件：内置循环（tool/result）与外部 agent（ext/*）共用的最小字段集。
-
-只做读取侧归一化，不改任何事件的写入格式。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -11,8 +7,6 @@ _EXT_STEP_KINDS = frozenset({"action", "observe"})
 
 
 def normalize(row: dict[str, Any]) -> dict[str, Any] | None:
-    """返回 {kind, phase, step, action, status, thumb, started_at, ended_at, duration_ms, source}；
-    不是执行类事件返回 None。kind: step（动作）/ result（结果）/ phase。"""
     typ = str(row.get("type") or "")
     p = row.get("payload") or {}
     if typ == "tool/result":

@@ -1,4 +1,3 @@
-"""Read-only debug command projection, separate from the resource-holding session."""
 from datetime import datetime, timezone
 
 
@@ -30,7 +29,6 @@ def project(case, task):
 
 
 def command_case(case, activity):
-    """Copy command facts; never persist a command verdict into the session ledger."""
     command = activity['command']
     outcome = command.get('result') if isinstance(command.get('result'), dict) else {}
     state = command.get('state')

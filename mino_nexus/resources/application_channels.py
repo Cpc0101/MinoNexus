@@ -1,4 +1,3 @@
-"""Project applications own runtime channels through explicit app_id bindings."""
 from copy import deepcopy
 
 

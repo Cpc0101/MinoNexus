@@ -1,8 +1,3 @@
-"""Scout 节点归属落盘。活连接仍在 NodeRegistry；这里记住离线后还能列出的那一行。
-
-无账号归属的历史节点只给管理员看。
-管理员可见全部节点。其他用户只见 owner_user_id=自己。
-"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -97,7 +92,6 @@ def upsert(node_id: str, **fields: Any) -> dict[str, Any]:
         if existing is not None:
             row.update(studio_id=existing.studio_id, owner_user_id=existing.owner_user_id,
                        first_seen=existing.first_seen)
-        # A delayed snapshot must not lower the durable fence after a Nexus restart.
         if row.get("slot_managed") and "slot_generation" in fields:
             accepted = int(row.get("slot_generation") or 0)
             if not fields.get("slot_managed"):
@@ -190,7 +184,6 @@ def is_admin(sess: dict[str, Any] | None) -> bool:
 
 
 def node_visible(row: dict[str, Any], sess: dict[str, Any] | None, studio_id: str = "") -> bool:
-    """账号是可见性依据；studio_id 仅保留为兼容元信息。"""
     sess = sess or {}
     owner = sanitize_id(str(row.get("owner_user_id") or ""))
     uid = sanitize_id(str(sess.get("user_id") or ""))
@@ -221,8 +214,6 @@ def filter_nodes(
     uid = str((sess or {}).get("user_id") or "")
     out: list[dict[str, Any]] = []
     for row in rows:
-        # List-only exception for administrator legacy claiming. Node commands,
-        # logs, plugins and owned devices continue using node_visible/owner.
         unclaimed = not sanitize_id(str(row.get("owner_user_id") or ""))
         if not node_visible(row, sess, studio_id) and not (is_admin(sess) and unclaimed):
             continue

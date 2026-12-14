@@ -1,4 +1,3 @@
-"""Shared task selection and dispatch checks, using authenticated Scout facts."""
 from __future__ import annotations
 
 import ntpath
@@ -10,7 +9,6 @@ _REQUIRED = {"screenshot", "tap_xy", "input_text"}
 
 
 def web_target_sn(physical_sn: str, app_id: str, surface: str) -> str:
-    """Web 设备的应用级逻辑身份；物理资源和执行句柄仍是 physical_sn。"""
     physical = str(physical_sn or "").strip()
     app = str(app_id or "").strip()
     channel = str(surface or "").strip()
@@ -20,7 +18,6 @@ def web_target_sn(physical_sn: str, app_id: str, surface: str) -> str:
 
 
 def parse_web_target_sn(sn: str) -> dict[str, str] | None:
-    """解析 `<physical_sn>:<app_id>:<surface>`；非 Web 物理 SN（如 win:/mac:/desktop:/vdev:/ip:port）返回 None。"""
     value = str(sn or "").strip()
     if not value or ":" not in value or not value.startswith("web"):
         return None
@@ -47,7 +44,6 @@ def normalize_target_sns(
     surface: str = "",
     profile: str = "",
 ) -> tuple[list[str], str]:
-    """把应用级逻辑 SN 归一成物理 SN，并解析本次唯一的应用渠道。"""
     app_id = str(app.get("id") or "").strip()
     requested_surface = str(surface or "").strip()
     logical_surfaces: set[str] = set()
@@ -93,7 +89,6 @@ def normalize_target_sns(
 
 
 def apply_target_identity(row: dict, *, app: dict | None = None, surface: str = "", profile: str = "") -> dict:
-    """给展示行补应用级 Web 身份；不改变资源、槽位和隔离使用的物理 SN。"""
     out = dict(row)
     physical = str(row.get("physical_sn") or row.get("resource_sn") or row.get("sn") or "").strip()
     if not physical:
@@ -131,7 +126,7 @@ def target_channel(app: dict, row: dict, *, surface="", profile="", env_doc=None
         channels = owned
     default = str(cfg.get("env_surface") or "")
     if default and any(c.get("id") == default and c.get("platform") != row.get("platform") for c in channels):
-        default = ""  # A Web default does not select the iOS target of a mixed batch.
+        default = ""
     chosen = surface or default
     if chosen:
         channel = next((c for c in channels if c.get("id") == chosen), None)
@@ -196,8 +191,6 @@ def evaluate(row: dict, *, app: dict | None = None, surface="", profile="", head
     from mino_nexus.platform.identity import current_user_id
     owner = str(row.get("owner_user_id") or "")
     if physical:
-        # 实体手机插在电脑上就可用；不校验历史归属，也未归属也不阻塞。
-        # 但仍要求接入节点在线、未排空、机态会话失效已收敛、设备通道连通，否则选中的是一台执行不了的手机。
         if not row.get("node_alive", row.get("status") == "online"):
             code, reason = "node_offline", "所属 Scout 节点离线"
         elif row.get("node_draining"):
@@ -259,7 +252,6 @@ def evaluate(row: dict, *, app: dict | None = None, surface="", profile="", head
 
 
 def bind_targets(app: dict, targets: dict[str, dict], *, profile: str, env_doc: dict) -> dict[str, dict]:
-    """Freeze each admitted channel's package without resolving a batch platform."""
     from mino_nexus.resources.app_automation import package_for_app
     return {sn: {**target, "target_package": package_for_app(
         app, env_profile=profile, platform=target["platform"],
@@ -277,7 +269,6 @@ def select(app: dict, sns: list[str], *, pool_tags: list[str] | None = None, **k
     roster = {r["sn"]: r for r in ui_devices()}
     if not sns:
         reg = get_registry()
-        # Desktop selection is always explicit, never choose a different PC.
         candidates = []
         for r in roster.values():
             if r.get("platform") in {"desktop", "mac", "win"}:

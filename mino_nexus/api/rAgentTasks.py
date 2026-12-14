@@ -1,4 +1,3 @@
-"""Authenticated Agent activity, independent of workflow and Scout verdicts."""
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 from mino_nexus.api.deps import current_session

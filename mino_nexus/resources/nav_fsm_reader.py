@@ -1,4 +1,3 @@
-"""NavFSM 的共享读路径。原始草稿不校验，正式读取执行作用域与校准门禁。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -12,14 +11,10 @@ DRAFT_VERSION = "draft"
 
 
 class NavFsmInvalid(ValueError):
-    """配置不合法。PUT 侧转 422，seed 侧直接中止。"""
-
-
-# ---------------- 校验 ----------------
+    pass
 
 
 def validate_nav_fsm(obj: Any, path: str = "") -> None:
-    """递归查残留占位符（§10.5）。seed 草稿可以有，进 runtime 的不许有。"""
     if isinstance(obj, str):
         if CALIBRATE_MARK in obj:
             raise NavFsmInvalid(f"nav_fsm 未校准：{path or '<root>'} 仍是 {CALIBRATE_MARK}")
@@ -32,9 +27,6 @@ def validate_nav_fsm(obj: Any, path: str = "") -> None:
     if isinstance(obj, (list, tuple)):
         for i, val in enumerate(obj):
             validate_nav_fsm(val, f"{path}[{i}]")
-
-
-# ---------------- 形状转换 ----------------
 
 
 def _state_public(row: NavFsmState) -> dict[str, Any]:
@@ -84,12 +76,7 @@ def _doc_public(fsm: NavFsm, states: list[NavFsmState], edges: list[NavFsmEdge])
     }
 
 
-# ---------------- 读 ----------------
-
-
 def read_raw(app_id: str, *, version: str = DEFAULT_VERSION) -> Optional[dict[str, Any]]:
-    """原样读一行，**不做任何校验**。Studio 要能打开还带 `__CALIBRATE__` 的草稿去补录，
-    所以编辑口不能用 `load()` —— 那是 runtime 门禁，草稿本来就该被它拒。"""
     aid = str(app_id or "").strip()
     if not aid:
         return None
@@ -118,7 +105,6 @@ def load_with_reason(
     version: str = DEFAULT_VERSION,
     expected_account_id: str = "",
 ) -> tuple[Optional[dict[str, Any]], str]:
-    """读一份可用配置。返回 `(doc, reason)`；`doc is None` 时 reason 说明为什么不可用。"""
     aid = str(app_id or "").strip()
     if not aid:
         return None, "app_id 为空"
@@ -127,7 +113,6 @@ def load_with_reason(
     if doc is None:
         return None, f"app_id={aid} 没有 nav_fsm 配置"
 
-    # NavFSM 写入已停用；运行时仅过滤当前副本，不尝试回写噪声清理。
     doc, _ = drop_volatile_landmark_states(doc)
     reason = _scope_reason(doc, expected_account_id=expected_account_id)
     if reason:
@@ -150,12 +135,10 @@ def load(
 
 
 def account_scope_reason(doc: dict[str, Any], *, expected_account_id: str = "") -> str:
-    """跑批租号 / project 与 nav_fsm 文档是否一致（§11.4）。"""
     return _scope_reason(doc, expected_account_id=expected_account_id)
 
 
 def _scope_reason(doc: dict[str, Any], *, expected_account_id: str = "") -> str:
-    """§11.4 三元绑定：project_id 对得上 apps、account_id 对得上跑批租号。"""
     aid = str(doc.get("app_id") or "")
     want_project = str(doc.get("project_id") or "").strip()
     try:

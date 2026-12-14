@@ -1,4 +1,3 @@
-"""SQL-backed profile selection and append-only defect lifecycle."""
 from copy import deepcopy
 from sqlalchemy import text
 from mino_nexus.core.database import session_scope

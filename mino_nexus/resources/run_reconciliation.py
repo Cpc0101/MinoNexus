@@ -1,4 +1,3 @@
-"""SQLite scheduling claims; no lease release or inferred Scout verdicts."""
 from time import time
 from uuid import uuid4
 
@@ -60,10 +59,8 @@ def schedule(task_id, *, wake=False):
 
 
 def retire_server_claims():
-    """Run only at startup under the process-exclusive Nexus data-dir lock."""
     now = time()
     with session_scope() as db:
-        # Only coordinator leases are retired; Scout attempt and resource proofs stay intact.
         return db.query(RunReconciliation).filter(
             RunReconciliation.state != "finished", RunReconciliation.claim_token != "",
         ).update({

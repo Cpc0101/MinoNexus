@@ -1,4 +1,3 @@
-"""Encrypted, leased-account-only authentication storage."""
 from __future__ import annotations
 
 import hashlib
@@ -119,7 +118,6 @@ def save(s, payload, ttl_seconds, *, expected_lease):
         now = int(time.time())
         credential = encrypt_secret(raw, project_id=s["project_id"], account_id=s["account_id"], field="web_auth:" + s["scope_id"])
         revision = uuid.uuid4().hex
-        # SQLite upsert is atomic even when requests arrive on different workers.
         from sqlalchemy.dialects.sqlite import insert
         values = {**s, "credential": credential, "revision": revision, "created_at": now,
                   "expires_at": now + ttl_seconds, "invalidated_at": 0}
@@ -160,7 +158,6 @@ def invalidate(s, revision, *, expected_lease):
 
 
 def statuses(project_id, app_id="", account_ids=None):
-    """Public metadata only; never decrypt on list/detail endpoints."""
     now = int(time.time())
     account_ids = [str(item) for item in (account_ids or []) if str(item)]
     if not account_ids:

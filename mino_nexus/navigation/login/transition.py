@@ -1,4 +1,3 @@
-"""One post-submit page comparison; no identity probe or evidence navigation."""
 from copy import deepcopy
 import hashlib
 import json
@@ -17,7 +16,6 @@ AUTH_FIELDS = frozenset({
 
 
 def update_auth_state(ctx, **changes):
-    """The Auth state writer. Copy mutable values; never log identity or secrets."""
     unknown = set(changes) - AUTH_FIELDS
     if unknown:
         raise ValueError(f'Undeclared Auth fields: {sorted(unknown)}')
@@ -39,7 +37,6 @@ def _nodes(rows):
 
 
 def _page_structure(rows):
-    """Ignore input values, countdown digits, focus and keyboard geometry."""
     return sorted((str(row.get('resource_id') or ''),
                    str(row.get('class') or row.get('class_name') or row.get('role') or ''),
                    bool(row.get('editable')),
@@ -52,7 +49,6 @@ def _dom_available(rows, contract):
 
 
 def remember_submit_frame(cursor, ctx, shot, *, writer=None):
-    """Keep only the current observation in memory; bind it after a real submit."""
     cursor.login_submit_frame_candidate = {
         'context_id': id(ctx), 'scope': scope(ctx),
         'turn': int(getattr(writer, 'turn', 0) or 0),
@@ -64,8 +60,6 @@ def remember_submit_frame(cursor, ctx, shot, *, writer=None):
 
 
 def bind_submit_frame(cursor, ctx, *, attempt_ref, writer=None):
-    # Invalidate the prior account fact when binding the actual submitted action.
-    # The later comparison must not overwrite a separate identity observation.
     from mino_nexus.navigation.login.state import mark_session_dirty
     mark_session_dirty(ctx, reason="login_submission_transition")
     candidate = getattr(cursor, 'login_submit_frame_candidate', None) or {}

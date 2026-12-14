@@ -1,4 +1,3 @@
-"""项目 / 应用 SQLite 存储；读取不回填归属或迁移环境。"""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -16,7 +15,6 @@ from mino_nexus.resources.project_env import (
 )
 
 
-
 def _now() -> int:
     return int(time.time())
 
@@ -27,13 +25,6 @@ def _owner_from(actor: dict[str, Any] | None) -> dict[str, str]:
     if not uid:
         raise ValueError("project_owner_required")
     return {"created_by": uid, "created_by_name": str(row.get("name") or row.get("username") or "").strip()}
-
-
-
-
-
-
-
 
 
 def _project_dict(row) -> dict[str, Any]:
@@ -286,7 +277,6 @@ def list_apps(project_id: str) -> list[dict[str, Any]]:
 
 
 def _public_repo_url(url: Any) -> str:
-    """去掉 URL 里可能带的用户名 / 令牌，只读展示用。"""
     from urllib.parse import urlsplit, urlunsplit
 
     text = str(url or "").strip()
@@ -300,7 +290,6 @@ def _public_repo_url(url: Any) -> str:
 
 
 def list_projects() -> list[dict[str, Any]]:
-    """项目首页列表：按项目查库，避免 _root 全表加载与按应用重复 count_cases。"""
     from collections import defaultdict
 
     from mino_nexus.core.database import session_scope
@@ -417,14 +406,12 @@ def get_app_detail(app_id: str) -> dict[str, Any]:
 
 
 def update_app_env(app_id: str, env: dict) -> dict[str, Any]:
-    """旧接口：把内容写进所属项目的 test 环境。"""
     app = require_app(app_id)
     pid = str(app.get("project_id") or "")
     project = require_project(pid)
     from mino_nexus.resources.project_env import validate_environment_write
     doc = normalize_stored_project_env(project.get("env") or default_project_env())
     validate_environment_write(doc)
-    # This legacy endpoint edits values only. Channel/platform changes use project env.
     if not isinstance(env, dict) or any(k in env for k in ("channels", "profiles", "environments")):
         raise ValueError("请使用项目环境入口修改渠道或环境结构")
     channels = {ch["id"]: ch for ch in doc["channels"]}
@@ -522,7 +509,6 @@ def find_test_account(
     project_id: str = "",
     app_id: str = "",
 ) -> dict[str, Any] | None:
-    """在项目号池里找被测产品的登录账号，不是 Mino 管理员。"""
     want_id = str(account_id or "").strip()
     want_ident = str(account_ident or "").strip()
     if not want_id and not want_ident:

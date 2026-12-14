@@ -1,4 +1,3 @@
-"""登录链末段：OTP 已齐后程序点「登录」，避免 LLM snap 空烧步数。"""
 from __future__ import annotations
 
 from mino_nexus.navigation.login.transition import update_auth_state
@@ -17,7 +16,6 @@ def _history_has(history: list[str], cap: str, status: str = "pass") -> bool:
     return any(needle in line for line in (history or []))
 
 
-# Web 英文发码按钮与中文文案统一识别（发码 tap 后处理复用同一套正则）
 SMS_SEND_TAP_RE = re.compile(
     r"发送验证码|重新发送|获取验证码|"
     r"(?:^|[^a-z])(Send(?:\s+(?:code|verification|otp))?|Get\s+code|Resend)(?:[^a-z]|$)",
@@ -53,7 +51,6 @@ def account_session_logged_in(ctx: Any | None) -> bool:
 
 
 def _sms_send_done(history: list[str], intents_done: set[str] | None) -> bool:
-    """发码成功意图或明确的程序发码回执；点击事件本身不证明请求被接受。"""
     done = set(intents_done or set())
     if "sms_send" in done:
         return True
@@ -136,7 +133,6 @@ def _submit_tap_line_matches(line: str, *, ctx: Any | None = None) -> bool:
 
 
 def _last_otp_fill_index(lines: list[str]) -> int:
-    """lines 中最后一次验证码 input_text(pass) 的下标，无则 -1。"""
     last = -1
     for i, line in enumerate(lines or []):
         if "input_text" not in line or "pass" not in line.lower():
@@ -151,7 +147,6 @@ def _last_otp_fill_index(lines: list[str]) -> int:
 
 
 def _final_login_submit_done(history: list[str], *, ctx: Any | None = None) -> bool:
-    """发码且填码之后是否已点过提交登录（与入口「点登录」区分：只看发码后的 tap）。"""
     after = _lines_after_sms_sent(history)
     if not after:
         return False
@@ -170,7 +165,6 @@ def login_flow_do_may_finish(
     history_lines: list[str],
     ctx: Any | None,
 ) -> tuple[bool, str]:
-    """「完成登录」类 do 步：意图齐了也不等于已登录，须 session=logged_in。"""
     if not instruction_requires_login_completion(instruction):
         return True, ""
     from mino_nexus.loop.observe.session_persist import effective_session_block, parse_session_value
@@ -196,7 +190,6 @@ def _otp_code_already_entered(
     intents_done: set[str] | None,
     cursor: Any | None = None,
 ) -> bool:
-    """发码之后验证码是否已填入（勿把发码前的「输入 11 字」手机号当成验证码）。"""
     if cursor is not None:
         try:
             from mino_nexus.loop.milestones import otp_fill_device_complete
@@ -218,7 +211,6 @@ def _otp_code_already_entered(
         m = re.search(r"输入\s*(\d+)\s*字", line)
         if m:
             n = int(m.group(1))
-            # 短信验证码通常 4–8 位；11 位是手机号输入摘要
             if 4 <= n <= 8:
                 return True
     if _history_sms_code_filled(after_sms):
@@ -236,7 +228,6 @@ def try_auto_otp_fill(
     history_lines: list[str],
     login_module_case: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """发码成功后程序 get_otp + 填入验证码，避免同屏重复 get_otp 触发熔断。"""
     if not instruction_allows_login_flow(instruction, login_module_case=login_module_case):
         return None
     if not otp_fetch_allowed(history_lines, intents_done, ctx):
@@ -286,7 +277,6 @@ def try_auto_otp_fill(
     if not code:
         return None
 
-    # 发码后 UI/短信通道略慢，稍等再填验证码框（仍在本 turn 程序链内，不走 LLM）
     if any("request_sms_code" in line and "pass" in line.lower() for line in (history_lines or [])[-6:]):
         import time
 
@@ -348,7 +338,6 @@ def try_auto_login_submit(
     history_lines: list[str],
     login_module_case: bool = False,
 ) -> Optional[dict[str, Any]]:
-    """发码/填码已完成且 instruction 含登录时，自动 tap 登录按钮。"""
     if not instruction_allows_login_flow(instruction, login_module_case=login_module_case):
         return None
     need = instruction_required_intents(instruction)
@@ -419,7 +408,6 @@ def try_auto_login_submit(
             "capability_id": "tap_element",
         }
     if hit is None:
-        # 避免误点「右上角登录」入口：优先提交钮（通常在表单下方）
         for node in nodes or []:
             blob = " ".join(
                 str(node.get(k) or "")
@@ -467,7 +455,6 @@ def run_login_otp_submit_chain(
     hierarchy_nodes: list[dict[str, Any]] | None,
     login_module_case: bool = False,
 ) -> list[dict[str, Any]]:
-    """发码后同一轮或下轮初：程序 get_otp → 填码 → 点登录。返回已执行的步骤摘要（供调用方写 history）。"""
     out: list[dict[str, Any]] = []
     otp = try_auto_otp_fill(
         proxy,
@@ -538,7 +525,6 @@ def otp_fetch_allowed(
             return False
     sent_at = float(getattr(ctx, "otp_sent_at", 0) or 0)
     if sent_at <= 0:
-        # 历史里的 Send / request_sms_code 已经证明发过。前置阶段点 Send 不会写入 sms_send 意图。
         from mino_nexus.loop.login_verification import record_verification_send
 
         record_verification_send(ctx)
@@ -557,7 +543,6 @@ def run_post_sms_login_pipeline(
     login_module_case: bool = False,
     retries: int = 2,
 ) -> list[dict[str, Any]]:
-    """发码后的下一轮：get_otp → 填验证码 → 点登录（须已真实发码且邮箱已填入）。"""
     if not otp_fetch_allowed(history_lines, intents_done, ctx):
         return []
     last: list[dict[str, Any]] = []

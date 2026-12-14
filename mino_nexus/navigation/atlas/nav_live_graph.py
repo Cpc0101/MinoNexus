@@ -1,4 +1,3 @@
-"""从采集实时合成导航图 + 轨迹；进入页面即最新，无需手点发布。"""
 from __future__ import annotations
 
 import re
@@ -74,7 +73,6 @@ def _append_edge(
 
 
 def _tab_parent_id(state_id: str) -> str:
-    """page.tab_我的.feed_grid → page.tab_我的"""
     parts = str(state_id or "").split(".")
     if len(parts) < 3 or not parts[1].startswith("tab_"):
         return ""
@@ -82,14 +80,12 @@ def _tab_parent_id(state_id: str) -> str:
 
 
 def augment_nav_connectivity(doc: dict[str, Any], ordered: list[dict[str, Any]]) -> dict[str, Any]:
-    """补全子页↔Tab 壳层、观测到的反向边，让路径规划可走通。"""
     out = dict(doc or {})
     states = list(out.get("states") or [])
     known = _state_ids(out)
     edges = list(out.get("edges") or [])
     seen = {_edge_key(e) for e in edges}
 
-    # 子页面 ↔ Tab 入口
     for sid in list(known):
         parent = _tab_parent_id(sid)
         if parent and parent in known:
@@ -111,7 +107,6 @@ def augment_nav_connectivity(doc: dict[str, Any], ordered: list[dict[str, Any]])
                 meta={"inferred": True, "reason": "tab_sub_back"},
             )
 
-    # 从采集序列提取观测转移（跳过同态重复）
     observed: Counter[tuple[str, str]] = Counter()
     last_sid = ""
     for turn in ordered or []:
@@ -133,7 +128,6 @@ def augment_nav_connectivity(doc: dict[str, Any], ordered: list[dict[str, Any]])
             dst=dst,
             meta={"observed": True, "count": count},
         )
-        # 仅观测到单向时，为路径规划补反向边（执行时仍优先正向）
         if (dst, src) not in observed:
             _append_edge(
                 edges,
@@ -150,7 +144,6 @@ def augment_nav_connectivity(doc: dict[str, Any], ordered: list[dict[str, Any]])
 
 
 def _resolve_orphan_state_id(sid: str, known: set[str]) -> str:
-    """把旧 localize id 映射到 Tab 合成后的 canonical 子页，避免重复节点。"""
     if sid in known:
         return sid
     if _ORPHAN_NOISE_RE.match(sid) or _LEGACY_KIND_SUFFIX_RE.match(sid):
@@ -168,7 +161,6 @@ def _resolve_orphan_state_id(sid: str, known: set[str]) -> str:
 
 
 def merge_localize_orphans(doc: dict[str, Any], ordered: list[dict[str, Any]]) -> dict[str, Any]:
-    """Tab 合成模式下不盲目追加 localize 孤儿页。"""
     out = dict(doc or {})
     meta0 = out.get("meta") if isinstance(out.get("meta"), dict) else {}
     if meta0.get("screen_atlas") or meta0.get("nav_source") == "screen_atlas":
@@ -238,7 +230,6 @@ def _turn_wireframe(turn: dict[str, Any], *, app_id: str = "") -> dict[str, Any]
 
 
 def _mark_nav_regions(wf: dict[str, Any], state_id: str, doc: dict[str, Any]) -> dict[str, Any]:
-    """可点击组件若文案/描述命中出边 target_page，标记跳转目标。"""
     from mino_nexus.navigation.atlas.nav_execute import execute_target_page
     regions = list(wf.get("regions") or [])
     if not regions or not state_id:
@@ -280,7 +271,6 @@ def _turn_context(turn: dict[str, Any]) -> dict[str, str]:
 
 
 def _collapse_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """连续相同屏态+包名只保留一段，附停留步数。"""
     out: list[dict[str, Any]] = []
     for step in steps:
         key = (
@@ -312,7 +302,6 @@ def filter_app_turns(
     *,
     scope: Any = None,
 ) -> list[dict[str, Any]]:
-    """去掉系统桌面 / 权限弹窗 / 非本 app 包名或站点 的采集帧。"""
     return [t for t in (ordered or []) if not is_system_screen(t, scope=scope)]
 
 
@@ -322,7 +311,6 @@ def sync_on_new_capture(
     project_id: str = "",
     updated_by: str = "capture",
 ) -> dict[str, Any]:
-    """每帧采集后增量合成并发布；失败不阻断跑批。"""
     if not str(app_id or "").strip():
         return {"ok": False, "reason": "app_id 为空"}
     try:
@@ -344,7 +332,6 @@ def sync_on_new_capture(
 
 
 def enrich_ui_logic_edges(doc: dict[str, Any]) -> dict[str, Any]:
-    """为边补充 UI 动作文案，供 Studio 逻辑图展示。"""
     out = dict(doc or {})
     labels = (out.get("meta") or {}).get("tab_bar", {}).get("labels") or {}
     edges = []
@@ -463,7 +450,6 @@ def _index_capture_wireframes(
     *,
     app_id: str = "",
 ) -> dict[str, dict[str, Any]]:
-    """按 localize / 结构 Tab 对齐索引线框样本（不用 hierarchy 全文子串匹配）。"""
     from mino_nexus.navigation.atlas.nav_synthesis import (
         _infer_tab_from_bottom_diff,
         assign_turn_tabs,
@@ -530,7 +516,6 @@ def attach_state_wireframes(
     *,
     app_id: str = "",
 ) -> dict[str, Any]:
-    """为每个 state 挂线框：优先精确匹配，其次父子 id。"""
     raw = _index_capture_wireframes(ordered, doc, app_id=app_id)
     state_ids = list(_state_ids(doc))
     out: dict[str, dict[str, Any]] = {}
@@ -578,7 +563,6 @@ def _overlay_label_from_turn(turn: dict[str, Any]) -> str:
 
 
 def augment_overlay_states(doc: dict[str, Any], ordered: list[dict[str, Any]]) -> dict[str, Any]:
-    """输入框/评论弹层 → dialog 状态 + 采集先后跳转边。"""
     out = dict(doc or {})
     states = list(out.get("states") or [])
     edges = list(out.get("edges") or [])
@@ -641,7 +625,6 @@ def augment_overlay_states(doc: dict[str, Any], ordered: list[dict[str, Any]]) -
 
 
 def build_trajectory(ordered: list[dict[str, Any]], doc: dict[str, Any]) -> dict[str, Any]:
-    """跨屏轨迹（仅 App 内）；架构页请用 FSM 逻辑图，不用本字段。"""
     ordered = filter_app_turns(ordered)
     known = _state_ids(doc)
     raw_steps: list[dict[str, Any]] = []
@@ -682,7 +665,6 @@ def build_trajectory(ordered: list[dict[str, Any]], doc: dict[str, Any]) -> dict
         if a and b and a != b
     ]
 
-    # 转移图节点：按屏态聚合（并行路线）
     node_hits: Counter[str] = Counter()
     for step in raw_steps:
         sid = str(step.get("localize_chosen") or "").strip()
@@ -720,7 +702,6 @@ def get_live_graph(
     updated_by: str = "",
     sync: bool = True,
 ) -> dict[str, Any]:
-    """合成最新图；sync=True 时尽力写入正式库（失败仍返回合成结果给 UI）。"""
     from mino_nexus.navigation.atlas.nav_target_scope import resolve_app_target_scope
 
     project_id = _resolve_project_id(app_id, project_id)
@@ -767,7 +748,6 @@ def get_live_graph(
         except Exception as exc:  # noqa: BLE001
             publish_error = str(exc)
 
-    # sync 会替换 doc，线框必须在最后写入，否则前端收到空 regions
     doc = enrich_ui_logic_edges(doc)
     wireframes = attach_state_wireframes(doc, ordered, app_id=app_id)
     meta = dict(doc.get("meta") or {})

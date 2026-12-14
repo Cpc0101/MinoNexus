@@ -1,8 +1,3 @@
-"""预编译交不出的步骤交给意图识别，再由解释器执行。
-
-预编译只产出它能确定的计划。能力没注册、渠道做不了、编译成跳过、
-一条可执行步骤都没有，都在这里选意图并派发，不把整条用例停掉。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -37,7 +32,6 @@ def handoff_milestone(text: str, *, milestone_id: str, reason: str) -> dict[str,
 
 
 def choose_intent_id(question: str, *, ctx: Any, phase: str = "") -> str:
-    """意图识别。模型无答案时用文本匹配，再落到通用导航，保证这一步还能执行。"""
     from mino_nexus.ai.intent_router import choose_intent
     from mino_nexus.knowledge.intent_graph import find_intent, intent_for_text
 
@@ -55,7 +49,6 @@ def choose_intent_id(question: str, *, ctx: Any, phase: str = "") -> str:
 
 
 def decision_for_gap(row: dict[str, Any], *, ctx: Any, phase: str = "") -> AgentDecision:
-    """选中意图后交给 run_flow_block，由事件解释器展开执行。"""
     question = question_of(row)
     intent_id = choose_intent_id(question, ctx=ctx, phase=phase)
     params = dict(row.get("params") or {})
@@ -74,7 +67,6 @@ def decision_for_gap(row: dict[str, Any], *, ctx: Any, phase: str = "") -> Agent
 
 
 def mark_gap(row: dict[str, Any], *, reason: str) -> None:
-    """把本应跳过的里程碑改成交给意图识别的待执行步骤。"""
     row["status"] = "pending"
     row["optional"] = False
     row["intent_handoff"] = True

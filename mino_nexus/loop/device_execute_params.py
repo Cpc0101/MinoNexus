@@ -1,4 +1,3 @@
-"""派单前按 UI 渠道补 EXECUTE params（仅 Web 改写；安卓原样返回）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -57,7 +56,6 @@ def web_tap_params_for_selector(
     *,
     hierarchy_nodes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Web 点击：hierarchy/VLM 补坐标，并标记 Scout 优先走视觉坐标。"""
     lab = str(label or "").strip()
     from mino_nexus.loop.tap_enrich import enrich_tap_params
 
@@ -68,7 +66,6 @@ def web_tap_params_for_selector(
 
 
 def enrich_web_tap_params(params: dict[str, Any], ctx: Any | None = None) -> dict[str, Any]:
-    """Web tap：看图缺坐标时不从层级补点。DOM 方案仍可按节点补。"""
     out = dict(params or {})
     out["web_coordinate_only"] = True
     out["tap_prefer_coordinates"] = True
@@ -129,7 +126,6 @@ def resolve_web_sms_code_tap_params(
     *,
     hierarchy_nodes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Web 验证码框坐标。已有点击落点时只返回该千分比，不再用 DOM 另算一个点。"""
     cached = getattr(ctx, "web_sms_code_tap_milli", None) if ctx is not None else None
     if isinstance(cached, (list, tuple)) and len(cached) >= 2:
         try:
@@ -171,7 +167,6 @@ def cache_web_sms_code_tap_from_ctx(
     *,
     hierarchy_nodes: list[dict[str, Any]] | None = None,
 ) -> None:
-    """点击落点已写入时保持不动。DOM 查找不能覆盖 visual_tap 的千分比。"""
     del hierarchy_nodes
     if ctx is None or _cached_sms_milli(ctx) is not None:
         return
@@ -268,7 +263,6 @@ def _cached_sms_milli(ctx: Any) -> tuple[int, int] | None:
 
 
 def _same_sent_point(ax: Any, ay: Any, bx: Any, by: Any, ctx: Any, *, tol_px: int = 40) -> bool:
-    """两个派单坐标都按视口换像素后再比，避免千分比和像素直接相减。"""
     from mino_nexus.contract.coords import milli_to_viewport_px
 
     w, h = _viewport_wh(ctx)
@@ -288,7 +282,6 @@ _SMS_FIELDS = ("sms_code", "验证码", "otp")
 
 
 def email_tap_lands_on_otp(ctx: Any | None, params: dict[str, Any] | None) -> bool:
-    """看图点下去的落点是不是验证码框。"""
     if ctx is None or not isinstance(params, dict):
         return False
     if params.get("x") is None or params.get("y") is None:
@@ -309,7 +302,6 @@ def email_tap_lands_on_otp(ctx: Any | None, params: dict[str, Any] | None) -> bo
 
 
 def _steer_email_off_otp(out: dict[str, Any], ctx: Any | None, field: str) -> dict[str, Any]:
-    """邮箱输入不要沿用落在验证码框上的点击。能找到邮箱框就改点那里。"""
     if ctx is None or field not in ("email", "login_email"):
         return out
     if out.get("x") is None or out.get("y") is None:
@@ -344,7 +336,6 @@ def _steer_email_off_otp(out: dict[str, Any], ctx: Any | None, field: str) -> di
 
 
 def enrich_web_input_text_params(params: dict[str, Any], ctx: Any | None = None) -> dict[str, Any]:
-    """Web 看图输入写入当前焦点，不补坐标。DOM 方案仍按节点定位。"""
     out = dict(params or {})
     from mino_nexus.action_space.scheme import execution_scheme as action_scheme
 
@@ -356,7 +347,6 @@ def enrich_web_input_text_params(params: dict[str, Any], ctx: Any | None = None)
     if out.pop("web_type_into_focus", None):
         cached = _cached_sms_milli(ctx) if field in _SMS_FIELDS else None
         if cached is not None:
-            # 沿用刚点中的验证码框千分比。Scout 按视口换一次像素，和那次点击同一落点。
             out["x"], out["y"] = cached
             out["web_coordinate_only"] = True
             out["tap_prefer_coordinates"] = True

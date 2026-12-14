@@ -1,6 +1,4 @@
-# !/usr/bin/env python
 # -*-coding:utf-8 -*-
-"""调度日志：每次大模型调用和流水线 Job 落盘，给设置页「调度」查看。"""
 from __future__ import annotations
 from mino_nexus.platform.identity import current_user_id
 
@@ -106,7 +104,6 @@ def source_from_trigger(trigger: str = "", source: str = "") -> str:
 
 
 def infer_call_meta(row: dict | None = None, *, output: Any = None, system_prompt: str = "") -> dict:
-    """从模型输出反推触发 / Job / 角色。执行线程没 bind 时用来补齐。"""
     blob = output if output is not None else (row or {}).get("output")
     parsed = blob if isinstance(blob, dict) else None
     if parsed is None:
@@ -256,7 +253,6 @@ def _as_inline_image(text: str) -> tuple[str, str] | None:
 
 
 def extract_media(value: Any, *, stem: str) -> tuple[Any, list[str]]:
-    """把 base64 / data URL 存成 /static/dispatch 文件，正文里改成短路径。"""
     images: list[str] = []
     n = 0
 

@@ -1,4 +1,3 @@
-"""技能读取的薄封装。正文在 prompts/skills。"""
 from __future__ import annotations
 
 import re

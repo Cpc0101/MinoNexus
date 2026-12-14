@@ -1,8 +1,3 @@
-"""Cross-platform local filesystem and cooperative user-process service adapter.
-
-No PID-based killing, privileged service installation, or additional listener port.
-A lifetime OS lock proves exit; stop requests are consumed by the native app.
-"""
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -15,14 +10,13 @@ def executable(path):
 
 def sync_directory(path):
     if os.name == 'nt':
-        return  # Windows flushes the file before atomic replace; directories cannot be fsynced.
+        return
     fd = os.open(path, os.O_RDONLY)
     try: os.fsync(fd)
     finally: os.close(fd)
 
 
 def _windows_lock(fd, *, shared, blocking):
-    """CRT LK_NBRLCK is exclusive too; use native shared byte-range locks."""
     import ctypes
     from ctypes import wintypes
     import msvcrt
@@ -41,10 +35,10 @@ def _windows_lock(fd, *, shared, blocking):
     kernel.UnlockFileEx.restype = wintypes.BOOL
     handle = msvcrt.get_osfhandle(fd)
     overlap = OVERLAPPED()
-    flags = 1 | (0 if shared else 2)  # FAIL_IMMEDIATELY, optional EXCLUSIVE_LOCK
+    flags = 1 | (0 if shared else 2)
     while not kernel.LockFileEx(handle, flags, 0, 1, 0, ctypes.byref(overlap)):
         error = ctypes.get_last_error()
-        if error != 33:  # ERROR_LOCK_VIOLATION; access errors are not contention.
+        if error != 33:
             raise ctypes.WinError(error)
         if not blocking:
             raise BlockingIOError('Lock is held')

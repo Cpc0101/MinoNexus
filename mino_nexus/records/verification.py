@@ -1,4 +1,3 @@
-"""Validate deterministic persisted checkpoint facts without trusting model conclusions."""
 from mino_nexus.models.session_event import SessionEvent
 from mino_nexus.core.stable_digest import digest
 from mino_nexus.contract.web_v5_contract import evaluate

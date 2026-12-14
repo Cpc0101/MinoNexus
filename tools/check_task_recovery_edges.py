@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable concurrency, project-provenance and activity-graph repair checks."""
 import os
 from pathlib import Path
 import sys

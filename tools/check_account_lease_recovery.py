@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable Nexus/Scout transport stub; no device or business database access."""
 import base64
 import hashlib
 import json

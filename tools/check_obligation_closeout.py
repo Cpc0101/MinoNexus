@@ -1,4 +1,3 @@
-"""Local-only end-to-end evidence and dependency gates in disposable state."""
 from copy import deepcopy
 import json
 import os
@@ -56,7 +55,6 @@ def main():
         index = {unit:{'text':{**source,'case_id':unit}} for unit in ['A','B']}
         full, view = transition(full, 'init', 'fixture-workflow', {'target_matrix': [{'case_ids': ['A','B'], 'app_id':'fixture-app', 'platform':'android', 'environment':'test', 'surface':'', 'build':''}], 'scope':'offline','source_read_id':'fixture-read',
             'source':full['source'],'expected_units':['A','B'],'case_sources':index}, AT)
-        # Legacy clause evidence is projected against the new canonical source index on reduction.
         full = receipt_state(full, {'A':'pass','B':'pass'})
         assert coverage(full)['testing_closed'] and coverage(full)['obligations']['counts']['pass'] == 2
         note = '通过：随便写全部通过'
@@ -85,7 +83,6 @@ def main():
         assert not coverage(full)['testing_closed']
         assert len(coverage(full)['obligations']['pending']) == 2
         assert full['reports'][-1] == report
-        # Two matrix instances on one device must not reduce to the first receipt.
         matrix = deepcopy(initial)
         doc = task('matrix-task', case_id='A')
         doc['workflow_binding']['workflow_id'] = matrix['workflow_id']

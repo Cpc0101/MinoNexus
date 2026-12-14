@@ -1,14 +1,8 @@
-"""先看 DOM 布局。这一步 DOM 执行不了，再降级到看图。
-
-入口不提供「看图优先」。历史用例里的 `visual` 归一成 `dom_preferred`。
-本轮先按层级做；层级不存在，或当前动作已经在 DOM 上执行失败，才改看截图。
-"""
 from __future__ import annotations
 from typing import Any
 
 DEFAULT_ACTION_SCHEME = "dom_preferred"
 
-# 仅用于读取历史数据；不再向外输出。
 LEGACY_SCHEMES = frozenset({"visual"})
 
 def normalize_action_scheme(value: Any) -> str:
@@ -25,7 +19,6 @@ def action_scheme(ctx: Any) -> str:
     return normalize_action_scheme(raw)
 
 def execution_scheme(ctx: Any) -> str:
-    """DOM 能做就走 DOM。已经降级的这一步才看图。"""
     if str(getattr(ctx, "observation_mode", "") or "") == "visual":
         return "visual"
     return "dom"
@@ -42,7 +35,6 @@ def _focus_milestone_id(cursor: Any) -> str:
     return ""
 
 def _visual_input_focus_active(ctx: Any, cursor: Any) -> bool:
-    """截图聚焦后的同一次输入沿用焦点；下个业务动作重新选择观察方式。"""
     if cursor is None or getattr(ctx, "focus_action_scheme", "") != "visual":
         return False
     from mino_nexus.runtime.cursor_state import read_state
@@ -87,7 +79,6 @@ def select_observation(ctx: Any, *, cursor: Any = None, writer: Any = None) -> s
     return ctx.observation_mode
 
 def use_visual_fallback(ctx: Any, *, reason: str, writer: Any = None) -> None:
-    """当前这一步 DOM 执行不了，改由看图定位。下一步能用 DOM 时再回到 DOM。"""
     ctx.observation_mode = "visual"
     ctx.observation_fallback_reason = reason
     ctx.observation_fallback_milestone = _focus_milestone_id(getattr(ctx, "_step_cursor", None))
@@ -97,7 +88,6 @@ def use_visual_fallback(ctx: Any, *, reason: str, writer: Any = None) -> None:
 
 
 def structure_target_nodes(capability_id: str, params: Any, ctx: Any) -> list[dict[str, Any]]:
-    """只认本轮唯一的结构锚点；input_text.text 是输入值，永远不是定位文案。"""
     from mino_nexus.action_space.locator_chain import build_chain, platform_of, resolve
 
     p = params if isinstance(params, dict) else {}

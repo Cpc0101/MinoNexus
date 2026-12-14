@@ -1,4 +1,3 @@
-"""Durable scheduling metadata; task and Scout records retain business truth."""
 from sqlalchemy import Column, Float, Integer, String
 
 from mino_nexus.core.database import Base

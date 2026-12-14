@@ -1,4 +1,3 @@
-"""Check the actual Uvicorn trust decision before the OAuth source limiter."""
 import asyncio
 from pathlib import Path
 import os

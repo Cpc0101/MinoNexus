@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Source discovery identity and pagination on a disposable Nexus database."""
 import os
 from pathlib import Path
 import sys

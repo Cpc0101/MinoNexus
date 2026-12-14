@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Kill a disposable Nexus callback process before and after the lease commit."""
 import os
 from pathlib import Path
 import subprocess
@@ -36,7 +35,6 @@ def callback(slot, aid, crash=None):
         return ok
 
     def before_commit(*_):
-        # claim_account_in_transaction has already flushed the lease and fences.
         os._exit(71)
 
     from contextlib import ExitStack
@@ -114,7 +112,7 @@ def main():
             assert {**base, f"account:{PROJECT}:first": 1} == committed["resource_epochs"]
             first = leases["first"]
             assert first["slot"] == "buyer" and not leases["spare"] and not leases["second"]
-            callback("buyer", "first")  # Cold restoration returns the committed identity without rewriting the lease.
+            callback("buyer", "first")
             recovered, leases = state()
             assert committed == recovered
             assert all(first[key] == leases["first"][key] for key in ("run_id", "session_id", "case_id", "slot", "sn"))

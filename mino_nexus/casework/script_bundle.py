@@ -1,4 +1,3 @@
-"""在仓库检出里定位一条用例的脚本（Workbench 查看 / 编辑用）。只认 tests/，不回退渠道文件。不参与执行。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -34,7 +33,6 @@ def _relative(checkout: Path, path: Path) -> str:
 
 
 def locate_case_script(checkout: Path, case_id: str, script_path: str = "") -> Path:
-    """一个 case_id 对应 tests/<需求ID>/<case_id>.py。渠道后缀文件直接拒绝。"""
     cid = str(case_id or "").strip()
     if not cid or cid in {".", ".."} or "/" in cid or "\\" in cid:
         raise ScriptPackError("用例没有可用的脚本文件名", "script_missing")

@@ -1,4 +1,3 @@
-"""Session Log Harness：Eval / Audit / Replay / Fork 投影与计划。"""
 from __future__ import annotations
 
 from typing import Any
@@ -65,7 +64,6 @@ def project_eval(
     *,
     expect: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Eval Harness：从 session log 聚合 benchmark 指标。"""
     sid = str(session_id or "").strip()
     if not sid:
         return None
@@ -138,7 +136,6 @@ def project_eval(
             c = str(cap or "").strip()
             if c:
                 checks[f"menu_has_{c}"] = bool(metrics["menu_caps"].get(c))
-        # §9 的门槛也能当断言用；指标为 None（没样本）时记 None 而不是 False —— 没测过不算不通过
         nav_metrics = metrics.get("nav") or {}
         for key, cmp_fn in (
             ("min_edge_success_rate", lambda got, want: got >= want),
@@ -155,7 +152,6 @@ def project_eval(
             except (TypeError, ValueError):
                 checks[key] = None
 
-    # NavFSM 指标（设计稿 §9）。没跑导航图的 session 这里全是 0 / None，不影响原有字段。
     from mino_nexus.navigation.atlas.nav_telemetry import aggregate_session
 
     metrics["nav"] = aggregate_session(sid, events=events)
@@ -167,7 +163,6 @@ def project_eval(
 
 
 def project_audit(session_id: str) -> dict[str, Any] | None:
-    """审计证据链：回答「为何 blocked/fail」。"""
     sid = str(session_id or "").strip()
     if not sid:
         return None
@@ -288,7 +283,6 @@ def build_replay_plan(
     *,
     up_to_turn: int | None = None,
 ) -> dict[str, Any] | None:
-    """Replay 计划：同样输入重跑（整案或验证到 turn N 的上下文）。"""
     sid = str(session_id or "").strip()
     if not sid:
         return None
@@ -325,7 +319,6 @@ def build_fork_plan(
     from_turn: int,
     overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Fork 计划：从 turn/end 之后切开，可换 provider / 策略继续。"""
     sid = str(session_id or "").strip()
     ft = max(1, int(from_turn or 1))
     meta = session_store.get_meta(sid)
@@ -376,7 +369,6 @@ def harvest_sessions(
     limit: int = 20,
     expect: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Benchmark harvest：批量 session → eval 指标。"""
     items, total = session_store.list_sessions(app_id=app_id, limit=max(1, min(100, limit)))
     rows: list[dict[str, Any]] = []
     for meta in items:
@@ -396,7 +388,6 @@ def harvest_sessions(
 
 
 def fork_state_from_plan(plan: dict[str, Any]) -> dict[str, Any]:
-    """fork 注入状态。"""
     hint = dict(plan.get("cursor_hint") or {})
     return {
         "parent_session_id": str(plan.get("parent_session_id") or ""),

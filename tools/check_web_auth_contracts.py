@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable SQLite contract smoke; no server, device or existing database."""
 from __future__ import annotations
 import copy
 import json
@@ -71,7 +70,7 @@ def check():
     from mino_nexus.resources import web_auth_snapshots as auth
     from mino_nexus.resources.credential_safety import sanitize_credentials
     database.Base.metadata.create_all(database.engine)
-    database._ready = True  # Empty fixture only; never run production bootstrap.
+    database._ready = True
     lease = {"run_id": "fixture", "case_id": "C1", "sn": "webfixture", "slot": "default",
              "expires_at": "2099-01-01T00:00:00+00:00"}
     with database.session_scope() as db:
@@ -93,7 +92,6 @@ def check():
         row = db.get(WebAuthSnapshot, s["scope_id"])
         assert row.credential.startswith("enc:v1:")
         assert "fixture-cookie-secret" not in row.credential
-    # New scope on the same account cannot borrow another environment/surface/origin.
     for field, different in (("env_surface", "web-other"), ("target_package", "https://other.test/")):
         other = copy.copy(ctx)
         setattr(other, field, different)
@@ -131,7 +129,6 @@ def check():
     with database.session_scope() as db:
         db.query(PoolAccount).filter_by(id="account-a").update({"lease": {**lease, "app_id": "foreign-app"}})
     rejected(lambda: auth.get(s, expected_lease=lease), "web_auth_account_scope_mismatch")
-    # Released or rebound accounts cannot read, save or invalidate credentials.
     with database.session_scope() as db:
         db.query(PoolAccount).filter_by(id="account-a").update({"lease": {}})
     rejected(lambda: auth.get(s, expected_lease=lease), "resource_account_missing")

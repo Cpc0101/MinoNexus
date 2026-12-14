@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Controlled writer exclusion at the background entry; disposable SQLite only."""
 from __future__ import annotations
 
 import json
@@ -30,7 +29,6 @@ def main():
         from mino_nexus.casework import run_store
         from mino_nexus.loop import case_exec
         from mino_nexus.platform.identity import execution_user
-        # Set the fixture timeout on each physical connection before warming the pool.
         event.listen(database.engine, 'connect', lambda c, _: c.execute('PRAGMA busy_timeout=150'))
         database.ensure_db()
         assert database.DB_PATH.parent.resolve() == Path(root).resolve()
@@ -43,8 +41,6 @@ def main():
             doc = dict(run_id=rid, owner_user_id='fixture-owner', status='queued', cases=[dict(case_id='fixture-case', execution_unit_id='fixture-unit', sn='', status='pending')], total=1,
                        resource_queue={'fixture-group': dict(state='waiting', sns=[''], queued_at=1,
                                                             deadline_at=1)}, sn='', sns=[])
-            # An expired queue exercises the real admission transaction and its
-            # commit, but cannot reserve or contact any device/Scout.
             with database.session_scope() as db:
                 db.add(AppRegressionRun(run_id=rid, owner_user_id='fixture-owner', status='queued', payload=doc))
             run_store._LIVE.clear()
@@ -93,7 +89,7 @@ def main():
             elif label == 'continuous':
                 assert len(failed) == 1 and result['status'] == 'queued', result
                 assert 'sqlite_code=5' in failed[0] and 'holder=unknown' in failed[0]
-                assert not result.get('error')  # Writer exclusion also prevents error persistence.
+                assert not result.get('error')
             else:
                 assert len(failed) == 1 and result['status'] not in {'running', 'queued'}, result
                 assert 'sqlite_code=5' in result['error'] and 'casework/run_schedule.py:' in result['error']
@@ -101,7 +97,6 @@ def main():
                 assert result['resource_queue']['fixture-group']['state'] == 'waiting'
             assert elapsed < 2, elapsed
             assert not unlocker.is_alive()
-            # Calling the same terminal task again is a no-op, not a replay.
             settled = len(attempts)
             if label != 'continuous':
                 case_exec._run_in_background(run_id=rid, package='', playbook={}, provider_id='')
@@ -115,7 +110,6 @@ def main():
         observer.drain()
         assert any(r['event'] == 'statement_error' for r in rows)
         assert 'fixture-owner' not in json.dumps(rows)
-        # Diagnostics are exception-local, not a last-writer or ContextVar cache.
         assert case_exec._worker_failure(ValueError('other')) == 'ValueError: other'
         unrelated = case_exec._worker_failure(sqlite3.OperationalError('PRIVATE_SQL_PARAMETER'))
         assert 'locations=unknown' in unrelated and 'PRIVATE' not in unrelated

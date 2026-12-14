@@ -1,4 +1,3 @@
-"""单步 LLM 注入与排查 trace（P0：瘦身 prompt，全量写入 session_events）。"""
 from __future__ import annotations
 
 import json
@@ -13,14 +12,12 @@ from mino_nexus.runtime.cursor_state import (  # noqa: F401
 
 
 def success_criteria_for_llm(cursor: Any) -> dict[str, Any]:
-    """注入 LLM 的唯一进度真源（与 cursor.success_criteria_state 一致）。"""
     from mino_nexus.loop.milestones import read_state
 
     return dict(read_state(cursor))
 
 
 def build_task_context_json(ctx: Any) -> dict[str, Any]:
-    """批次 / 设备渠道上下文（不含账号明细）。"""
     from mino_nexus.contract.execution.ui import ui_channel_from_ctx
 
     ch = ui_channel_from_ctx(ctx)
@@ -38,7 +35,6 @@ def build_task_context_json(ctx: Any) -> dict[str, Any]:
 
 
 def build_case_execution_context_json(cursor: Any, ctx: Any) -> dict[str, Any]:
-    """当前用例执行切片（步序、阶段文案、目标）。"""
     case_step, phase = step_scope_key(cursor)
     case = getattr(ctx, "case", None) if ctx is not None else None
     case_d = case if isinstance(case, dict) else {}
@@ -124,8 +120,6 @@ def history_block_scoped(
     if not lines:
         return "（本步本阶段尚无操作记录）"
     return "\n".join(lines[-limit:])
-
-
 
 
 def log_context_trace(

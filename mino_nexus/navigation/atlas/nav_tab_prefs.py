@@ -1,4 +1,3 @@
-"""Nav Tab 偏好：从 nav_fsm 配置读首页/完整底栏（数据在库，代码不写 App 文案白名单）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -37,7 +36,6 @@ def load_tab_bar_prefs(app_id: str) -> dict[str, Any]:
 
 
 def resolve_home_tab_label(app_id: str, tab_labels: list[str]) -> str:
-    """冷启动默认 Tab：优先库里的 home_tab_label，其次 anchor 若恰为某一 Tab 文案。"""
     labels = [str(t or "").strip() for t in tab_labels if str(t or "").strip()]
     if not labels:
         return ""
@@ -52,7 +50,6 @@ def resolve_home_tab_label(app_id: str, tab_labels: list[str]) -> str:
 
 
 def merge_configured_tab_labels(extracted: list[str], configured: list[str]) -> list[str]:
-    """采集只露出部分 Tab 文案时，用库里完整底栏顺序补全（如中间图标 Tab）。"""
     ex = [str(t or "").strip() for t in extracted if str(t or "").strip()]
     cfg = [str(t or "").strip() for t in configured if str(t or "").strip()]
     if len(cfg) < 2:

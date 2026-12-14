@@ -1,4 +1,3 @@
-"""v2.5 NavFSM 字段候选：审核前不写 `nav_fsm*`。"""
 from __future__ import annotations
 
 import json

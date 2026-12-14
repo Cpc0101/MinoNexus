@@ -1,11 +1,9 @@
-"""步级知识/文档检索：给计划器准备上下文块，不派设备动作。"""
 from __future__ import annotations
 
 from typing import Any
 
 
 def resolve_knowledge_scope(ctx) -> tuple[str, str]:
-    """跑批 scope：app_id + 所属 project_id（知识 app_ids 可写任一侧）。"""
     app_id = str(getattr(ctx, "app_id", "") or "").strip()
     project_id = str(getattr(ctx, "project_id", "") or "").strip()
     if not project_id and app_id:
@@ -30,7 +28,6 @@ def match_step_knowledge(
     hierarchy_text: str = "",
     limit: int = 3,
 ) -> list[dict[str, Any]]:
-    """本步知识检索。返回带 score / used 的命中行；scope 为空返回空。"""
     from mino_nexus.ai.knowledge_hint import (
         build_case_intent,
         build_knowledge_scene,
@@ -80,7 +77,7 @@ def match_step_knowledge(
             scene=scene,
             limit=limit,
         )
-    except Exception as exc:  # 检索失败不该拖垮跑批
+    except Exception as exc:
         _log_knowledge(error=f"{type(exc).__name__}: {exc}")
         return []
     rows = rank_for_intent(hits, case_intent=intent, limit=limit)
@@ -104,7 +101,6 @@ def match_step_docs(
     hierarchy_text: str = "",
     limit: int = 3,
 ) -> str:
-    """本步文档库 FTS 检索 → doc_context 块。无 app 或无文档时返回空串。"""
     from mino_nexus.ai.knowledge_hint import (
         build_case_intent,
         build_query,

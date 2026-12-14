@@ -1,4 +1,3 @@
-"""从前置 / 参数里提取账号标识（手机、邮箱），用于租号硬约束。"""
 from __future__ import annotations
 
 import re
@@ -16,7 +15,6 @@ def _norm_phone(raw: str) -> str:
 
 
 def extract_account_ident_hints(text: str) -> list[str]:
-    """去重后的标识片段（优先手机号、邮箱、账号：行）。"""
     pre = str(text or "")
     if not pre.strip():
         return []
@@ -64,7 +62,6 @@ _SCALAR_MATCH_KEYS = (
 
 
 def account_lease_match_blob(row: dict | None) -> str:
-    """前置/租号标识命中用的拼接文本：含手机邮箱、facet、tags 等；**不含 display_name**。"""
     r = row if isinstance(row, dict) else {}
     parts: list[str] = []
     for k in _SCALAR_MATCH_KEYS:

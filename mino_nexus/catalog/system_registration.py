@@ -1,4 +1,3 @@
-"""Current system declarations; only explicit built-in IDs call this registrar."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -22,8 +21,6 @@ def sync_system_capability(db: Any, *, cid: str, kind: str, title: str,
                            enabled=all(item.enabled for item in rows),
                            lifecycle="active", payload_json={})
         db.add(row)
-    # Do not delete duplicate records or their payloads. The declared kind is the
-    # sole runtime identity; other kinds are retained as inactive audit records.
     for item in rows:
         if item is not row:
             item.enabled = False
@@ -31,7 +28,6 @@ def sync_system_capability(db: Any, *, cid: str, kind: str, title: str,
     payload = dict(row.payload_json or {})
     implementations = payload.get("implementations")
     payload.update(deepcopy(fields))
-    # Configured execution bindings remain authoritative, including explicit [].
     if isinstance(implementations, list):
         payload["implementations"] = implementations
     payload.pop("parameters", None)

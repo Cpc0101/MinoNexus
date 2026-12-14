@@ -1,4 +1,3 @@
-"""One bounded outbound frame stream per accepted WebSocket."""
 from __future__ import annotations
 
 import asyncio
@@ -57,7 +56,6 @@ class FrameWriter:
                         async with self._lock:
                             await self._socket.close(code=code, reason=reason)
                 except Exception:
-                    # The transport may already be gone or ASGI may have closed it.
                     pass
 
             self._close_task = asyncio.create_task(close_frame())

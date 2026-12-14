@@ -1,4 +1,3 @@
-"""Read publication receipts from the original Scout; no failure bodies are persisted."""
 from urllib.parse import urlsplit
 from mino_nexus.casework import run_store
 from mino_nexus.resources import scout_record_store

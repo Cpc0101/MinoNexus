@@ -1,4 +1,3 @@
-"""Signed MCP routing identifiers; a session identifier is never a credential."""
 import re
 import secrets
 import time

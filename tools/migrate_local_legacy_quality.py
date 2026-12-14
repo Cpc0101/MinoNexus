@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Explicit stopped-installation migration; preserve complete legacy tables."""
 import argparse
 import hashlib
 import json
@@ -45,7 +44,6 @@ def migrate(path, *, apply=False):
               'legacy_tables_preserved':True, 'new_history_state':'legacy_imported', 'applied':False}
     if not apply:
         return result
-    # The service must be stopped; an independent clone is retained before any DDL.
     backup = path.with_name('mino.db.pre-legacy-quality.backup')
     if backup.exists():
         raise ValueError('backup_already_exists_review_original_operation')

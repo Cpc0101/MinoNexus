@@ -1,4 +1,3 @@
-"""Owner-authorized stop verification and isolation exit via Scout."""
 from __future__ import annotations
 
 import asyncio
@@ -8,7 +7,6 @@ from mino_nexus.records.write_state import protected, unresolved
 
 
 async def recover_stopped(task_id: str):
-    """Explicit owner-authorized recheck. Old generations recover only with retirement proof."""
     import uuid
     from mino_nexus.core import protocol as P
     from mino_nexus.platform.identity import require_user_id
@@ -22,8 +20,6 @@ async def recover_stopped(task_id: str):
         raise ValueError("task_not_found")
     retired: list[dict] = []
     if run_store.task_is_live(doc):
-        # A run whose Scout worker generation is retired can never report again.
-        # Without this the doc stays "running" forever and its leases never settle.
         retired, retired_reason = dead_run_reaper.retired_records(doc)
         if retired_reason == "records_terminal":
             return dead_run_reaper.settle_terminal(task_id)
@@ -40,8 +36,6 @@ async def recover_stopped(task_id: str):
                 return await asyncio.to_thread(reconcile_task_resources, task_id)
             raise ValueError("recovery_evidence_unsupported")
         return dead_run_reaper.finalize(task_id, retired)
-    # Scout record ledgers bind an attempt, not a legacy EXECUTE step.
-    # Resolve them through the sealed record/epoch audit; never invent action_ref.
     pending = unresolved(doc)
     ledger = doc.get("write_safety") or {}
     if pending and all(
@@ -74,7 +68,6 @@ async def recover_stopped(task_id: str):
         current_generation = str(getattr(node, "scout_process_generation", "") or "")
         from mino_nexus.resources.access_scope import is_physical_device
 
-        # 实体手机不归账号：换个账号的节点接手后仍能核对停止证据。
         owned = (node is not None and str(node.owner_user_id or "") == actor) or \
             is_physical_device(str(sn or ""))
         if node is None or not node.send or not owned or node.node_id != item.get("node_id") or not current_generation:
@@ -102,9 +95,6 @@ async def recover_stopped(task_id: str):
             live_node, _ = get_registry().resolve_inflight(sn)
             settled_ok = (not run_store.task_is_live(current)) or bool(retired)
             if valid and current and settled_ok and stored == item and live_node is node and node.scout_process_generation == current_generation:
-                # A stopped worker does not prove business data was reset. Record the
-                # baseline identity only; session invalidation and account-lease release
-                # commit together once every open action is ready.
                 from mino_nexus.casework.isolation_exit import baseline_mark
                 marked = baseline_mark(sn, str(current.get("package") or ""))
                 current["write_safety"][key] = {**item, "state": "isolated", "stop_confirmed": True,
@@ -130,12 +120,9 @@ async def recover_stopped(task_id: str):
         release_run_resource_holdings(current, run_id=task_id)
         if current.get("execution_mode") == "v5":
             for attempt in attempts - {"", task_id}:
-                release_run_lease(attempt, app_id=str(current.get("app_id") or ""))  # strict accounts lease per attempt
+                release_run_lease(attempt, app_id=str(current.get("app_id") or ""))
     if retired and current and not unresolved(current):
-        # Nothing left to prove: terminate the doc and hand device/account release
-        # to the normal settlement path instead of leaving a phantom "running" run.
         return dead_run_reaper.finalize(task_id, retired)
-    # Stop proof does not free the device. The screenshot baseline is the exit.
     return {"task_id": task_id, "actions": outcomes, "resource_isolated": protected(task_id),
             "business_result_unchanged": True, "baseline_required": baseline,
             "isolation_exit": {"committed": False, "blocked_reason": "baseline_recheck_required" if protected(task_id) else "",
@@ -143,7 +130,6 @@ async def recover_stopped(task_id: str):
 
 
 async def confirm_baseline(task_id: str):
-    """结束任务后拍一张当前画面，确认设备还能观察，再解除这台设备上的隔离。不改原任务结论。"""
     from mino_nexus.core.ids import prefixed
     from mino_nexus.loop.router_proxy import RouterProxy
     from mino_nexus.platform.identity import require_user_id

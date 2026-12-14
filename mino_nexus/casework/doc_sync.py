@@ -1,6 +1,3 @@
-"""Compatibility entrypoints; external document reading belongs to native skills."""
-
-
 def list_due_feishu_sources(*, limit=5):
     return []
 

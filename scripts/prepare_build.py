@@ -1,4 +1,3 @@
-"""Write release identity for a Nexus wheel without pulling any other repository."""
 from __future__ import annotations
 
 import json

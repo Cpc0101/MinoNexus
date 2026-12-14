@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""In-process task wait transport, durable notification races and cleanup."""
 import asyncio
 import json
 import os
@@ -190,7 +189,6 @@ async def run():
     credential = store.create_mcp_token(owner, "Async wait fixture")["token"]
     other_credential = store.create_mcp_token(outsider, "Foreign wait fixture")["token"]
     browser = auth_store.login(username="asyncwaitowner", password=passwd)["token"]
-    # Make the ordinary in-process read credential available before concurrent calls.
     store.ensure_assistant_token(owner)
     store.ensure_assistant_token(outsider)
     with execution_user(owner):
@@ -261,7 +259,6 @@ async def run():
             pending = asyncio.create_task(client.get(wait_url("legacy-writer"), headers=http_headers,
                         params={"after_version": old, "timeout_sec": 3}))
             await until(lambda: signals._active == 1)
-            # A writer without a notification, leaving the previous cache entry untouched.
             with session_scope() as db:
                 row = db.get(AppRegressionRun, "legacy-writer")
                 row.status = "done"

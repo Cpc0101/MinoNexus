@@ -1,4 +1,3 @@
-"""Immutable quality assets use canonical JSON hashes and UTC timestamps."""
 import hashlib
 import json
 from datetime import datetime, timezone

@@ -1,4 +1,3 @@
-"""Installed release identity, fixed for the lifetime of this process."""
 from __future__ import annotations
 import json
 import os
@@ -23,7 +22,6 @@ def initialize_instance_id() -> str:
                 stream.flush()
                 os.fsync(stream.fileno())
             try:
-                # Publish a complete file without replacing another initializer's ID.
                 os.link(temporary, path)
             except FileExistsError:
                 pass
@@ -35,7 +33,6 @@ def initialize_instance_id() -> str:
 def instance_id() -> str:
     from mino_nexus.core.paths import data_dir
     path = data_dir() / "instance-id"
-    # Requests only read; startup must initialize the persistent identity first.
     value = path.read_text().strip()
     return str(uuid.UUID(value))
 

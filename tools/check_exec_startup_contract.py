@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable startup handshake smoke; no cloud calls, real tasks or devices."""
 from __future__ import annotations
 
 import json
@@ -24,7 +23,7 @@ def main():
         from mino_nexus.assistant import agent_tasks as tasks
         from mino_nexus.assistant.agent_task_runtime import tracked_mcp, tracked_tool, bound
         from mino_nexus.platform.llm.repo import load_all, list_assistant_tools
-        load_all()  # Parse and validate the production catalog, not a hand-built YAML fixture.
+        load_all()
         spec = next(item for item in list_assistant_tools() if item['id'] == 'agent.task.start')
         assert 'include_readiness' in spec['params_schema']['properties']
         assert 'board_url' in spec['description']
@@ -57,11 +56,9 @@ def main():
             assert not protocol['startup_is_completion']
             assert not protocol['execution_authorized'] and not protocol['automatic_resume']
             assert task['presentation']['workflows'] == []
-            # Bound debug_case_execute still requires a locked workflow (not blocked by startup_delivered).
             rejected = dispatch('fixture-owner', 'debug_case_execute', {'agent_task_id': task['task_id']})
             assert rejected['isError'] and not calls, rejected
             assert json.loads(rejected['content'][0]['text'])['reason_code'] == 'case_source_not_locked'
-            # Optional startup_delivered=True remains backward-compatible and recorded.
             declared = tasks.mutate('fixture-owner', task['task_id'], 'event', {
                 'event_id': 'fixture-startup', 'startup_delivered': True,
                 'summary': 'Displayed ' + task['board_url'], 'phase': 'preparation',
@@ -74,7 +71,6 @@ def main():
                 'verify_current_workflow_binding_then_authorized_next_action'
             assert declared['reported_status'] == 'running' and not declared['finished_at']
             assert declared['presentation']['workflows'] == []
-            # Read-only views do not mutate event/revision state or grant authorization.
             reread = tasks.get('fixture-owner', task['task_id'])
             assert reread['revision'] == declared['revision']
             assert not reread['startup_protocol']['execution_authorized']
@@ -120,7 +116,6 @@ def main():
                 assert 'report' in str(error).lower() or 'unfinished' in str(error).lower(), error
             else:
                 raise AssertionError('Unfinished workflow incorrectly completed')
-            # Large history is optional startup discovery, not a fatal lifecycle event.
             for index in range(80):
                 tasks.create('fixture-owner', 'history-' + str(index), '界' * 400,
                     scope='界' * 1900, environment='界' * 1900,

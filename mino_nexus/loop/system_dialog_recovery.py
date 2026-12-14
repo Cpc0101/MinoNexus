@@ -1,4 +1,3 @@
-"""系统权限弹窗统一处理（AOSP / MIUI / 厂商变体）。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -116,14 +115,13 @@ def try_proactive_system_permission(
     target_package: str = "",
     turn_seq: int = 0,
 ) -> Optional[dict[str, Any]]:
-    """无 recovery rule 上下文时，由逻辑块宏主动处理系统权限挡屏。"""
     if router is None:
         return None
     from mino_nexus.core.protocol import EventStatus
     from mino_nexus.loop.recovery import _dispatch as recovery_dispatch
     from mino_nexus.loop.recovery_permission import pick_permission_tap_for_grant
 
-    _ = target_package  # 与 recovery unified 一致，包名由 ctx / router 携带
+    _ = target_package
 
     nodes = list(getattr(ctx, "nav_hierarchy_nodes", None) or [])
     vlm = getattr(ctx, "nav_vlm_hierarchy", None)

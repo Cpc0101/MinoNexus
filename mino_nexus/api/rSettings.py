@@ -1,4 +1,3 @@
-"""设置：发信、模型 Key、角色目录、集成插件、调用记录。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -737,7 +736,6 @@ def backfill_knowledge_situations(
     limit: int = 8,
     _sess: dict = Depends(current_session),
 ):
-    """给缺情境指纹的已审核知识补 LLM 情境卡（需配置 provider）。"""
     from mino_nexus.knowledge.knowledge_situation import backfill_situations
 
     try:
@@ -823,7 +821,6 @@ def put_case_import_settings_route(body: CaseImportSettingsBody, _sess: dict = D
 
 @router.get("/case-resource-key/registry")
 def get_case_resource_key_registry(app_id: str = "", _sess: dict = Depends(current_session)):
-    """用例密钥登记簿。用例正文不再编译，键层只来自资源目录与导航键。"""
     from mino_nexus.navigation.atlas.nav_key_refs import default_block_key_ref, default_screen_key_ref
     from mino_nexus.resources.case_resource_key_catalog import catalog_payload
 

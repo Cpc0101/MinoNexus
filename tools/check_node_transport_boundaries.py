@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable socket, registry projection and SQLite connection-boundary checks."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -200,14 +199,12 @@ async def check_result_disposition(*, duplicate):
         result = json.dumps(P.dumps(P.Envelope(type=P.MsgType.RESULT, msg_id="response", ts="",
             reply_to=sent.msg_id, payload=P.Result(run_id="original", step_idx=5, status=P.EventStatus.PASS))))
         if duplicate:
-            # No event-loop yield between identical frames and request cleanup.
             await conn.on_text(result)
             await conn.on_text(result)
             assert (await pending).status == P.EventStatus.PASS
             await asyncio.gather(*conn._late_tasks)
             persist.assert_not_called()
         else:
-            # Only the connection's clock advances; the in-process wire timeout still fires normally.
             clock[0] += 1000.
             assert await pending is None
             await conn.on_text(result)
@@ -248,8 +245,6 @@ async def check_pending_heartbeats():
 
     with patch.object(nodes, "get_registry", return_value=registry):
         c, live = connection("coalescefixture")
-        # No loop yield until the whole burst is received; the registered
-        # connection's actual dispatcher and SQLite projection run afterwards.
         with patch.object(nodes, "MAX_PENDING_HEARTBEAT_DEVICES", 2):
             await send(c, live, [device("device-A")], busy=True)
             await send(c, live, [device("device-B")])

@@ -1,4 +1,3 @@
-"""用例脚本与项目级前置/后置的读写。真源表 case_scripts。"""
 from __future__ import annotations
 
 import hashlib
@@ -88,7 +87,6 @@ def scripts_by_platform(project_id: str, case_id: str = "") -> dict[str, dict[st
 
 
 def load_bundle(project_id: str, case_id: str, platform: str = "") -> dict[str, str]:
-    """执行时取出这一端的脚本。该端没有正文时，用未分端的那一份。"""
     legacy_case = get_scripts(project_id, case_id)
     legacy_project = get_scripts(project_id, "")
     plat = str(platform or "").strip().lower()
@@ -209,7 +207,6 @@ def save_platform_scripts(
 
 
 def attach(case: dict[str, Any]) -> dict[str, Any]:
-    """把脚本附到用例读模型上，供详情接口返回。"""
     pid = str(case.get("project_id") or "")
     cid = str(case.get("case_id") or "")
     scripts = get_scripts(pid, cid)

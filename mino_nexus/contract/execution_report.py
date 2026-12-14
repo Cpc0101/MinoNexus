@@ -1,4 +1,3 @@
-"""Pure task projection: execution units, expectations and assertions never mix."""
 from __future__ import annotations
 from datetime import datetime
 from typing import Any
@@ -82,7 +81,6 @@ def bucket(cases, doc=None):
             out['fully_judged'] += state in {'passed', 'failed'} and judged(case, doc or {})
         else:
             out['fully_judged'] += state in {'passed', 'failed'}
-        # execution_started is a DEVICE WRITE receipt, not proof the script ran.
         if case.get("case_body_started") is True or not case.get("execution_contract") and (case.get("started_at") or case.get("status") == "running" or (case.get("assertions") or {}).get("total", 0) > 0):
             out["executed"] += 1
         elif case.get("execution_contract") and case.get("case_body_started") is False or case.get("status") in {"pending", "queued", "accepted"} or case.get("execution_started") == "no" and (case.get("failure_stage") in {"admission", "preflight"} or case.get("status") in {"skipped", "skip", "cancelled"}):
@@ -153,7 +151,6 @@ def task_report(doc):
 
 
 def refresh_task_statistics(doc: dict[str, Any]) -> dict[str, Any]:
-    """Update only derived counters on the supplied working copy before storage or rendering."""
     cases = [c for c in (doc.get("cases") or []) if isinstance(c, dict)]
     report = task_report(doc)
     doc["statistics"] = report

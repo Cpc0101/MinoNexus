@@ -1,4 +1,3 @@
-"""Local credential provisioning and bounded health_contract_v1 verification."""
 from __future__ import annotations
 import argparse
 import json
@@ -24,7 +23,6 @@ def main(argv=None):
         if not args.data_dir.strip():
             ap.error("empty data root")
         target = Path(args.output).expanduser().resolve()
-        # Reserve output before creating a credential; never overwrite a secret.
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             os.environ["MINO_NEXUS_DEV_DATA_DIR" if not getattr(sys, "frozen", False) else "MINO_NEXUS_DATA_DIR"] = str(Path(args.data_dir).expanduser().resolve())

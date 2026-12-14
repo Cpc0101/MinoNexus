@@ -1,4 +1,3 @@
-"""把定位链解析成可下发的 AgentDecision。miss 只记账，不判失败。"""
 from __future__ import annotations
 
 from typing import Any, Optional

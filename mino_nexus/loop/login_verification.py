@@ -1,7 +1,3 @@
-"""登录发码/取码：按 UiChannel × login.kind 区分规则与文案。
-
-发送验证码由当前登录块的 tap_element 点击发送控件完成；Web 邮箱场景点击 Send 发邮件验证码。
-"""
 from __future__ import annotations
 
 import time
@@ -12,15 +8,11 @@ from mino_nexus.resources.otp_resolve import is_web_email_login, login_kind_for_
 
 
 def record_verification_send(ctx: Any) -> None:
-    """发码成功（tap_element 或 Web Send tap）时写入，供 Gmail get_otp 等使用。"""
     if ctx is not None:
         ctx.otp_sent_at = time.time()
 
 
-
-
 def verification_send_required_message(ctx: Any | None) -> str:
-    """守卫拦截 get_otp / 填码前的说明。"""
     ch = ui_channel_from_ctx(ctx) if ctx is not None else UiChannel.ANDROID
     kind = login_kind_for_ctx(ctx)
     if ch == UiChannel.WEB and kind == "email":
@@ -38,7 +30,6 @@ def verification_send_required_message(ctx: Any | None) -> str:
 
 
 def otp_not_sent_executor_summary(ctx: Any | None) -> str:
-    """get_otp 在 otp_sent_at 未置位时的 fail summary。"""
     ch = ui_channel_from_ctx(ctx) if ctx is not None else UiChannel.ANDROID
     kind = login_kind_for_ctx(ctx)
     if ch == UiChannel.WEB and kind == "email":
@@ -58,7 +49,6 @@ def compile_verification_send_menu_hint(
     has_tap_element: bool = False,
     ui_channel: str = "android_hierarchy",
 ) -> str:
-    """凭证已填且屏上仍有发送控件时，按渠道×登录方式注入菜单提示。"""
     brief = str(accounts_brief or "").strip()
     if not brief or "未租" in brief or brief.startswith("（未租"):
         return ""

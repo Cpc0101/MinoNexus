@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""只读架构体检。
-
-统计 MinoNexus 的 import 方向（**含函数内 import**）、模块级环、状态散落程度。
-不改任何业务代码，不连数据库，不跑 pytest。
-
-用法：
-    python3 tools/arch_report.py               # 文本报告
-    python3 tools/arch_report.py --json        # JSON
-    python3 tools/arch_report.py --check       # 有违规时退出码 1
-    python3 tools/arch_report.py --top 40      # fan-in 前 N
-
-扫描模块和函数内的静态导入，向上依赖严格按 UPWARD_BASELINE 核对。
-"""
 from __future__ import annotations
 
 import argparse
@@ -25,49 +12,31 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(ROOT, "mino_nexus")
 
-# 目标分层（ring 越小越底层）。尚未迁移的旧包名单独标注，不参与强制校验。
 LAYER = {
-    # 0：地基。只互相依赖，不依赖任何业务概念
     "core": 0,
     "contract": 0,
     "models": 0,
-    # 1：事件与账本
     "records": 1,
-    # 2：身份、凭证、节点、集成插件
     "platform": 2,
-    # 3：资源（设备 / 账号 / 项目 / 设计稿 / 文档库）
     "resources": 3,
-    # 4：能力目录
     "catalog": 4,
-    # 5：知识（政策 / 文档 / 意图面）
     "knowledge": 5,
-    # 6：运行时（RunContext / 菜单 / 会话闸门）
     "runtime": 6,
-    # 7：导航（图谱 / 几何 / 登录链 / 控件定位）
     "navigation": 7,
-    # 8：动作空间与智能
     "action_space": 8,
     "ai": 8,
-    # 9：用例工作台
     "casework": 9,
-    # 10：助手（对话 / 工作区协作 / 连接器）
     "assistant": 10,
-    # 11：执行循环
     "loop": 11,
-    # 12：HTTP 与实时通道
     "api": 12,
-    # 13：装配根
     "<root>": 13,
-    # 非代码目录
     "prompts": -1,
 }
 
-# 旧包名 → 新名。services/websocket/semantic/routers 已解散（2026-10-22），现在没有别名了。
 LEGACY: dict[str, str] = {}
 
-# 存量反向依赖精确到源模块、目标模块和次数。拆掉调用时同步删除相应额度。
 UPWARD_BASELINE = {
-    ("assistant.assistant_tools", "app"): 1,  # 未绑定进程内 ASGI app 时的回退
+    ("assistant.assistant_tools", "app"): 1,
 }
 
 
@@ -95,7 +64,6 @@ def _targets(node: ast.Import | ast.ImportFrom, module: str) -> list[str]:
 
 
 def _dst_pkg(dep: str, modules: dict) -> str:
-    # app/cli/startup 是装配根模块，不是未声明分层的包。
     if dep in modules:
         return modules[dep]["pkg"]
     head = dep.removeprefix("mino_nexus.").split(".")[0]
@@ -200,14 +168,12 @@ def violations(data: dict) -> list[dict]:
 
 
 def cycles(data: dict) -> list[list[str]]:
-    """Tarjan SCC on module graph（模块级，只看 mino_nexus 内部边）。"""
     mods = data["modules"]
     graph: dict[str, list[str]] = {}
     for mod, info in mods.items():
         graph[mod] = []
     for mod, info in mods.items():
         for dep in info["deps"]:
-            # dep 可能是包或模块；能精确匹配就加边
             if dep in mods and dep != mod:
                 graph[mod].append(dep)
     index: dict[str, int] = {}
@@ -247,11 +213,6 @@ def cycles(data: dict) -> list[list[str]]:
 
 
 def package_cycles(data: dict, *, collapse_base: bool = False) -> list[list[str]]:
-    """包级 SCC：跨包环才是"无法单独理解一个包"的原因。包内环单独看。
-
-    collapse_base=True 时把 ring 0（core/contract/models）并成一个 `ring0` 节点：
-    底座内部互相 import 是允许的（R1），不该在"包级环"里记成环。
-    """
     def name(pkg: str) -> str:
         if collapse_base and LAYER.get(pkg) == 0:
             return "ring0(core+contract+models)"

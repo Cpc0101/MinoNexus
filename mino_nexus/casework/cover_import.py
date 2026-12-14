@@ -1,4 +1,3 @@
-"""把外部用例表格解析成草稿行。表头/列映射由用户指定，服务端不猜测。"""
 from __future__ import annotations
 
 import csv
@@ -109,7 +108,6 @@ def parse_table_rows(
     skip_rows: list[int] | None = None,
     column_map: dict[str, int],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """按用户指定的表头行、跳过行、列映射解析。合并单元格保持为空，不填充。"""
     grid = normalize_table(table)
     if not grid:
         raise ValueError("表格是空的")

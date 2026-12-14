@@ -1,4 +1,3 @@
-"""Bounded Scout business index; no arbitrary event data in summaries."""
 from __future__ import annotations
 
 ATTRIBUTIONS = {"", "automation", "source_mismatch", "suspected_product", "blocked", "unknown"}
@@ -71,7 +70,6 @@ def normalize_test_report(raw):
 
 
 def validate_report_summary(summary, payload):
-    """Validate the report against this attempt, never a different execution."""
     from mino_nexus.contract.execution_report import timestamp
     for key in ("started_at", "finished_at"):
         value = summary.get(key)

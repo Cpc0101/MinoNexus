@@ -1,4 +1,3 @@
-"""Audited equivalent sheet output, independent of the immutable input lock."""
 from copy import deepcopy
 import re
 

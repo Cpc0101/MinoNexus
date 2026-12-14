@@ -1,4 +1,3 @@
-"""登录态写入 RunContext，校验阶段可读（不依赖当轮是否重跑 inspect-session）。"""
 from __future__ import annotations
 
 from mino_nexus.navigation.login.transition import update_auth_state
@@ -15,7 +14,6 @@ _LOGIN_EXPECT_RE = re.compile(r"登录成功|已登录|logged.?in|用户名称|�
 
 
 def stamp_session_observation(ctx: Any, row: dict[str, Any] | None, *, form_left: bool | None = None) -> dict[str, Any] | None:
-    """inspect-session 成功后写入 ctx.session_fact / task_session。"""
     if not isinstance(row, dict) or not row.get("ok"):
         return
     from mino_nexus.navigation.login.evidence import record
@@ -52,7 +50,6 @@ def stamp_session_observation(ctx: Any, row: dict[str, Any] | None, *, form_left
 from mino_nexus.resources.session.view import execution_context_session_line  # noqa: F401
 
 def _strip_stacked_session_block(block: str) -> str:
-    """历史 bug：run_context 行与 inspect 行用 | 叠在一起；保留 inspect 段。"""
     raw = str(block or "").strip()
     if " | " not in raw:
         return raw
@@ -68,7 +65,6 @@ def _strip_stacked_session_block(block: str) -> str:
 
 
 def effective_session_block(ctx: Any, slot_block: str = "") -> str:
-    """单条 session 结论：优先当轮 inspect-session 槽，不与 run_context 叠句。"""
     block = _strip_stacked_session_block(str(slot_block or "").strip())
     fact = dict(getattr(ctx, "session_fact", None) or {})
     if bool(getattr(ctx, "session_dirty", False)):
@@ -107,7 +103,6 @@ def effective_session_block(ctx: Any, slot_block: str = "") -> str:
 
 
 def assert_session_context(ctx: Any, *, instruction: str = "", expected: str = "") -> str:
-    """校验步骤若涉及登录态，附上运行上下文里的 session 结论。"""
     blob = f"{instruction}\n{expected}"
     from mino_nexus.runtime.session_gate import required_session
 

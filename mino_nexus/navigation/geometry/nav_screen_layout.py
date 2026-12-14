@@ -1,4 +1,3 @@
-"""屏面边界与线框布局：hierarchy 与 VLM 并行产出，按比例坐标。"""
 from __future__ import annotations
 
 import re
@@ -33,7 +32,6 @@ def screen_size(nodes: list[dict[str, Any]]) -> tuple[int, int]:
     return w or 1080, h or 1920
 
 
-# 屏面内容区默认下沿（归一化 y）。0.88 会把底栏上方约 10% 正文误裁进 chrome 带。
 DEFAULT_CONTENT_BOTTOM = 0.96
 
 
@@ -59,7 +57,6 @@ def _drop_band_regions(
     y_min: float,
     y_max: float,
 ) -> list[dict[str, Any]]:
-    """丢弃纵坐标落在带内的 region（用于去掉系统状态栏，不参与预览/聚类展示）。"""
     kept: list[dict[str, Any]] = []
     for r in regions:
         rect = r.get("rect") if isinstance(r.get("rect"), dict) else {}
@@ -83,7 +80,6 @@ def _merge_band_regions(
     y_min: float,
     y_max: float,
 ) -> list[dict[str, Any]]:
-    """把底栏带内细碎节点收成一条 FrameLayout（顶栏已改为直接丢弃）。"""
     kept: list[dict[str, Any]] = []
     band_rects: list[dict[str, float]] = []
     for r in regions:
@@ -125,7 +121,6 @@ def _merge_band_regions(
 
 
 def collapse_system_chrome_regions(wf: dict[str, Any]) -> dict[str, Any]:
-    """顶栏系统状态区从线框中剔除；底栏 Tab 仍合并保留可点分区。"""
     out = dict(wf or {})
     chrome = sanitize_chrome(out.get("chrome"))
     top = float(chrome.get("top") or 0.06)
@@ -217,7 +212,6 @@ def _button_items(
     *,
     max_text_len: int = 16,
 ) -> list[tuple[int, int, int, int, str]]:
-    """(x1, y1, x2, y2, text) 可点击短文案控件。"""
     out: list[tuple[int, int, int, int, str]] = []
     for node in nodes or []:
         if not _is_clickable_button(node):
@@ -298,7 +292,6 @@ def find_bottom_horizontal_tab_row(
     *,
     max_text_len: int = 16,
 ) -> list[str]:
-    """最底部水平 Tab 行：同 y 带 + 左右分布，不用屏幕百分比。"""
     items = _button_items(nodes, max_text_len=max_text_len)
     if len(items) < 2:
         return []
@@ -310,14 +303,12 @@ def find_bottom_horizontal_tab_row(
             horizontal_rows.append(cluster)
     if not horizontal_rows:
         return []
-    # 优先 content_bottom 以下的行；否则取最底水平行
     below = [row for row in horizontal_rows if row and row[0][1] >= content_bottom]
     chosen = max(below or horizontal_rows, key=lambda row: max(r[3] for r in row))
     return [row[4] for row in sorted(chosen, key=lambda r: r[0])]
 
 
 def is_modal_button_stack(nodes: list[dict[str, Any]]) -> bool:
-    """竖排模态按钮（权限弹窗等）：同列叠放，且不是最底水平 Tab 行。"""
     items = _button_items(nodes)
     if len(items) < 2:
         return False
@@ -343,7 +334,6 @@ def is_modal_button_stack(nodes: list[dict[str, Any]]) -> bool:
 
 
 def infer_tab_bar_band(nodes: list[dict[str, Any]]) -> dict[str, Any]:
-    """底栏 Tab 带像素范围：hierarchy chrome rid 或最底水平行。"""
     bands = infer_content_bands(nodes)
     sw = int(bands.get("screen_w") or 0)
     sh = int(bands.get("screen_h") or 0)
@@ -355,7 +345,6 @@ def infer_tab_bar_band(nodes: list[dict[str, Any]]) -> dict[str, Any]:
         band_top = min(row[1] for row in row_items)
         band_bottom = max(row[3] for row in row_items)
         source = "horizontal_row"
-        # content_bottom 常切在 Tab 中线，不能用它把真正的底栏行抬走。
         if band_top < int(sh * 0.72):
             band_top = max(content_bottom, int(sh * 0.84))
             band_bottom = sh
@@ -414,7 +403,6 @@ def wireframe_from_hierarchy(
     *,
     bands: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """hierarchy 每个节点单独一块，不合并、不截断、不按尺寸过滤。"""
     b = bands or infer_content_bands(nodes)
     sw = int(b.get("screen_w") or 1080)
     sh = int(b.get("screen_h") or 1920)
@@ -504,7 +492,6 @@ def stack_layout_regions(
     hierarchy: dict[str, Any] | None,
     vision: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
-    """hierarchy + vision 原样拼接，不去重、不合并。"""
     out: list[dict[str, Any]] = []
     out.extend(list((hierarchy or {}).get("regions") or []))
     out.extend(list((vision or {}).get("regions") or []))

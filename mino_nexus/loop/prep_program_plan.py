@@ -1,4 +1,3 @@
-"""历史前置计划的读取与状态兼容；Nexus 不再从 Claim 生成设备计划。"""
 from __future__ import annotations
 
 import json
@@ -14,14 +13,6 @@ from mino_nexus.loop.milestones import (
     write_state,
     _sync_scope,
 )
-
-
-
-
-
-
-
-
 
 
 def milestones_from_prep_program(plan: dict[str, Any]) -> list[dict[str, Any]]:
@@ -70,7 +61,6 @@ def milestones_from_prep_program(plan: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def sync_prep_internal_milestones(cursor: Any, ctx: Any) -> bool:
-    """已满足的 internal / 前置 ctx 标记 → 自动 pass 对应子里程碑。"""
     _, phase = step_scope_key(cursor)
     if phase != "prep":
         return False
@@ -130,12 +120,10 @@ def seed_prep_milestones_from_claim(
     *,
     writer: Any = None,
 ) -> dict[str, Any] | None:
-    """Nexus no longer generates device preparation plans from claims."""
     raise RuntimeError("nexus_preparation_planning_removed")
 
 
 def prep_program_plan_json(cursor: Any, case: dict[str, Any] | None, ctx: Any) -> str:
-    """Read a captured plan only; never compile one on demand."""
     plan = getattr(cursor, "prep_program_plan", None)
     if not isinstance(plan, dict):
         raise RuntimeError("nexus_preparation_planning_removed")
@@ -143,7 +131,6 @@ def prep_program_plan_json(cursor: Any, case: dict[str, Any] | None, ctx: Any) -
 
 
 def schedule_prep_reauthentication(cursor: Any, ctx: Any, pending: dict[str, Any], *, writer: Any = None) -> bool:
-    """Bounded, app-configured logout navigation; the original identity hook stays pending."""
     from mino_nexus.navigation.login.evidence import EVIDENCE_MAX_AGE_SEC, scope
     from mino_nexus.navigation.login.bookkeeping import policy_for_context, submitted_account_enabled, submission_current
 
@@ -216,7 +203,6 @@ def finish_prep_reauthentication(cursor: Any) -> None:
 
 
 def schedule_prep_session_navigation(cursor: Any, ctx: Any, pending: dict[str, Any], *, writer: Any = None) -> bool:
-    """Keep the original prep check pending while observing its configured location."""
     import math
     import time
     from mino_nexus.navigation.login.evidence import EVIDENCE_MAX_AGE_SEC, scope

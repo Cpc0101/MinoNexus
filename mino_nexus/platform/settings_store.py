@@ -1,4 +1,3 @@
-"""SMTP 与模型 Key。落 settings 表。"""
 from __future__ import annotations
 
 import re
@@ -357,7 +356,6 @@ def save_ai_provider(provider_id: str, payload: dict[str, Any], user_id: str | N
                 raise ValueError("单价须为非负有限数字")
             row[field] = {k: v for k, v in price.items() if v is not None}
     if any(k in payload for k in ("api_key", "clear_key", "model", "base_url", "sdk_provider", "model_parameters", "embedding_model")):
-        # 编辑配置使上次验证失效。不能把旧模型的成功状态挂到新模型上。
         row.pop("_validation", None)
     if "enabled" in payload:
         row["enabled"] = bool(payload.get("enabled"))
@@ -387,7 +385,7 @@ def record_ai_validation(provider_id: str, fingerprint: str, result: dict, user_
     ai = _ai_root(user_id)
     current = get_ai_provider_credentials(provider_id, user_id)
     if config_fingerprint(current) != fingerprint:
-        return False  # 验证期间配置已变化，拒绝写回旧结果
+        return False
     row = ai.get(provider_id) if isinstance(ai.get(provider_id), dict) else {}
     row["_validation"] = result
     ai[provider_id] = row
@@ -412,7 +410,6 @@ def save_ai_usage(payload: dict[str, Any], user_id: str | None = None) -> dict[s
 
 
 def get_ai_provider_credentials(provider_id: str | None = None, user_id: str | None = None) -> dict[str, Any]:
-    """给 LLM 调用层用，含明文 key，不要回给前端。"""
     from mino_nexus.platform.identity import require_user_id
     uid = require_user_id(user_id)
     ai = _ai_root(uid)
@@ -540,11 +537,6 @@ def save_openhands_settings(api_url: str) -> dict[str, Any]:
     return get_openhands_settings()
 
 
-
-
-
-
-
 def _require_user_id(user_id: str) -> str:
     uid = str(user_id or "").strip()
     if not uid or not _USER_ID_RE.fullmatch(uid):
@@ -562,7 +554,6 @@ def _public_knowledge_jobs(raw, *, user_id: str) -> dict:
 
 
 def get_knowledge_job_settings(user_id: str = "", **_ignored) -> dict:
-    """沉淀/机审开关。按 Nexus 登录用户隔离，不是 DUT 号池账号。"""
     uid = _require_user_id(user_id)
     users = _root().get("knowledge_job_users")
     row = users.get(uid) if isinstance(users, dict) else {}

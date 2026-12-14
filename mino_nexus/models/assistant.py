@@ -1,7 +1,3 @@
-"""V4 社交助手：身份绑定、助手档案、调用轨迹、订阅、MCP token。
-
-调用轨迹保留限长并按字段脱敏的轮次正文，用于请求复盘；Scout 保留渠道消息真源。
-"""
 from __future__ import annotations
 
 from sqlalchemy import JSON, Boolean, Column, Integer, String, Text, UniqueConstraint
@@ -10,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class ImIdentity(Base):
-    """IM 账号 → Nexus 用户。一个用户可绑多个渠道，共用同一个助手。"""
 
     __tablename__ = "im_identities"
     __table_args__ = (UniqueConstraint("channel", "tenant", "sender_id", name="uq_im_identity"),)
@@ -32,7 +27,6 @@ class ImBindCode(Base):
 
 
 class AssistantProfile(Base):
-    """每个用户一个助手。project_id 预留：以后按项目拆助手时不用迁表。"""
 
     __tablename__ = "assistant_profiles"
 
@@ -88,7 +82,7 @@ class AssistantMcpToken(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(String, index=True, nullable=False)
     name = Column(String, default="")
-    kind = Column(String, default="mcp")  # mcp：用户给外部 Agent；assistant：IM 绑定时签发，Nexus 自己代用户调路由
+    kind = Column(String, default="mcp")
     prefix = Column(String, default="")
     token_hash = Column(String, unique=True, index=True, nullable=False)
     created_at = Column(Integer, default=0)
@@ -97,7 +91,6 @@ class AssistantMcpToken(Base):
 
 
 class ImRouteIdentity(Base):
-    """验证了节点/机器人实例的路由；历史 im_identities 不参与在线执行。"""
     __tablename__ = "im_route_identities"
     __table_args__ = (UniqueConstraint("channel", "instance_id", "tenant", "sender_id", name="uq_im_route_identity"),)
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -112,7 +105,6 @@ class ImRouteIdentity(Base):
 
 
 class ImInboundClaim(Base):
-    """所有有效回调（包括绑定指令）先原子抢占，避免并发/重放重复执行。"""
     __tablename__ = "im_inbound_claims"
     key = Column(String, primary_key=True)
     owner_user_id = Column(String, index=True, nullable=False)

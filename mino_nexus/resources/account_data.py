@@ -1,4 +1,3 @@
-"""Advisory object references. No inventory verification or recovery decisions."""
 from __future__ import annotations
 
 import json

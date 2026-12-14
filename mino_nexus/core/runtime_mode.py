@@ -1,4 +1,3 @@
-"""Runtime selection independent of Python packaging (no data-directory side effects)."""
 import os
 import sys
 

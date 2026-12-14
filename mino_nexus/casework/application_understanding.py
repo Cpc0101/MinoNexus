@@ -1,4 +1,3 @@
-"""Human-reviewed additions to existing NavFSM states; never a second page catalog."""
 from copy import deepcopy
 import uuid
 
@@ -43,7 +42,6 @@ def _state(db, app_id, version, state_id):
 
 
 def _publish_capture_pages(project_id, app_id):
-    """导航图还没有页面时，用采集合成并写入同一份 nav_fsm。"""
     from mino_nexus.navigation.atlas import nav_fsm_store as store
 
     raw = store.read_raw(app_id)
@@ -55,7 +53,6 @@ def _publish_capture_pages(project_id, app_id):
 
 
 def _page_anchors(meta: dict) -> list[str]:
-    """这一页采集到的稳定文案。页面身份仍是骨架指纹，这些文字只是该页上的内容。"""
     seen: list[str] = []
     for key in ("chrome_texts", "name_samples", "aliases"):
         for raw in meta.get(key) or []:
@@ -92,7 +89,6 @@ def pages(project_id, app_id):
                     continue
                 sem = analyze_clause(str(meta.get('display_name') or ''))
                 page_source = str(meta.get('page_source') or '')
-                # 旧 case_flow 长句即使还没物理清理，也不再把动作句当页面展示。
                 if page_source == 'case_flow' and (not sem.page_label or sem.role in ('assertion', 'flow')):
                     continue
                 label = sem.page_label if page_source == 'case_flow' and sem.page_label else (meta.get('display_name') or row.state_id)
@@ -100,7 +96,6 @@ def pages(project_id, app_id):
                 status = str(meta.get('semantic_status') or '')
                 if not status:
                     status = 'provisional' if page_source == 'case_flow' else 'captured'
-                # Candidates and private session references are only visible to their author.
                 records = [deepcopy(r) for r in meta.get('knowledge_reviews', []) if r.get('owner_user_id') == actor]
                 for r in records:
                     r['stale'] = r.get('base_digest') != base_digest(state_view(row))
@@ -117,15 +112,12 @@ def pages(project_id, app_id):
 
 
 def case_refs(project_id, app_id, state_id):
-    """某一页的用例引用：进入/操作/断言，按用例和步骤返回。"""
     with session_scope() as db:
         scope(db, project_id, app_id)
         state = db.query(NavFsmState).filter_by(state_id=str(state_id or '')).one_or_none()
         meta = (state.meta or {}) if state is not None else {}
         label = str(meta.get('display_name') or '')
         query = db.query(NavCasePageRef).filter_by(project_id=project_id, app_id=app_id)
-        # 同页面的多个业务状态共用一个页面短名；引用按页面聚合，
-        # 不强迫前端为一个页面状态重复请求。
         if label:
             query = query.filter(NavCasePageRef.page_label == label)
         else:
@@ -246,7 +238,6 @@ def decide(project_id, app_id, state_id, review_id, body):
 
 
 def apply_reviewed(fsm, *, platform, build):
-    """Unknown versions get no overlay; never mutate a published graph or prior run."""
     result = deepcopy(fsm)
     if not result or not platform or not build:
         return result
@@ -310,7 +301,6 @@ def impact(project_id, app_id, state_id, *, version='v1', review_id=''):
 
 
 def revalidate(project_id, app_id, state_id, body):
-    """Compatibility entry point for the retired compilation service."""
     raise ValueError("case_compilation_removed")
 
 

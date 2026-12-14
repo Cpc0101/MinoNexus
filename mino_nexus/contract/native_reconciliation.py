@@ -1,4 +1,3 @@
-"""Pure identity bridge for retained, pre-native spreadsheet write receipts."""
 from mino_nexus.core.stable_digest import digest
 
 

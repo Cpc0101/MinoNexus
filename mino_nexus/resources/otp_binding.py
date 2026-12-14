@@ -1,4 +1,3 @@
-"""Fixed Gmail child contract for get_otp; never a model-selectable plugin API."""
 from contextvars import ContextVar
 import math
 import time

@@ -1,4 +1,3 @@
-"""接码 / 登录凭证：按 env_profile × env_surface 解析 effective secrets。"""
 from __future__ import annotations
 
 from typing import Any
@@ -21,7 +20,6 @@ def resolve_effective_secrets(
     env_surface: str = "",
     app_id: str = "",
 ) -> dict[str, Any]:
-    """登录策略优先。未命中时再用 channel_secrets[surface][env]，最后是环境默认。"""
     doc = env_doc if isinstance(env_doc, dict) else {}
     env_key = str(env_profile or "test").strip() or "test"
     policy = matching_login_policy(doc, app_id)
@@ -42,7 +40,6 @@ def resolve_effective_secrets(
 
 
 def _inbox_from_scout(*, plugin_user_id: str = "", node_id: str = "", sn: str = "") -> str:
-    """Only the authenticated owner's configured, live execution node is eligible."""
     from mino_nexus.platform.identity import require_user_id
     from mino_nexus.resources.node_registry import get_registry
     from mino_nexus.resources.execution_dependencies import plugin_fact
@@ -102,7 +99,6 @@ def login_mode_from_secrets(secrets: dict | None) -> str:
 
 
 def login_allows_auto_provision(secrets: dict | None) -> bool:
-    """Only login.mode=auto may create accounts implicitly."""
     return login_mode_from_secrets(secrets) == "auto"
 
 
@@ -124,7 +120,6 @@ def filter_accounts_for_login_kind(
     if k not in ("phone", "email"):
         return list(rows or [])
     matched = [r for r in (rows or []) if account_row_matches_login_kind(r, k)]
-    # 禁止回退：email 登录不能租到仅手机号的行，否则程序链静默失败、模型狂点 Email。
     return matched
 
 
@@ -136,7 +131,6 @@ def format_run_credential_hint(
     app_id: str = "",
     plugin_user_id: str = "",
 ) -> str:
-    """跑批注入 history：与 project_env 登录/接码配置一致，避免模型走错手机/邮箱分支。"""
     doc = env_doc if isinstance(env_doc, dict) else {}
     secrets = resolve_effective_secrets(
         doc,
@@ -180,7 +174,6 @@ def format_run_credential_hint(
 
 
 def otp_context(ctx: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """(env_doc, effective_secrets, otp_slot) — 失败时返回空 dict。"""
     try:
         from mino_nexus.resources import project_store as ps
         from mino_nexus.resources.otp_resolve import resolve_effective_secrets

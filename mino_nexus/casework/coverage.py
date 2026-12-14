@@ -1,16 +1,3 @@
-"""覆盖度新口径：业务意图闭合率（主分母）+ 事件×渠道可达性。
-
-旧口径把「事件能不能被点到」当覆盖率，导致 FSM/逻辑块和业务意图被漏掉。
-新口径（docs/架构/V8/覆盖度与架构优化-20261024.md §2）：
-
-1. **主分母是需求点（业务意图）**：一个点至少有一条用例在最近一次跑批中通过，
-   才算闭合；能力缺口/守卫误拦不改变分母，只改变归因。
-2. **事件×渠道可达性**只回答「这个事件在这个渠道上有没有实现」，不是覆盖率本身；
-   渠道包含 android/ios/web/mac/win/linux 与 api/rpc/websocket/db。
-3. **FSM / 逻辑块**以业务意图粒度进入覆盖，不做随机事件组合。
-
-纯读：不触发跑批、不写库。
-"""
 from __future__ import annotations
 
 from typing import Any, Iterable
@@ -68,7 +55,6 @@ def _last_results(app_id: str, case_ids: list[str]) -> dict[str, dict[str, Any]]
 
 
 def intent_coverage(project_id: str, app_id: str = "") -> dict[str, Any]:
-    """业务意图闭合率：分母是需求点，分子是最近一次跑批通过的用例覆盖到的点。"""
     cases = _app_cases(project_id, app_id)
     results = _last_results(app_id, [str(c.get("case_id") or "") for c in cases])
     points: dict[str, dict[str, Any]] = {}
@@ -181,7 +167,6 @@ def _ui_channels() -> list[str]:
 
 
 def event_channel_matrix(project_id: str, app_id: str = "") -> dict[str, Any]:
-    """事件×渠道可达性：静态判断（目录 + 平台声明），不伪装成真机验证。"""
     from mino_nexus.catalog.registry import get_capability
 
     cases = _app_cases(project_id, app_id)

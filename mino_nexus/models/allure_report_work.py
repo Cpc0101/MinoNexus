@@ -1,4 +1,3 @@
-"""Durable Allure work coordinates. Artifact bytes stay on Scout."""
 from sqlalchemy import Column, Float, Integer, JSON, String
 
 from mino_nexus.core.database import Base

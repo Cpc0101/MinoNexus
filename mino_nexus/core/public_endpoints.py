@@ -1,4 +1,3 @@
-"""Configured public endpoints; bind addresses are never deployment defaults."""
 from __future__ import annotations
 
 import ipaddress

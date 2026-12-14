@@ -1,21 +1,9 @@
-"""意图图：业务意图节点 + 策略边 + 可执行块/事件。
-
-规划口径（docs/架构/V8/覆盖度与架构优化-20261024.md §3）：
-
-- **意图节点**是目标态（如 ``auth.login``），带域和状态；
-- **策略边**读项目配置的候选通道，失败换下一条，全部失败才判意图失败；
-- **事件展开**把选中的边展开为事件序列，走同一个事件解释器。
-
-本模块只做图与映射（纯数据），不调模型、不碰设备。判断由
-``mino_nexus.ai.intent_router``（Jev/Laya 的替代：现有 LLM/VLM）完成。
-"""
 from __future__ import annotations
 
 from typing import Any, Iterable
 
 SCHEMA = "mino.intent_graph.v1"
 
-# 公共意图骨架：global 块是骨架，不是完整模型；App 私有块按 app_id 追加。
 DOMAINS: tuple[dict[str, Any], ...] = (
     {
         "id": "auth",
@@ -28,8 +16,6 @@ DOMAINS: tuple[dict[str, Any], ...] = (
                 "reverse": "auth.logout",
                 "triggers": ("prep", "do", "recover"),
                 "channels": ("phone", "email", "third_party"),
-                # 登录顺序不再散落在守卫里：意图边携带这些守卫作为兜底元数据，
-                # 主路径由 fb.global.login 块按 edge 顺序展开（规划 §6）。
                 "guards": ("block_repeat_get_otp_when_ready", "require_sms_send_before_otp",
                            "block_repeat_email_tab", "require_otp_before_login_tap"),
             },
@@ -124,7 +110,6 @@ for _domain in DOMAINS:
         if bid:
             _BY_BLOCK[bid] = row["id"]
 
-# 兼容旧块 id / 别名：旧覆盖叙事里的 login 变体归到同一意图。
 _BLOCK_ALIASES: dict[str, str] = {
     "fb.global.login.email_web": "auth.login",
     "login_email": "auth.login",
@@ -175,7 +160,6 @@ def _private_intents(app_id: str, project_id: str = "") -> list[dict[str, Any]]:
             "origin": str(row.get("block_origin") or ""),
             "description": str(row.get("description") or ""),
             "triggers": ("prep", "do", "recover"),
-            # 块→用例反查：私有块不是孤儿，能直接看到由哪些用例沉淀、被引用多少次。
             "case_ids": list((metrics.get(bid) or {}).get("case_ids") or []),
             "case_count": len((metrics.get(bid) or {}).get("case_ids") or []),
             "executions": int((metrics.get(bid) or {}).get("executions") or 0),
@@ -203,7 +187,6 @@ def find_intent(intent_id: str, *, app_id: str = "", project_id: str = "") -> di
 
 
 def intent_for_block(block_id: str, *, app_id: str = "", project_id: str = "") -> dict[str, Any] | None:
-    """块 → 意图。旧块 id 通过别名归一，不要求调用方记住历史。"""
     bid = str(block_id or "").strip()
     if not bid:
         return None
@@ -211,7 +194,6 @@ def intent_for_block(block_id: str, *, app_id: str = "", project_id: str = "") -
         return find_intent(_BLOCK_ALIASES[bid], app_id=app_id)
     if bid in _BY_BLOCK:
         return find_intent(_BY_BLOCK[bid], app_id=app_id)
-    # 私有块：任何非 global 命中都算 App 私有意图。
     for row in _private_intents(app_id, project_id):
         if row.get("block_id") == bid:
             return row
@@ -219,7 +201,6 @@ def intent_for_block(block_id: str, *, app_id: str = "", project_id: str = "") -
 
 
 def intent_options(*, domain: str = "", app_id: str = "", project_id: str = "", limit: int = 20) -> list[dict[str, Any]]:
-    """给模型的选择项。单次 ≤20，大类先两级分流（先域再意图）。"""
     dom = str(domain or "").strip()
     rows = [row for row in intents(app_id=app_id, project_id=project_id) if not dom or row.get("domain") == dom]
     out = [
@@ -236,7 +217,6 @@ def intent_options(*, domain: str = "", app_id: str = "", project_id: str = "", 
 
 
 def edges_for(intent_id: str, *, app_id: str = "") -> list[dict[str, Any]]:
-    """策略边：happy / fallback / reverse。渠道顺序由节点声明，失败换下一条。"""
     node = find_intent(intent_id, app_id=app_id)
     if not node:
         return []
@@ -263,11 +243,6 @@ def edges_for(intent_id: str, *, app_id: str = "") -> list[dict[str, Any]]:
 
 
 def guards_for_intent(intent_id: str, *, app_id: str = "") -> tuple[str, ...]:
-    """意图边上的守卫是执行期的唯一声明源。
-
-    守卫挂在 ``auth.login.happy`` 这类边上，而不是散落在 loop 的 if/elif 里。
-    执行器只消费这里返回的顺序，新增/删除守卫不需要再改执行分支。
-    """
     out: list[str] = []
     for edge in edges_for(intent_id, app_id=app_id):
         for name in edge.get("guards") or ():
@@ -278,7 +253,6 @@ def guards_for_intent(intent_id: str, *, app_id: str = "") -> tuple[str, ...]:
 
 
 def guards_for_block(block_id: str, *, app_id: str = "", project_id: str = "") -> tuple[str, ...]:
-    """块 → 意图 → 边守卫；块没有对应意图时返回空，不猜默认值。"""
     node = intent_for_block(block_id, app_id=app_id, project_id=project_id)
     if not node:
         return ()
@@ -286,10 +260,6 @@ def guards_for_block(block_id: str, *, app_id: str = "", project_id: str = "") -
 
 
 def intent_for_text(text: str, *, app_id: str = "") -> dict[str, Any] | None:
-    """文本 → 业务意图：先按目录 keywords 做最长匹配，不调模型。
-
-    这一步让业务意图闭合率有真实分母；LLM/VLM 只在文本匹配不到时兜底。
-    """
     raw = str(text or "").strip()
     if not raw:
         return None
@@ -303,7 +273,6 @@ def intent_for_text(text: str, *, app_id: str = "") -> dict[str, Any] | None:
 
 
 def annotate_step(step: dict[str, Any], *, app_id: str = "", index: int = 0) -> dict[str, Any]:
-    """给编译产物的一步补意图标注；只补字段，不改事件。"""
     out = dict(step or {})
     if out.get("intent_id"):
         return out
@@ -334,7 +303,6 @@ def annotate_step(step: dict[str, Any], *, app_id: str = "", index: int = 0) -> 
 
 def build_case_graph(steps: Iterable[dict[str, Any]], *, app_id: str = "",
                      case_id: str = "", case_step: int = 0) -> dict[str, Any]:
-    """按用例步骤生成意图图切片：节点、边、入口与覆盖目标。"""
     nodes: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, Any]] = []
     annotated: list[dict[str, Any]] = []
@@ -375,7 +343,6 @@ def build_case_graph(steps: Iterable[dict[str, Any]], *, app_id: str = "",
 
 
 def validate(graph: dict[str, Any], *, app_id: str = "") -> list[dict[str, Any]]:
-    """引用可达校验：只报图中真正引用、但解析不到步骤的块。"""
     from mino_nexus.catalog.flow_block_seed import verify_referenced_blocks
 
     refs = [str(n.get("block_id") or "") for n in graph.get("nodes") or [] if n.get("block_id")]

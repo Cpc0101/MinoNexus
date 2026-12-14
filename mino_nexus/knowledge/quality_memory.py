@@ -1,4 +1,3 @@
-"""Reviewed, versioned project memory; execution observations are not test oracles."""
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
@@ -21,7 +20,6 @@ MEMORY_REVIEW_BYTES = 4 * 1024
 
 
 def _check_json_size(value, limit, code):
-    # Match SQLAlchemy's default SQLite JSON serializer, including Unicode escapes.
     if len(json.dumps(value, allow_nan=False).encode('utf-8')) > limit:
         raise ValueError(code)
 

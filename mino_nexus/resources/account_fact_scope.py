@@ -1,4 +1,3 @@
-"""Confirmed observations are scoped overlays; manual pool facts stay independent."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 import time
@@ -33,7 +32,6 @@ def overlay(db, project_id, account_id, facets, *, scope=None):
     for row in rows:
         if any((row.evidence_context or {}).get(key) != scope[key] for key in ("app_id", "platform", "build")):
             continue
-        # A later manual correction invalidates the observation's baseline.
         if any(facets.get(key, "unknown") != (row.before or {}).get(key, "unknown") for key in row.proposed):
             continue
         expires_at = (row.decision or {}).get("expires_at", 0)
@@ -46,7 +44,6 @@ def overlay(db, project_id, account_id, facets, *, scope=None):
         for key, value in row.proposed.items():
             latest[key] = (value, expires_at)
     for key, (value, expires_at) in latest.items():
-        # Expiration of a newer correction must not resurrect an older observation.
         if expires_at > time.time():
             result[key] = value
     return result

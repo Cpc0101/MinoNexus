@@ -1,4 +1,3 @@
-"""Exact, conditional and learned account prerequisites for formal script units."""
 from datetime import datetime, timezone
 import re
 import time
@@ -147,7 +146,6 @@ def bundle_head(doc, entry):
 
 
 def older_bundle(db, project, wanted, run_id, unit_id):
-    """Return the requested accounts with a still-live predecessor on any device."""
     from mino_nexus.models.run import AppRegressionRun
     own = db.get(AppRegressionRun, run_id)
     own_doc = (own.payload or {}) if own is not None and unit_id else {}
@@ -196,7 +194,6 @@ def account_gate(db, doc, case):
     if fence and fence.state != "released":
         if fence.state == "isolated" or fence.expires_at <= time.time():
             return "account_isolated"
-        # The only owned reservation this check can reuse is this exact unit.
         if (fence.run_id, fence.execution_unit_id, fence.attempt_id) != (
                 doc["run_id"], case.get("execution_unit_id"), lease.get("admission_attempt_id")):
             return "account_occupied"
@@ -207,7 +204,6 @@ def account_gate(db, doc, case):
 
 
 def plan_account_slots(db, doc, case, *, respect_queue=True):
-    """Find a complete distinct assignment; write nothing until all slots can be claimed."""
     fixed = case.get("admission_account_slots") or {}
     candidates = {slot: [aid] for slot, aid in fixed.items()}
     candidates.update(_conditional_candidates(db, doc, case))
@@ -280,7 +276,6 @@ def group_account_wait(db, doc, sns):
 
 
 def claim_predeclared(doc, case, request, target, *, db=None, field_defs=None, assigned=None):
-    """Use the normal atomic PoolAccount + ExecutionResource allocation."""
     from mino_nexus.resources import project_store
     from mino_nexus.resources.accounts.pool_templates import merged_pool_field_defs
     from mino_nexus.resources.pool_account_store import try_claim_account_lease
@@ -311,7 +306,7 @@ def claim_predeclared(doc, case, request, target, *, db=None, field_defs=None, a
             request["blocked_slot"] = slot
             return False, claim_failure_code("declared_account_unavailable")
         if db is not None:
-            db.flush()  # The next slot must see this attempt's staged device and domain epochs.
+            db.flush()
     return True, ""
 
 

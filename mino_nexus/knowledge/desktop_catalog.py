@@ -1,4 +1,3 @@
-"""Read-only Desktop tools derived from the selected Scout device manifest."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -41,7 +40,6 @@ CAPABILITY_IDS = frozenset(_CAPS)
 def capabilities(reported: list[str], os_name: str, *, platform: str = "") -> list[Capability]:
     os_name = {"mac": "macos", "win": "windows"}.get(os_name, os_name)
     if platform == "desktop":
-        # Legacy platform alias: the executor is still the host platform.
         platform = "mac" if os_name == "macos" else "win" if os_name == "windows" else ""
     if platform not in {"mac", "win"} or (platform == "mac" and os_name != "macos") or (platform == "win" and os_name != "windows"):
         return []

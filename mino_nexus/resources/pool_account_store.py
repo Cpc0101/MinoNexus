@@ -1,4 +1,3 @@
-"""号池账号 SQLite 真源；从 projects.env.test_accounts 一次性迁入。"""
 from __future__ import annotations
 
 import time
@@ -92,7 +91,6 @@ def _read_credentials(
     *,
     fields: tuple[str, ...],
 ) -> dict[str, str]:
-    """只解密请求的字段；调用方必须先完成账号范围校验。"""
     out: dict[str, str] = {}
     for field in fields:
         if field not in {"password", "otp"}:
@@ -166,7 +164,6 @@ def _upsert_row(
     existing.phone = str(row.get("phone") or "")[:32]
     existing.email = str(row.get("email") or "")[:80]
     existing.username = str(row.get("username") or "")[:80]
-    # 不能截断密文；长度约束在调用方规范化明文时执行。
     if "password" in row:
         existing.password = encrypt_secret(
             row.get("password"),
@@ -201,9 +198,6 @@ def count_accounts(project_id: str) -> int:
         return db.query(PoolAccount).filter(PoolAccount.project_id == pid).count()
 
 
-
-
-
 def list_accounts(project_id: str, env_doc: dict | None = None) -> list[dict[str, Any]]:
     pid = str(project_id or "").strip()
     if not pid:
@@ -223,7 +217,6 @@ def list_accounts(project_id: str, env_doc: dict | None = None) -> list[dict[str
 
 
 def get_account(project_id: str, account_id: str) -> dict[str, Any] | None:
-    """读取单个账号的脱敏视图；不会批量解密号池。"""
     pid = str(project_id or "").strip()
     aid = str(account_id or "").strip()
     if not pid or not aid:
@@ -246,7 +239,6 @@ def read_account_credentials(
     fields: tuple[str, ...] = ("password", "otp"),
     app_id: str = "",
 ) -> dict[str, str] | None:
-    """按账号和字段解密；应用范围不匹配时拒绝读取。"""
     pid = str(project_id or "").strip()
     aid = str(account_id or "").strip()
     app_id = str(app_id or "").strip()
@@ -278,7 +270,6 @@ def read_leased_account_credentials(
     env: str = "",
     fields: tuple[str, ...] = ("password", "otp"),
 ) -> dict[str, str] | None:
-    """严格校验当前租约后，按字段返回单账号明文。"""
     pid = str(project_id or "").strip()
     aid = str(account_id or "").strip()
     rid = str(run_id or "").strip()
@@ -306,8 +297,6 @@ def read_leased_account_credentials(
         if lease_expired(lease):
             return None
         from mino_nexus.resources.accounts.app_scope import account_matches_app
-        # 多账号租约中调用方 ctx.app_id 可能属于另一个 slot；凭证应按租约
-        # 自身声明的应用范围校验，旧租约没有该字段时才回退到调用参数。
         scope_app_id = str(lease.get("app_id") or app_id or "").strip()
         if not scope_app_id:
             return None
@@ -402,7 +391,6 @@ def delete_one(project_id: str, account_id: str) -> bool:
 
 def set_account_lease(project_id: str, account_id: str, lease: dict[str, Any] | None,
                       *, expected_lease: dict[str, Any] | None = None) -> bool:
-    """只更新 lease 列，避免 replace_all 整表重写。"""
     pid = str(project_id or "").strip()
     aid = str(account_id or "").strip()
     if not pid or not aid:
@@ -446,7 +434,6 @@ def try_claim_account_lease(
     allocation_db=None,
     fact_scope=None,
 ) -> bool:
-    """原子占号：仅当未被其它 run/设备占用（或同 run+同 sn 续租）时写入。"""
     from mino_nexus.resources.resource_pool import lease_blocks_other_holder
 
     from mino_nexus.resources.resource_claim_tx import reset_claim_failure
@@ -526,8 +513,6 @@ def try_claim_account_lease(
             code = "resource_account_lease_held" if holder != rid else "account_slot_scope_mismatch"
             deny_claim("resource_busy", code, **lease_detail())
             return False
-        # The durable slot binding survives a callback-context loss. It cannot
-        # acquire a second account while its first account is still held.
         for bound in db.query(PoolAccount).filter(PoolAccount.project_id == pid, PoolAccount.id != aid).all():
             old = bound.lease or {}
             if (old.get("admission_unit_id") and payload.get("admission_unit_id")
@@ -543,7 +528,6 @@ def try_claim_account_lease(
                            recommended_action="复用该 slot 的原账号；更换账号必须显式结束原租约或使用独立 slot。")
                 return False
         if holder:
-            # Restoring an existing slot renews its TTL but must preserve its admission fence.
             for field in ("admission_unit_id", "admission_attempt_id"):
                 if existing.get(field):
                     if payload.get(field) not in (None, "", existing[field]):
@@ -558,7 +542,6 @@ def try_claim_account_lease(
 
 
 def clear_leases_for_run(project_id: str, run_id: str) -> int:
-    """清空指定 run 在号池上的租约，返回释放条数。"""
     from mino_nexus.resources.resource_allocation_log import append_allocation_log
     pid = str(project_id or "").strip()
     rid = str(run_id or "").strip()
@@ -575,7 +558,6 @@ def clear_leases_for_run(project_id: str, run_id: str) -> int:
             lease = row.lease if isinstance(row.lease, dict) else {}
             if str(lease.get("run_id") or "").strip() != rid:
                 continue
-            # Unknown device identity retains the conservative whole-run guard.
             from mino_nexus.resources.resource_settlement import durable_release_block
             if (protected(rid, db=db, sn=str(lease.get("sn") or "")) or
                     durable_release_block(db, rid, str(lease.get("sn") or ""),
@@ -618,7 +600,6 @@ def clear_leases_for_run(project_id: str, run_id: str) -> int:
 
 
 def env_without_test_accounts_blob(doc: dict[str, Any]) -> dict[str, Any]:
-    """号池真源在 pool_accounts 表，env JSON 不再重复整表。"""
     out = dict(doc or {})
     out.pop("test_accounts", None)
     return out

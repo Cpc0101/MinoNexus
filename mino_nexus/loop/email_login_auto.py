@@ -1,4 +1,3 @@
-"""邮箱登录 UI 程序链：Email 标签 → 填邮箱 → 点发送；取码/点登录在发码后的下一轮。"""
 from __future__ import annotations
 
 import re
@@ -53,7 +52,6 @@ def _ui_channel_key(ctx: Any) -> str:
 
 
 def _login_surface_visible(ctx: Any, nodes: list[dict[str, Any]]) -> bool:
-    """登录弹窗/表单已出现（含邮箱框、Email 标签或发码区），否则应先点入口登录。"""
     if not nodes:
         return False
     from mino_nexus.navigation.geometry.ui_sms_request import credential_field_for_login
@@ -131,7 +129,6 @@ def run_email_login_ui_chain(
     history_lines: list[str],
     login_module_case: bool = False,
 ) -> list[dict[str, Any]]:
-    """严格 UI 顺序：选 Email → input_text(邮箱) → request_sms_code。不含 get_otp。"""
     from mino_nexus.navigation.geometry.ui_consent import tap_params_for_control
     if _login_kind(ctx) != "email":
         return []
@@ -165,7 +162,6 @@ def run_email_login_ui_chain(
         except Exception:
             pass
     if not _login_surface_visible(ctx, nodes):
-        # Web 登录弹窗常在截图里可见但不在 Playwright a11y 树；Email 已点后仍应程序填邮箱。
         if not (
             _email_tab_selected(history_lines)
             and not _email_input_done(history_lines, intents_done)
@@ -279,7 +275,6 @@ def run_email_login_ui_chain(
     if "sms_send" in set(intents_done or set()):
         return out
 
-    # Login business calls its own step; every device child still crosses RouterProxy.
     import time
     from mino_nexus.loop.login_block_steps import send_code
     event = PlanEvent(seq=int(turn_seq), capability_id='tap_element', params={}, label='登录块·send_code')
@@ -300,7 +295,6 @@ def run_email_login_preflight(
     history_lines: list[str],
     login_module_case: bool = False,
 ) -> list[dict[str, Any]]:
-    """兼容旧名：与 run_email_login_ui_chain 相同。"""
     return run_email_login_ui_chain(
         proxy,
         ctx,

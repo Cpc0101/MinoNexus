@@ -1,4 +1,3 @@
-"""Explicit development/proxy browser origins; authentication remains mandatory."""
 import os
 from urllib.parse import urlsplit
 from mino_nexus.core.runtime_mode import is_development

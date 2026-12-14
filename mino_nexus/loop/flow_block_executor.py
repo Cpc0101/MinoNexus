@@ -1,4 +1,3 @@
-"""当前逻辑块执行器：按里程碑推进并消费实际结果证据。"""
 from __future__ import annotations
 
 import time
@@ -14,7 +13,6 @@ from mino_nexus.navigation.atlas.nav_flow_block_catalog import resolve_effective
 
 
 def skip_login_entry_if_form_visible(cursor: Any, ctx: Any, *, writer: Any = None) -> bool:
-    """登录表单已经在屏上时，登录入口这一步记跳过，下一焦点才是聚焦账号。"""
     from mino_nexus.loop.milestone_orchestrator import ensure_single_in_progress, in_progress_milestone
     from mino_nexus.loop.milestones import write_state
 
@@ -62,12 +60,6 @@ _LAUNCH_VERIFY_INTERVAL = 1.0
 def _verify_launch_foreground(
     proxy: Any, ctx: Any, cursor: Any, *, run_id: str, turn_seq: int, mid: str, writer: Any = None
 ) -> Optional[dict[str, Any]]:
-    """启动后核验前台是否真的是被测应用。
-
-    安卓 pm clear 之后首启可能落到系统页（权限/纯净模式/桌面），此时截图与结构
-    都属于异应用。必须在 prep 阶段就把「没起来」说清楚，而不是留到观察阶段被
-    扣图后报一个 foreground_image_withheld（那个 reason 把真实原因藏掉了）。
-    """
     if str(getattr(ctx, "platform", "") or "").strip().lower() != "android":
         return None
     target = str(getattr(ctx, "target_package", "") or "").strip()
@@ -77,8 +69,6 @@ def _verify_launch_foreground(
 
     last = ""
     for attempt in range(1, _LAUNCH_VERIFY_ATTEMPTS + 1):
-        # 先等应用真的画出来：冷启 + pm clear 后首屏常在 2~4 秒，立刻探测只会拿到空串，
-        # 于是把「还没起来」误判成「起不来」。每轮最多等 _LAUNCH_VERIFY_POLLS 秒。
         settled = False
         for poll in range(1, _LAUNCH_VERIFY_POLLS + 1):
             event = PlanEvent(
@@ -90,7 +80,6 @@ def _verify_launch_foreground(
                 label="核验启动前台",
             )
             try:
-                # 启动核验靠逐次轮询看界面变化，必须每次真读，不能吃 router 的前台去重缓存。
                 try:
                     setattr(ctx, "_fg_result_cache", None)
                 except Exception:  # noqa: BLE001
@@ -100,8 +89,6 @@ def _verify_launch_foreground(
                 last = f"probe_failed:{exc}"
                 probe = None
             data = dict(getattr(probe, "data", None) or {}) if probe is not None else {}
-            # Scout 的 get_foreground_app 把包名放在 raw_response 里（data 一般空），
-            # 只读 data 会永远拿到空串，于是把「起的明明是目标应用」误判成读不到前台。
             raw = dict(getattr(probe, "raw_response", None) or {}) if probe is not None else {}
             seen = str(data.get("package") or data.get("foreground_package")
                        or raw.get("package") or raw.get("foreground_package") or "").strip()
@@ -136,11 +123,6 @@ def _verify_launch_foreground(
             pass
     ctx.app_launch_confirmed = False
     if not last or last.startswith("probe_failed"):
-        # 探针三次都返回空串 = 「不知道」，不是「前台是别的应用」。
-        # 以前把它判成 foreground_unreadable 并 env_blocked，一次探针失灵就能
-        # 让整批用例在 17 秒内全灭（cr-9c780f9be78f 四条全 env_blocked，
-        # 其中 case-f1cba7fc 上一轮还是 pass）。未知就继续跑，交给 do 阶段的观察确认；
-        # 真不是目标应用时，do 阶段本来就有「前台不是被测应用 → 重新启动」的恢复。
         if writer:
             writer.append("prep/launch_unverified", {
                 "milestone_id": mid, "attempts": _LAUNCH_VERIFY_ATTEMPTS,
@@ -168,11 +150,6 @@ def _verify_launch_foreground(
 
 
 def _target_unresolved(res: Any, summary: str) -> bool:
-    """这一步是不是「结构性定位失败、一个设备动作都没发出去」。
-
-    只认执行链自己的证据：``execution_started=no`` 且 reason 指向 unresolved。
-    真失败（点了但没效果）不走这条，仍然按失败记账。
-    """
     raw = getattr(res, "raw_response", None)
     ex = raw.get("execution") if isinstance(raw, dict) else None
     if isinstance(ex, dict):
@@ -181,8 +158,6 @@ def _target_unresolved(res: Any, summary: str) -> bool:
         if started == "no" and ("unresolved" in rcode or "not_found" in rcode or "no_target" in rcode):
             return True
     text = str(summary or "")
-    # 「缺少完整坐标 / 未派发到节点」同样是定位失败：连动作都没形成，
-    # 再让程序重试也只会重复同一条错误（cr-13cf1f327373 的 api-1-211 第 3 步）。
     if "缺少完整坐标" in text or "未派发到节点" in text or "tap_target_unresolved" in text:
         return True
     return ("未命中" in text or "target_unresolved" in text or "锚点" in text) and "点击" in text
@@ -199,7 +174,6 @@ def try_dispatch_block_hook(
     history_lines: list[str] | None = None,
     writer: Any = None,
 ) -> Optional[dict[str, Any]]:
-    """若当前里程碑有待执行 hook，dispatch 对应 cap（与 catalog 步骤对齐）。"""
     phase = str(getattr(cursor, "phase", "") or "")
     from mino_nexus.loop.milestones import write_state
     from mino_nexus.navigation.geometry.ui_consent import find_consent_control, tap_params_for_control
@@ -248,8 +222,6 @@ def try_dispatch_block_hook(
         return None
     if str(pending.get("kind") or "").strip().lower() != "hook":
         return None
-    # 恢复动作刚刚把应用拉起来（recovery_action launch_app），block 里同义的启动步骤
-    # 不该再执行一次：标 pass 抬起下一条，而不是重复 launch（cr-a0a9e3aff26e seq71/seq74）。
     if cap in ("launch_app", "open_app") and bool(getattr(ctx, "app_launch_confirmed", False)):
         pending["status"] = "pass"
         pending["evidence"] = "app_already_launched"
@@ -281,7 +253,6 @@ def try_dispatch_block_hook(
             "capability_id": cap,
             "milestone_id": mid,
         }
-    # 阶段门已拆除：prep / do / check 只用于裁剪 prompt，不再阻断程序派发（规划 §3）。
 
     hist = list(history_lines or [])
     intents = set(getattr(cursor, "step_intents_done", None) or set())
@@ -345,7 +316,6 @@ def try_dispatch_block_hook(
             return None
         acc = dict(getattr(ctx, "picked_account", None) or {})
         has_credential = bool(lease_email_address(acc) or lease_phone_digits(acc))
-        # 号已经在手上：这一回合只填账号，不再租一次，也不做资产转移。
         if pending.get("lease_ready") or has_credential:
             from mino_nexus.loop.milestones import _mark_hook_ready_flag, write_state
 
@@ -378,7 +348,6 @@ def try_dispatch_block_hook(
         nodes = [n for n in (getattr(ctx, "nav_hierarchy_nodes", None) or []) if isinstance(n, dict)]
         ctrl = find_consent_control(nodes)
         if ctrl is not None and not node_flag(ctrl, "checked"):
-            # 可见的未勾协议是必需动作；optional 仅用于确证界面没有该控件。
             pending["optional"] = False
             write_state(cursor, state)
             if ui_channel_from_ctx(ctx) == UiChannel.ANDROID:
@@ -479,7 +448,6 @@ def try_dispatch_block_hook(
         and str(getattr(res, "error", "") or "") == "login_observation_unavailable"
         and str(pending.get("source") or "") == "prep_program"
     ):
-        # 首页缺少身份线索不等于登录失败；保留程序核验，先取得可核验的界面。
         from mino_nexus.loop.milestones import write_state
         from mino_nexus.loop.prep_program_plan import schedule_prep_session_navigation, schedule_prep_reauthentication
 
@@ -526,7 +494,6 @@ def try_dispatch_block_hook(
                 "summary": "当前屏缺少登录态证据，先导航观察；前置仍未完成，随后重新核验",
                 "session_logged": "flow_block",
             }
-        # 未配置、作用域不符或步数耗尽时明确阻断，不能把未知身份放行。
     if ok and cap == "confirm_login_state" and phase == "prep" and pending.get("source") == "prep_program":
         from mino_nexus.loop.prep_program_plan import finish_prep_reauthentication
 
@@ -555,10 +522,6 @@ def try_dispatch_block_hook(
             ctx=ctx,
         )
     if not ok and _target_unresolved(res, hook_summary):
-        # 程序块按结构锚点点不到控件（Scout 明确拒绝坐标兜底）：
-        # 这不是用例失败，是「程序不该继续猜」。把这一步改成模型看图定位，
-        # 三回合后仍不成就正常记账，不再以 program_hook_failed 终止整条会话
-        # （cr-318e39386a3b 的 api-1-213：do_s1_1_hook 锚点未命中直接弃赛）。
         streak = int(getattr(cursor, "program_hook_unresolved", {}).get(mid, 0) or 0) + 1 \
             if isinstance(getattr(cursor, "program_hook_unresolved", None), dict) else 1
         streaks = dict(getattr(cursor, "program_hook_unresolved", None) or {})
@@ -977,7 +940,6 @@ def try_review_login_submission(
 
 
 def _visual_login_form_open(shot: Any) -> bool | None:
-    """纯视觉：看决策图判断账号框和验证码框是否还同时在。看不了就返回 None，不当成已离开。"""
     if shot is None or not getattr(shot, "has_image", lambda: False)():
         return None
     from mino_nexus.loop.vision_assert import vision_assert_checkpoints
@@ -995,7 +957,6 @@ def _visual_login_form_open(shot: Any) -> bool | None:
 
 def _schedule_login_evidence_navigation(cursor, *, ctx=None, shot=None, block_id, writer=None,
                                         review_submit=False, inspection=None, restore=False):
-    """有界只读导航；导航通过不代表登录、身份或业务通过。"""
     from mino_nexus.loop.milestones import write_state
     from mino_nexus.loop.login_evidence_navigation import NAV_LIMIT, RESTORE_LIMIT, remember_context, navigation_title
     state = read_state(cursor)
@@ -1015,7 +976,6 @@ def _schedule_login_evidence_navigation(cursor, *, ctx=None, shot=None, block_id
         cursor.pending_visual_review = None
         cursor.review_wait_budget = None
         cursor.login_review_cache = None
-    # 起点要求已经执行过，不能在身份取证时继续要求退出已登录账号。
     cursor.login_session_hint = "【登录取证】表单提交已结束；现在只核验当前登录账号和恢复业务上下文，禁止退出、换号或重填凭据。"
     goal["status"] = "pending"
     count += 1
@@ -1051,7 +1011,6 @@ def _dispatch_login_state(
     review_submit: bool = False,
     visual_fallback: bool = False,
 ) -> dict[str, Any]:
-    """提交后只观察一次页面切换；不补证、不恢复页面、不重试。"""
     from mino_nexus.loop.login_transition import confirm_submission_transition
 
     result = confirm_submission_transition(proxy, ctx, cursor, shot=shot, writer=writer)
@@ -1065,7 +1024,6 @@ def _dispatch_login_state(
 
 
 def _complete_login_state(cursor, ctx, *, block_id, writer=None, frame_thumb="", review_submit=False):
-    # This function completes a submission milestone, not an authenticated session.
     transition = getattr(cursor, 'login_transition_result', None) or {}
     reference = getattr(cursor, 'login_submit_reference', None) or {}
     from mino_nexus.navigation.login.evidence import scope
@@ -1135,7 +1093,6 @@ def try_dispatch_email_fill_after_lease(
     app_id: str,
     writer: Any = None,
 ) -> Optional[dict[str, Any]]:
-    """lease_account 成功后：account_fill 须 input_text，补发填写账号（vision 直调租号时）。"""
     from mino_nexus.loop.email_login_auto import _email_input_done
 
     intents = set(getattr(cursor, "step_intents_done", None) or set())
@@ -1177,7 +1134,6 @@ def run_otp_fill_followup(
     writer: Any,
     history_lines: list[str],
 ) -> Optional[dict[str, Any]]:
-    """get_otp 后尝试程序填码；未填完时设置 correction_hint。"""
     from mino_nexus.loop.milestones import login_flow_under_milestones, otp_fill_device_complete
 
     if not login_flow_under_milestones(cursor):

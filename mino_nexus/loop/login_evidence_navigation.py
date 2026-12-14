@@ -1,4 +1,3 @@
-"""登录身份取证的上下文保存与恢复；图像只在本次 cursor 内存中保留。"""
 from __future__ import annotations
 
 from mino_nexus.navigation.login.transition import update_auth_state
@@ -14,7 +13,6 @@ RESTORE_LIMIT = 5
 
 
 def active_evidence_navigation(cursor: Any) -> bool:
-    """Read-only login observation needs the current frame as well as structure."""
     if cursor is None:
         return False
     from mino_nexus.loop.milestone_orchestrator import in_progress_milestone
@@ -120,7 +118,6 @@ def observe_restore(cursor: Any, ctx: Any, shot: Any, *, block_id: str, writer: 
     if not evidence_current(ctx, proof.get("evidence")) or not can_commit(ctx):
         return {**failure, "summary": "恢复观察期间登录证据失效，不能沿用旧身份结论"}
     if result.passed:
-        # 保留身份证据的原 observation_ref；不把旧身份结论冒充为当前图观察。
         update_auth_state(ctx, login_evidence=dict(proof["evidence"]))
         return {"restored": True}
     from mino_nexus.loop.flow_block_executor import _schedule_login_evidence_navigation
@@ -172,7 +169,6 @@ def rejected_navigation_action(cursor: Any, ctx: Any, cap: str, params: Any) -> 
 
 
 def observe_navigation_step(cursor: Any, ctx: Any, shot: Any, *, writer: Any = None) -> bool:
-    """Page-change proof only; identity and business context are checked afterwards."""
     from mino_nexus.loop.milestones import write_state
     from mino_nexus.loop.llm_step_context import step_scope_key
     from mino_nexus.loop.milestone_orchestrator import in_progress_milestone
@@ -221,8 +217,6 @@ def observe_navigation_step(cursor: Any, ctx: Any, shot: Any, *, writer: Any = N
             cursor.navigation_frame_candidate = None
             return True
         if current and not result.error_kind and not result.parse_warnings and result.passed is False:
-            # A read-only navigation with no visible effect is not business failure.
-            # Keep the original check pending and consume the existing bounded budget.
             from mino_nexus.loop.milestones import write_state
             from mino_nexus.loop.milestone_orchestrator import advance_in_progress_focus
             prior = candidate["prior"]
@@ -247,7 +241,6 @@ def observe_navigation_step(cursor: Any, ctx: Any, shot: Any, *, writer: Any = N
                 "attempt_ref": candidate["attempt_ref"], "status": "skipped",
                 "identity_verified": False, "business_context_verified": False})
             return True
-    # Capture only the current frame. defer_visual_pass binds it to the actual dispatched attempt.
     focus = in_progress_milestone(read_state(cursor)) or {}
     mid = str(focus.get("id") or "")
     if writer is not None and image and image_ref and mid.startswith(("login_evidence_nav_", "login_context_restore_", "prep_reauth_nav_")):

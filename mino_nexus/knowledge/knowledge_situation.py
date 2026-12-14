@@ -1,7 +1,3 @@
-"""知识情境卡：分面 + 场景 + 绑定槽。混合检索的结构化通道。
-
-执行按卡取，不单靠用例原文撞词。port(nexus) 自 upstream knowledge_situation.py。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -175,7 +171,6 @@ def _incoming_has_card_key(item: dict[str, Any]) -> bool:
 
 
 def infer_card_from_metadata(item: dict[str, Any]) -> dict[str, Any]:
-    """无 LLM 卡时，从 category / 标题 / tags 启发式推断（仅补检索，不写回）。"""
     cat = str(item.get("category") or "").strip().lower()
     title = str(item.get("title") or "").strip().lower()
     tags = " ".join(str(t).strip().lower() for t in (item.get("tags") or []))
@@ -274,7 +269,6 @@ def route_knowledge(
     account_id: str = "",
     account_ident: str = "",
 ) -> list[dict[str, Any]]:
-    """情境重叠 + 绑定槽 + 字面得分混合排序。"""
     from mino_nexus.knowledge.knowledge_match import (
         SKIP_REASON,
         USE_MIN_PCT,
@@ -441,7 +435,6 @@ def enrich_item(
     incoming: dict[str, Any] | None = None,
     skip_extract: bool = False,
 ) -> dict[str, Any]:
-    """保存时抽/对齐情境卡。空正文不抽。"""
     row = dict(item)
     src = incoming if isinstance(incoming, dict) else row
     title = str(row.get("title") or "")
@@ -492,7 +485,6 @@ def backfill_situations(
     project_id: str = "",
     limit: int = BACKFILL_BATCH,
 ) -> int:
-    """给还没有情境指纹的已通过条目补卡。"""
     from mino_nexus.knowledge.knowledge_match import _eligible, body_text
     from mino_nexus.knowledge.knowledge_store import upsert_knowledge_item
 

@@ -1,4 +1,3 @@
-"""Preserve live virtual hosts while forwarding the accepted TLS port."""
 import datetime
 import pathlib
 import re
@@ -11,7 +10,6 @@ def updated(text):
     if not host.search(text):
         return text
     pattern = re.compile(r'(?m)^(?P<indent>[ \t]*)proxy_set_header\s+X-Forwarded-Proto\s+https;[ \t]*$')
-    # Existing port directives are normalized rather than duplicated.
     text = re.sub(r'(?m)^[ \t]*proxy_set_header\s+X-Forwarded-Port\s+[^;]+;[ \t]*\n?', '', text)
     result, count = pattern.subn(lambda m: m.group(0) + '\n' + m['indent'] +
                                 'proxy_set_header X-Forwarded-Port $server_port;', text)

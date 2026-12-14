@@ -1,4 +1,3 @@
-"""账号。形状对齐 Console / Studio 的 `/auth/*`，落 users / sessions 表。"""
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +32,6 @@ _CODE_TTL = 600
 _SEND_COOLDOWN = 60
 _MAX_SEND_HOUR = 5
 _MAX_ATTEMPTS = 5
-# 账号角色只有两种：管理员可进 Console；用户仅 Studio。
 _ROLES = ("admin", "user")
 _ROLE_ALIASES = {
     "platform_admin": "admin",
@@ -85,7 +83,6 @@ def _auth_read():
 
 @contextmanager
 def _auth_write():
-    # SQLite reads do not begin a writer transaction by default.
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         yield db
@@ -182,8 +179,6 @@ def _find_user(ident: str) -> Optional[dict[str, Any]]:
     return None
 
 
-
-
 def _session_view(row, now):
     if row is None or int(row.expires_at or 0) <= now:
         return None
@@ -198,14 +193,12 @@ def session_of(token: str) -> Optional[dict[str, Any]]:
     if not tok:
         return None
 
-    # Expiry is enforced on every read; issuance purges stale rows.
     now = _now()
     with _auth_read() as db:
         return _session_view(db.get(AuthSession, tok), now)
 
 
 def observer_session_owners(tokens: tuple[str, ...]) -> dict[str, str]:
-    """Read active session owners in bounded SQL batches, without retaining tokens."""
     now = _now()
     owners = {}
     with _auth_read() as db:
@@ -234,7 +227,6 @@ def _issue_session(db, user: dict[str, Any]) -> dict[str, Any]:
         "expires_at": now + _SESSION_TTL,
     }
     db.execute(delete(AuthSession).where(AuthSession.expires_at <= now))
-    # Sessions issued within the same second have equal expiry; retain the newest insertions.
     newest = select(AuthSession.token).where(AuthSession.user_id == uid).order_by(
         AuthSession.expires_at.desc(), literal_column("sessions.rowid").desc()).limit(_MAX_SESSIONS_PER_USER - 1)
     db.execute(delete(AuthSession).where(AuthSession.user_id == uid, AuthSession.token.not_in(newest)))
@@ -415,7 +407,6 @@ def _user_keys(db):
 
 
 def register(email: str = "", password: str = "", name: str = "", username: str = "", code: str = "") -> dict[str, Any]:
-    """邮箱注册：只校验邮箱格式与是否已注册，不校验验证码 / captcha。"""
     ensure_seed_users()
     em = _norm_email(email)
     pwd = str(password or "")
@@ -529,7 +520,6 @@ def public_user_by_id(user_id: str) -> Optional[dict[str, Any]]:
 
 
 def seed_admin_user() -> dict[str, Any]:
-    """导入数据缺创建人时回填的默认账号：Nexus 种子用户 `admin`。"""
     ensure_seed_users()
     for user in users():
         if _norm_username(user.get("username") or "") == "admin":
@@ -596,7 +586,6 @@ def save_agent_sessions(token: str, sessions: list[dict[str, Any]]) -> list[dict
 
 
 def api_session_for(user_id: str) -> Optional[dict[str, Any]]:
-    """助手 token / MCP token 对应的会话视图：只读用户资料，不落库、不占用户的登录会话名额。"""
     pub = public_user_by_id(user_id)
     if pub is None:
         return None

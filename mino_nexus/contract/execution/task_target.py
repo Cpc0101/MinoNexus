@@ -1,4 +1,3 @@
-"""Read the admitted target for one device, never a batch's display platform."""
 from __future__ import annotations
 
 

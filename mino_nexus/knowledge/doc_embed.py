@@ -1,4 +1,3 @@
-"""账号隔离的 LiteLLM 向量调用；未配置/失败时显式退化到 FTS。"""
 from __future__ import annotations
 import math
 import time
@@ -8,7 +7,6 @@ from mino_nexus.core.log import SLog
 TAG = "DocEmbed"
 _MAX_CHARS = 2000
 _BATCH = 16
-# 确定配置错误短期停用；配置指纹改变立即恢复；429/网络错误不永久停用。
 _disabled_until: dict[str, float] = {}
 
 
@@ -101,7 +99,6 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 
 def bootstrap_case_doc_query(*, case: dict[str, Any], app_id: str = "") -> list[float]:
-    """每用例 1 次 embedding，供跑批向量 rerank（不再逐步调 API）。"""
     if not str(app_id or "").strip():
         return []
     parts = [

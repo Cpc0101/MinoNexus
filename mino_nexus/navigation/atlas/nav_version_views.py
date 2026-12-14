@@ -1,4 +1,3 @@
-"""应用版本 → nav_view；待验证层过滤；state 多版本骨骼 facet。"""
 from __future__ import annotations
 
 import copy
@@ -39,7 +38,6 @@ def nav_view_id_for_version(app_version: str) -> str:
 
 
 def collect_nav_views_from_turns(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """从采集样本汇总 nav_views（verified 层）。"""
     views: list[dict[str, Any]] = [
         {
             "nav_view_id": DEFAULT_NAV_VIEW,
@@ -166,7 +164,6 @@ def materialize_fsm_for_runtime(
     nav_view_id: str = "",
     include_pending: bool = False,
 ) -> dict[str, Any] | None:
-    """按当前 app 版本裁剪边与骨骼 facet；不修改原 doc。"""
     if not doc:
         return None
     out = copy.deepcopy(doc)

@@ -1,4 +1,3 @@
-"""文档库：上传、分片、FTS 全文检索。"""
 from __future__ import annotations
 from mino_nexus.platform.identity import current_user_id, require_user_id
 
@@ -203,7 +202,6 @@ def list_chunks(source_id: str, *, offset: int = 0, limit: int = 50) -> list[dic
 
 
 def reindex_source(source_id: str) -> dict[str, Any]:
-    """按最新归一化规则重写分片正文与 FTS（PDF 部首/控制符修复后调用）。"""
     sid = str(source_id or "").strip()
     if not sid:
         raise ValueError("source_id 不能为空")
@@ -497,7 +495,6 @@ def _fts_query(raw: str) -> str:
 
     for tok in tokens:
         _add(tok)
-        # PDF 正文可能是「验 证 码」
         if re.fullmatch(r"[\u4e00-\u9fff]+", tok):
             _add(" ".join(tok))
             if len(tok) >= 2:
@@ -593,7 +590,6 @@ def _overlap_search_rows(
     app_id: str,
     limit: int,
 ) -> list[Any]:
-    """FTS 无命中时按字面重叠扫分片（弥补 PDF 抽字异常 / 旧索引未归一化）。"""
     aid = str(app_id or "").strip()
     if not aid or not str(q or "").strip():
         return []

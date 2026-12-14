@@ -1,4 +1,3 @@
-"""Disconnect handling for read-only HTTP requests that await Scout evidence."""
 from __future__ import annotations
 
 import asyncio
@@ -50,7 +49,6 @@ class ObservationStreamResponse(StreamingResponse):
         super().__init__(body(), **options)
 
     async def __call__(self, scope, receive, send):
-        # Starlette's ASGI 2.4 path notices write failures only when not waiting on Scout.
         async def send_to_client(message):
             try:
                 await send(message)

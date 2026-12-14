@@ -1,4 +1,3 @@
-"""任务下发「一张资源卡」：Claim + 租约 + 登记簿快照。"""
 from __future__ import annotations
 
 from typing import Any

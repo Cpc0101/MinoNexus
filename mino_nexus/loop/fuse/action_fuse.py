@@ -1,15 +1,9 @@
-"""进展熔断：状态停滞 / 界面循环 / 里程碑预算（业界 UI Agent 通用做法）。
-
-动作级重复检测仅作辅助；主判据是「操作后界面有没有变」「是否困在少数状态里打转」、
-「本阶段步数是否耗尽」。参见 WebArena / AppAgent / MobileAgent 的 no-progress early stop。
-"""
 from __future__ import annotations
 
 import re
 from collections import Counter
 from typing import Any, Optional
 
-# --- 阈值（可后续抽到 sop）---
 NO_PROGRESS_THRESHOLD = 3
 INPUT_REPEAT_BLOCK = 3
 FUSE_BLOCK_STOP_THRESHOLD = 2
@@ -37,9 +31,7 @@ _FUSE_CAPS = frozenset({
     "request_sms_code",
 })
 
-# wait_ms 计入里程碑，但不走「同屏无进展」——生成/加载本来就会在同一屏空等几轮。
 _WAIT_CAPS = frozenset({"wait_ms", "wait_screen_ready"})
-# 本地/数据类 cap 不改变界面指纹仍算进展（OTP/发码/填码等同屏完成登录微步）。
 _FP_NEUTRAL_CAPS = frozenset({
     "get_otp",
     "read_device_data",
@@ -60,12 +52,10 @@ def fuseable_cap(cap_id: str) -> bool:
 
 
 def action_key(cap_id: str, params: dict[str, Any] | None) -> str:
-    """细粒度签名（兼容旧测试）。"""
     return coarse_action_key(cap_id, params)
 
 
 def coarse_action_key(cap_id: str, params: dict[str, Any] | None) -> str:
-    """粗粒度动作类：坐标分桶、输入不看具体文案，防止微调规避。"""
     cid = str(cap_id or "").strip()
     p = dict(params or {})
     if cid == "input_text":
@@ -134,12 +124,10 @@ def _fps_equal(a: str, b: str) -> bool:
     aa = str(a or "").strip()
     bb = str(b or "").strip()
     if not aa and not bb:
-        # Web 等场景常无 hierarchy 指纹；双空仍视为同屏无进展。
         return True
     return aa == bb and bool(aa)
 
 
-# 程序里程碑：聚焦和点登录入口经常不改画面指纹。看图点击没有选择器文案，豁免认这个 id。
 _FOCUS_MILESTONE_IDS = frozenset({
     "login_entry",
     "account_field",
@@ -156,7 +144,6 @@ def fp_neutral_cap(
     login_flow_step: bool = False,
     milestone_id: str = "",
 ) -> bool:
-    """登录链上常同屏的操作：不计入「指纹未变」熔断，但会写入合成进展指纹。"""
     cid = str(cap_id or "").strip()
     if cid in _FP_NEUTRAL_CAPS:
         return True
@@ -182,7 +169,6 @@ def fp_neutral_cap(
     if cid == "tap_element":
         sel = str((params or {}).get("selector_text") or (params or {}).get("text") or "")
         if login_flow_step:
-            # 勿用 login_entry 意图：instruction 含「点击登录」时首次 tap 就会打上该意图，导致 Log in/Email 无法中性。
             if "login_email" not in done and "login_phone" not in done:
                 if re.search(r"log\s*in|sign\s*in|登录", sel, re.I):
                     return True
@@ -207,7 +193,6 @@ def fp_neutral_cap(
 
 
 def _detect_state_cycle(fps: list[str]) -> Optional[tuple[int, list[str]]]:
-    """检测末尾是否出现 period=2..4 的状态循环（至少重复 3 轮）。"""
     seq = [str(x) for x in fps if str(x).strip()]
     if len(seq) < STATE_CYCLE_MIN_LEN:
         return None
@@ -223,7 +208,6 @@ def _detect_state_cycle(fps: list[str]) -> Optional[tuple[int, list[str]]]:
 
 
 def _detect_action_pattern_cycle(keys: list[str]) -> bool:
-    """粗动作序列末尾是否呈 AAABBB 式或 ABCABC 式循环（防「换一点规避」）。"""
     seq = [
         str(x)
         for x in keys
@@ -252,7 +236,6 @@ def _detect_action_pattern_cycle(keys: list[str]) -> bool:
 
 
 class ProgressGate:
-    """状态进展熔断器 + 分级干预（block → steer → stop）。"""
 
     def __init__(self, *, profile: str = "case") -> None:
         self.profile = str(profile or "case").strip().lower() or "case"
@@ -275,10 +258,6 @@ class ProgressGate:
         self, *, case_step: int, capability_id: str, guard_id: str,
         passed_milestones: tuple[str, ...], reason: str,
     ) -> Optional[str]:
-        """只记录，不因「被拒次数」停整案（规划 §6：取消 skip_repeat×3 整案停）。
-
-        是否需要停，由界面指纹驱动的 no_progress 熔断判断；守卫本身不掌握这个证据。
-        """
         key = f"{case_step}:{capability_id}:{guard_id}"
         previous, count, first_reason = self._guard_rejections.get(key, ((), 0, reason))
         if previous == passed_milestones:
@@ -294,7 +273,6 @@ class ProgressGate:
         return None
 
     def note_submilestone_pass(self) -> None:
-        """已确认的子里程碑进展开启新的停滞窗口，保留阶段总预算。"""
         self._post_states.clear()
         self._coarse_actions.clear()
         self._web_coarse_actions.clear()
@@ -324,7 +302,6 @@ class ProgressGate:
         self._last_web_focus_fp = ""
 
     def record_fuse_block(self, reason: str) -> Optional[str]:
-        """连续 block 后升级 stop，避免「熔断本身」形成空转循环。"""
         text = str(reason or "")
         if "【熔断" not in text:
             self.fuse_block_streak = 0
@@ -340,7 +317,6 @@ class ProgressGate:
                 f"【熔断·强制转向】已连续 {n} 次同类操作被拒绝；"
                 f"禁止再 swipe/tap/input，必须 signal_give_up（勿再盲点）。"
             )
-        # 只有「界面指纹确实没变」才算有证据的无进展熔断；单纯被拦截次数不构成停止依据。
         if self.no_progress_streak >= NO_PROGRESS_THRESHOLD and (
             n >= FUSE_BLOCK_STOP_THRESHOLD or self.total_fuse_blocks >= 6
         ):
@@ -352,7 +328,6 @@ class ProgressGate:
         return None
 
     def note_missing_coordinate(self, cap_id: str) -> Optional[str]:
-        """看图动作没有坐标。最多三次，第三次停止。不把其它点击一并禁掉。"""
         self.missing_coord_streak = int(self.missing_coord_streak or 0) + 1
         self.last_intervention = "block"
         n = self.missing_coord_streak
@@ -405,8 +380,6 @@ class ProgressGate:
         ):
             return None
 
-        # 熔断拦截次数本身不再构成强制停止：只有指纹无进展（record_fuse_block）才停。
-        # 这里保留提示，让模型换目标/换意图边。
         if self.fuse_block_streak >= FUSE_BLOCK_STOP_THRESHOLD:
             self.warning_hint = (
                 f"【熔断·强制转向】已连续 {self.fuse_block_streak} 次被拦截；"
@@ -519,7 +492,6 @@ class ProgressGate:
                     f"【熔断·重复点击】登录流程已连续 5 次同位置/同文案 tap 仍无进展。"
                     f"{hint}"
                 )
-        # 两端都用 progress_key：连续不变则熔断。web_channel 不再整段跳过。
         if self.no_progress_streak >= NO_PROGRESS_THRESHOLD - 1:
             if not fp_neutral_cap(
                 cap_id,
@@ -589,7 +561,6 @@ class ProgressGate:
             if not self.warning_hint.startswith("【熔断·强制转向】"):
                 self.warning_hint = ""
         elif not fingerprint_compared:
-            # 看图没有第二张图，前后指纹是同一份，不能当成画面没变。
             if not self.warning_hint.startswith("【熔断·强制转向】"):
                 self.warning_hint = ""
         elif _fps_equal(pre, post):
@@ -613,7 +584,6 @@ class ProgressGate:
         cap_id: str,
         params: dict[str, Any] | None,
     ) -> None:
-        """设备动作失败也计入重复输入。登录同屏填写不再因此被豁免。"""
         if not fuseable_cap(cap_id):
             return
         self.milestone_turns += 1
@@ -627,7 +597,6 @@ class ProgressGate:
             self._post_states = self._post_states[-32:]
 
 
-# 兼容旧名
 ActionFuse = ProgressGate
 FUSE_REPEAT_THRESHOLD = NO_PROGRESS_THRESHOLD
 

@@ -1,4 +1,3 @@
-"""Project-scoped design facts derived from immutable document revisions."""
 from copy import deepcopy
 import json
 import re

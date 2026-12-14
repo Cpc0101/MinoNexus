@@ -1,4 +1,3 @@
-"""把 NodeRegistry 缓存转成 UI 认的设备 / 节点行。连通性只来自 Scout 心跳。"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -48,15 +47,10 @@ def device_channels_online(channels: Any) -> bool:
 
 
 def device_ui_online(node_alive: bool, channels: Any) -> bool:
-    """Device row is online only if the node is alive *and* a channel is up.
-
-    Node-alive alone used to keep unplugged phones `status=online` forever.
-    """
     return bool(node_alive) and device_channels_online(channels)
 
 
 def _ui_channels(channels: dict[str, Any]) -> dict[str, Any]:
-    """协议通道名 + 旧 UI 的 *_state 别名。不探测，只转译 Scout 已上报的缓存。"""
     out = dict(channels)
     for proto, legacy in _CHANNEL_ALIASES:
         if proto in out and legacy not in out:
@@ -103,7 +97,6 @@ def ui_devices(
         persisted = get_device(sn) or {}
         platform = str(row.get("platform") or persisted.get("platform") or "")
         physical = is_physical_platform(platform, row.get("device_kind") or persisted.get("device_kind"))
-        # 实体手机插在电脑上就对所有登录用户可见，不按账号归属过滤。
         owner_id = "" if physical else device_owner_id(
             sn, str(row.get("node_id") or persisted.get("current_scout_id") or ""))
         if uid and not physical and owner_id != uid:
@@ -164,7 +157,6 @@ def ui_devices(
 
 
 def _isolation_index() -> dict[str, dict[str, str]]:
-    """在线列表仍保留隔离中的设备，并标出可以做 baseline 的任务。"""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.execution_resource import ExecutionResource
 
@@ -321,8 +313,6 @@ def ui_nodes(registry: Optional[NodeRegistry] = None) -> list[dict[str, Any]]:
 def ui_devices_for_node(node: NodeSession, registry: Optional[NodeRegistry] = None) -> list[dict[str, Any]]:
     if not node.alive:
         return []
-    # 当前 Registry 路由是唯一实时归属；first_scout_id 和历史落盘不授权。
-    # 宿主 Desktop/Web 槽仍显示阻塞原因，移动设备仅显示当前连接的设备。
     return [
         d for d in ui_devices(registry, account_scoped=False, include_history=False)
         if d.get("node_id") == node.node_id

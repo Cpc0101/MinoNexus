@@ -1,4 +1,3 @@
-"""Strict primitives must be explicitly configured in the existing catalog."""
 from mino_nexus.catalog import registry
 
 CAPABILITIES = ("tap_target", "input_target", "read_web_target_facts")
@@ -21,7 +20,6 @@ def snapshot():
 
 
 def register_current_web_capabilities() -> None:
-    """Register the explicit Web primitive contract before loading the catalog."""
     from mino_nexus.core.database import session_scope
     from mino_nexus.catalog.system_registration import sync_system_capability
 

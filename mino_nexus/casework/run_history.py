@@ -1,4 +1,3 @@
-"""只读历史索引与用例最近一次结果。仅访问已持久化记录，不叠加运行中缓存。"""
 from __future__ import annotations
 
 import json
@@ -11,7 +10,6 @@ _THUMB_RE = re.compile(r'"thumb"\s*:\s*"(?!/static/)(?:[^"\\]|\\.)*"')
 
 
 def parse_payload(raw: Any) -> dict[str, Any]:
-    """Drop legacy inline thumbnails before parsing; keep persisted static references."""
     if isinstance(raw, dict):
         return raw
     if isinstance(raw, (bytes, bytearray)):
@@ -38,7 +36,6 @@ def fetch_payloads(
     status: str = "",
     run_id: str = "",
 ) -> list[dict[str, Any]]:
-    """先按索引列取出 run_id，再只读这一页的 payload。避免排序时把历史截图整表拉进内存。"""
     from sqlalchemy import text
 
     from mino_nexus.core.database import engine, ensure_db

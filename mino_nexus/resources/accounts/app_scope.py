@@ -1,4 +1,3 @@
-"""账号的应用范围是选号硬约束，与业务数据偏好分开。"""
 from __future__ import annotations
 
 

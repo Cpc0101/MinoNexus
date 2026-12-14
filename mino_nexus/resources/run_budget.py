@@ -1,4 +1,3 @@
-"""跑批时间预算：截止时间与剩余秒数，纯数据运算。"""
 from __future__ import annotations
 
 import time

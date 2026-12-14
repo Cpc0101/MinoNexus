@@ -1,4 +1,3 @@
-"""Evidence-bound candidate facts; never used by allocation before confirmation."""
 from sqlalchemy import Column, String, JSON, UniqueConstraint
 from mino_nexus.core.database import Base
 
@@ -23,7 +22,6 @@ class AccountFactCandidate(Base):
 
 
 class AccountFactRule(Base):
-    """Maintainer-reviewed mapping from a frozen business assertion to one fact."""
     __tablename__ = 'account_fact_rules'
     rule_id = Column(String, primary_key=True)
     project_id = Column(String, nullable=False, index=True)

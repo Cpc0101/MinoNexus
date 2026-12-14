@@ -1,4 +1,3 @@
-"""HTTP timing without logging credentials, query strings or response bodies."""
 from time import perf_counter
 
 from mino_nexus.core.log import SLog
@@ -41,7 +40,6 @@ class RequestTimingMiddleware:
             duration = completed_ms if completed_ms is not None else app_ms
             if duration >= 250 or not completed:
                 route = getattr(scope.get("route"), "path", "<unmatched>")
-                # Route templates only: never query strings, raw paths or bodies.
                 SLog.i("HTTP", f"PERF {scope.get('method', '')} {route} status={status} "
                        f"ttfb_ms={first_byte_ms} response_ms={duration:.2f} "
                        f"app_ms={app_ms:.2f} bytes={body_bytes} complete={completed}")

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable scheduling/read contracts with production functions and isolated SQLite."""
 import copy
 import json
 import os
@@ -61,7 +60,6 @@ def main():
         terminal=copy.deepcopy(doc); terminal.update(status='done'); terminal['cases'][0]['status']='blocked'
         assert not snapshot(terminal)['execution_pending']
         assert snapshot(terminal)['version']!=a['version']
-        # Production shared queue: slow head does not strand fast items in one static bucket.
         cases=[{'case_id':str(i),'sn':'web','status':'pending','wall_budget_sec':10-i} for i in range(8)]
         native=[{'case_id':'native'+str(i),'sn':'phone','status':'pending'} for i in range(3)]
         task=dict(run_id='run',owner_user_id='owner',status='running',sn='web',platforms_by_sn={'web':'web','phone':'android'},cases=cases+native)

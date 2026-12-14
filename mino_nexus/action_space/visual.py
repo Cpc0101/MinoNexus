@@ -1,4 +1,3 @@
-"""视觉载荷：只留坐标。不写 target，Scout 不得按文案改点，也不得吸附。"""
 from __future__ import annotations
 
 from typing import Any
@@ -27,7 +26,6 @@ def apply_visual_point(params: dict[str, Any], *, keep_text: bool = False) -> di
 
 
 def apply_focus_input(params: dict[str, Any]) -> dict[str, Any]:
-    """看图输入只写入当前焦点。点击负责定位，输入不再带坐标、不再次点击。"""
     out = dict(params or {})
     for key in _LABEL_KEYS + (
         "x",
@@ -47,7 +45,6 @@ def apply_focus_input(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def bind_focus_ref(params: dict[str, Any], ctx: Any) -> dict[str, Any]:
-    """previous_focus_action 只是别名。派发前必须换成这次会话里的具体点击。"""
     out = dict(params or {})
     if str(out.get("target_mode") or "") != "current_focus":
         return out

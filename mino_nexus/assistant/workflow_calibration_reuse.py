@@ -1,4 +1,3 @@
-"""Owner-scoped historical hints from workflow SQL, never transferable verdicts."""
 from copy import deepcopy
 from datetime import datetime, timezone
 
@@ -55,8 +54,6 @@ def candidates(db, state, owner, *, unit, target, context=None, offset=0, limit=
         AgentWorkflow.workflow_id != state['workflow_id'],
         AgentWorkflow.state['project_id'].as_string() == state['project_id'],
         sql("EXISTS (SELECT 1 FROM json_each(agent_workflows.state, '$.calibrations') c WHERE json_extract(c.value, '$.status') = 'verified' AND json_extract(c.value, '$.kind') = 'path_mapping')"))
-    # Workflow ID order is stable across heartbeats. Page by scanned workflows,
-    # not the filtered hints; an empty page can still have a continuation.
     rows = query.order_by(AgentWorkflow.workflow_id).offset(offset).limit(limit + 1).all()
     items, now = [], timestamp()
     for row in rows[:limit]:
@@ -119,9 +116,7 @@ def reuse(db, state, owner, raw, now):
     return deepcopy(row)
 
 
-
 def propagate_change(db, state, owner, result):
-    """Invalidate matching dependency hints in the same owner's project transaction."""
     from mino_nexus.contract.workflow_calibration import change, dependency_key
     payload = result['payload']
     key = dependency_key(payload['dependency'])
@@ -138,7 +133,6 @@ def propagate_change(db, state, owner, result):
                          (state['workflow_id'] + ':' + payload['request_id']).encode()).hexdigest()}
         change(copied, forwarded, result['at'], owner)
         row.state, row.revision, row.updated_at = copied, row.revision + 1, result['at']
-
 
 
 def propagate_review(db, state, owner, reviewed, now):
@@ -162,7 +156,6 @@ def propagate_review(db, state, owner, reviewed, now):
 
 
 def refresh_dependencies(db, state, owner, now):
-    """Project new registered document revisions and declared script commits as impacts."""
     from mino_nexus.models.document_revision import DocumentRevision
     from mino_nexus.contract.workflow_calibration import change, dependency_key
     originals, latest_rows, changed_rows = {}, {}, {}
@@ -185,8 +178,6 @@ def refresh_dependencies(db, state, owner, now):
                 if reference not in latest_rows:
                     latest_rows[reference] = query.order_by(DocumentRevision.revision.desc()).first()
                 latest = latest_rows[reference]
-                # Include intervening different revisions: restoring old bytes does
-                # not resurrect a previously invalidated mapping.
                 changed_key = (reference, baseline, dependency['content_hash'])
                 if changed_key not in changed_rows:
                     changed_rows[changed_key] = query.filter(DocumentRevision.revision > baseline,
@@ -214,8 +205,6 @@ def refresh_dependencies(db, state, owner, now):
             payload = {'request_id': request_id, 'dependency': {**dependency, 'content_hash': current_hash},
                        'expected_hash': previous, 'evidence': [evidence]}
             if len(state.get('calibration_changes', [])) >= 1000:
-                # Reads still expose invalidation after audit storage is saturated;
-                # existing audit entries are retained and truncation is explicit.
                 state['calibration_dependency_audit_truncated'] = True
                 state.setdefault('calibration_dependencies', {})[key] = current_hash
                 for row in state.get('calibrations', []):

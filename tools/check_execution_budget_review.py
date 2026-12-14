@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline regression checks for budget projections and recoverable history growth."""
 from copy import deepcopy
 from pathlib import Path
 import sys

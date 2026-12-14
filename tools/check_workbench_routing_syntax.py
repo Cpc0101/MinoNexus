@@ -1,4 +1,3 @@
-"""Check migration of a real-world legacy layout without an nginx service."""
 from pathlib import Path
 import runpy
 

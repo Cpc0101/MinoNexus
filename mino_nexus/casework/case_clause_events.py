@@ -1,4 +1,3 @@
-"""编号句 → 事件身份 + 参数。句式来自用例密钥目录的 compile_patterns，不写产品文案。"""
 from __future__ import annotations
 
 import re
@@ -94,7 +93,6 @@ def _rules_from_match(pat: dict[str, Any], match: re.Match[str], clause: str) ->
 
 
 def classify_clause(clause: str) -> dict[str, Any] | None:
-    """返回最高优先级命中。操作和预期同时命中则 ambiguous。"""
     text = str(clause or "").strip()
     if len(text) < 2:
         return None
@@ -146,7 +144,6 @@ def classify_clause(clause: str) -> dict[str, Any] | None:
 
 
 def merge_dialog_checks(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """同一预期里「某弹窗弹出」与「不展示其他弹窗」合成一条。"""
     out: list[dict[str, Any]] = []
     for row in rows:
         merge = str(row.get("merge") or "")
@@ -241,7 +238,6 @@ def _login_span(text: str, entries: list[dict[str, Any]]) -> dict[str, Any] | No
             missing.append(str(slot.get("id") or "slot"))
     if not found:
         return None
-    # 单独点击登录按钮属于点击操作，不占用整段为完整登录流程。
     if "credential" in missing and re.match(r"\s*(?:点击|点按|单击|点一下)", text) and not re.search(r"输入|填写|密码|验证码", text):
         return None
     start = min(int(s["start"]) for s in found)
@@ -308,7 +304,6 @@ def _missing_param_slots(hit: dict[str, Any]) -> list[str]:
 
 
 def compile_text_spans(text: str, layer: str) -> tuple[list[dict[str, Any]], str]:
-    """一整段编号步上的跨度。下标来自目录句式，不再按标点切开。"""
     raw = str(text or "")
     entries = _layer_entries(layer)
     reserved: list[tuple[int, int]] = []

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable legacy-layout migration and access-preservation checks."""
 import json
 from pathlib import Path
 import sqlite3

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Retired task-column IO, retained receipts and evidence-backed display checks."""
 from copy import deepcopy
 import os
 from pathlib import Path

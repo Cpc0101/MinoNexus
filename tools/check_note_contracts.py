@@ -1,4 +1,3 @@
-"""Pure note callback contracts; no Nexus database or device access."""
 import sys
 import json
 from pathlib import Path

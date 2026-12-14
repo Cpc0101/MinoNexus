@@ -1,4 +1,3 @@
-"""Sanitize copies at output boundaries; never transform execution inputs."""
 from __future__ import annotations
 
 import threading
@@ -36,8 +35,6 @@ def sanitize(value: Any) -> Any:
     global _ordered_values
     if isinstance(value, str):
         with _lock:
-            # Reuse the immutable ordering until a new secret is registered.
-            # Every string still acquires the lock and sees the latest snapshot.
             if _ordered_values is None:
                 _ordered_values = tuple(sorted(_values, key=len, reverse=True))
             secrets = _ordered_values

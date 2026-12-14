@@ -1,4 +1,3 @@
-"""Cross-run failure signatures with explicit comparability boundaries."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -41,7 +40,6 @@ def _canonical_endpoint_port(match: re.Match[str]) -> str:
 
 
 def _timestamp_sort_key(value: Any) -> tuple[int, float, str]:
-    """Order valid timestamps chronologically; keep unknown values deterministic."""
     raw = str(value or "").strip()
     if not raw:
         return 0, 0.0, ""
@@ -56,7 +54,6 @@ def _timestamp_sort_key(value: Any) -> tuple[int, float, str]:
 
 
 def canonicalize_failure_text(value: Any) -> str:
-    """Remove volatile execution IDs while retaining the stable failure semantics."""
     text = str(value or "").strip()
     if not text:
         return ""
@@ -178,7 +175,6 @@ def comparability_reasons(left: dict[str, Any], right: dict[str, Any]) -> list[s
 
 
 def analyze_failure_history(run_docs: Iterable[dict[str, Any]], *, case_ids: Iterable[str] | None = None) -> dict[str, Any]:
-    """Analyze immutable run documents, oldest first, without replaying execution."""
     wanted = set(str(case_id) for case_id in (case_ids or []) if str(case_id).strip())
     ordered_docs = sorted(
         [doc for doc in run_docs if isinstance(doc, dict)],

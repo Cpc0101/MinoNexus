@@ -1,4 +1,3 @@
-"""Validate an existing master key or atomically create it without replacement."""
 import base64
 import fcntl
 import hmac

@@ -1,4 +1,3 @@
-"""Public identity integration in temporary production/development data roots."""
 import ast
 import json
 import os

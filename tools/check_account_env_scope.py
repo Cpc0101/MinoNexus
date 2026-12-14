@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable SQLite/HTTP contract smoke; no services, target UI or shared data."""
 from __future__ import annotations
 
 import os

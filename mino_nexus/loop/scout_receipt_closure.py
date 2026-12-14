@@ -1,4 +1,3 @@
-"""Human-reviewed closure of an irretrievable Scout receipt, without replay."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -33,8 +32,6 @@ PROJECTED_OPEN_CASE = {"fail", "blocked", "cancelled"}
 def _case_open_for_closure(case: dict, receipt: ScoutRecord) -> bool:
     if case.get("status") in LIVE_CASE:
         return True
-    # A coordinator crash (e.g., transient SQLite lock) can project a case row to
-    # fail/blocked while the ScoutRecord stayed unsealed/non-terminal at v0.
     return (case.get("status") in PROJECTED_OPEN_CASE
             and int(case.get("summary_version") or 0) == 0
             and case.get("sealed") is not True
@@ -103,8 +100,6 @@ def _scope(db, run, receipt):
         if not devices:
             raise ValueError("receipt_closure_scope_changed")
     else:
-        # Legacy records created before execution-resource fencing may hold only
-        # DeviceReservation / DeviceResourceLease / task-level PoolAccount leases.
         unreleased = db.query(ExecutionResource).filter_by(
             run_id=run.run_id, owner_user_id=run.owner_user_id, sn=receipt.sn
         ).filter(ExecutionResource.state != "released").all()
@@ -163,7 +158,6 @@ def _scope(db, run, receipt):
                           for a, lease, r in accounts],
              "write_actions": sorted(actions), "unscoped_write_actions": sorted(unscoped),
              **({"legacy_unscoped_resources": True} if not has_fence else {})}
-    # A transient lookup error changing its reason does not invalidate reviewed evidence.
     fingerprint = {k: v for k, v in scope.items() if k != "verification_reason"}
     fingerprint.update(write_actions=actions, record_store_id=context.get("record_store_id"),
                        resource_epochs=req.get("resource_epochs") or {}, resource_attempt_id=req.get("attempt_id") or "")
@@ -284,7 +278,6 @@ def approve(task_id, session_id, *, admin, review_id, stopped, writes_resolved):
             receipt.context = {**receipt.context, "manual_receipt_closure": closed_review,
                 "resource_resolution": resolution,
                 "receipt_verification": {**receipt.context["receipt_verification"], "state": "manually_closed"}}
-            # A local tombstone fences callbacks and dispatch without manufacturing a Scout summary.
             receipt.status = "blocked"
             case.update(status="blocked", summary="原接单回执缺失，已人工收口；未重发", failure_stage="receipt_verification",
                         reason_code=CLOSED, finished_at=now, execution_started="unknown", sealed=False,

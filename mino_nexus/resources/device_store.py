@@ -1,9 +1,3 @@
-"""设备身份落盘：一条 SN 一行。
-
-实体手机（Android / iOS）**不记录账号归属**：插在哪台 Scout 电脑上就在哪展示和
-执行，任何已登录用户都能看到并使用。落盘只保存当前位置与硬件事实；历史账
-号归属在下次心跳时清空。Web 槽位是 `web`+scout_id，归属仍跟随已认证节点。
-"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -128,7 +122,6 @@ def remember(
     status: str = "",
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """按 SN upsert；实体设备只记位置，Web/桌面槽按节点认证账号归属。"""
     sid = str(sn or "").strip()
     if not sid:
         return {}
@@ -164,7 +157,6 @@ def remember(
             row["current_studio_id"] = studio
         is_virtual = str(row.get("device_kind") or "").strip().lower() == "virtual_slot"
         if is_physical_platform(str(row.get("platform") or platform)) and not is_virtual:
-            # 实体手机不归属账号；顺手清掉历史版本留下的归属与显示名。托管虚拟槽位保留节点归属。
             row["owner_user_id"] = ""
             row["owner_name"] = ""
         else:

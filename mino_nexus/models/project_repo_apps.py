@@ -1,4 +1,3 @@
-"""项目脚本仓库的应用清单。由 agent 通过 MCP 同步，Nexus 不读仓库、不碰 config.yaml。"""
 from __future__ import annotations
 
 from sqlalchemy import JSON, Column, Integer, String

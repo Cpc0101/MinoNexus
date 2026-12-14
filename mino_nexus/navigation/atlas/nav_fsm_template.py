@@ -1,32 +1,9 @@
-"""NavFSM 空壳模板：校准前先把骨架建起来。
-
-设计稿 docs/专题/导航图谱.md §8.5、§10.3。
-
-§8.5 把配置分成两半：
-
-| 可先写（与 hierarchy 无关） | 必须等 walkthrough（禁止残留 `__CALIBRATE__`） |
-|---|---|
-| `app_id` / `version` / `test_data` 骨架 | `detect.match_any` 里的 `resource_id_regex` |
-| `state_id` + `identify` 骨架 | `detect.strength` |
-| 边的 `from` / `to`、`guard` 逻辑、`effect_assert` **结构** | `effect_assert.require_any` 实测 id |
-| `recover` 边模板 | `meta.hierarchy_calibration.*` 实测字段 |
-| `scroll_into_view` 字段存在 | 需滚动的边的 `scroll_into_view` 参数 |
-
-本模块产出的就是左列，右列一律填 `__CALIBRATE__` —— 于是 `validate_nav_fsm` 会拒绝它进 runtime
-（`load` / `PUT` 双向门禁），逼着人把实测值补完。**这是特性不是缺陷**：宁可跑批时明确报「未校准」，
-也不要让一份猜出来的配置悄悄生效。
-
-状态名是**通用占位**（`page.home` / `page.list` / …），不是任何被测 App 的东西 —— 拿到手第一件事
-就是按实际界面改名。
-"""
 from __future__ import annotations
 
 from typing import Any
 
 from mino_nexus.navigation.atlas.nav_fsm_store import CALIBRATE_MARK, DEFAULT_VERSION
 
-# 通用骨架：主导航根 → 列表 → 详情 → 二次确认弹窗。够覆盖设计稿 §3.3 说的
-# 「列表 guard 不足以覆盖『进详情页再操作』」那类流程。
 DEFAULT_SCREENS: tuple[tuple[str, str], ...] = (
     ("page.home", "page"),
     ("page.list", "page"),
@@ -36,7 +13,6 @@ DEFAULT_SCREENS: tuple[tuple[str, str], ...] = (
 
 
 def _identify_skeleton(state_id: str, kind: str) -> dict[str, Any]:
-    """identify 的结构先摆好，landmark 文案等校准时照着实屏填。"""
     signals: list[dict[str, Any]] = [
         {"signal": "text_landmarks", "any": [CALIBRATE_MARK], "none_of": []}
     ]
@@ -46,7 +22,6 @@ def _identify_skeleton(state_id: str, kind: str) -> dict[str, Any]:
 
 
 def _guard_skeleton() -> dict[str, Any]:
-    """一个 widget、两个态（正/反）。真实应用往往不止一个，校准后自行增删。"""
     return {
         "widget.primary": {
             "states": {
@@ -100,7 +75,6 @@ def build_template(
     screens: list[tuple[str, str]] | None = None,
     anchor_field: str = "case.nav_anchor.author_name",
 ) -> dict[str, Any]:
-    """产出一份待校准的骨架。**故意含 `__CALIBRATE__`，不能直接跑批。**"""
     rows = list(screens or DEFAULT_SCREENS)
     ids = [sid for sid, _ in rows]
 
@@ -129,7 +103,6 @@ def build_template(
             "on_fail": {},
             "scroll_into_view": {},
         }
-        # 列表 → 详情这条最可能要滚动到目标行（§10.4），把字段先摆出来
         if i == 1:
             edge["guard"] = {
                 "widget.primary": "on",
@@ -146,7 +119,6 @@ def build_template(
             }
         edges.append(edge)
 
-    # 恢复边是全局的，`from` 留空表示任意状态可走（§2.3）
     for cap in ("press_back", "close_dialog", "go_home", "restart_target_app"):
         edges.append(
             {
@@ -188,7 +160,6 @@ def build_template(
 
 
 def pending_marks(doc: dict[str, Any]) -> list[str]:
-    """列出还没补完的字段路径。Studio 拿它渲染「还差哪些」的清单。"""
     out: list[str] = []
 
     def walk(node: Any, path: str) -> None:

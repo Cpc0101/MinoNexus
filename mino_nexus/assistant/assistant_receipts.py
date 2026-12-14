@@ -1,4 +1,3 @@
-"""崩溃后不盲重放写操作；只保存 ID/状态，不保存聊天正文和工具参数。"""
 import time
 import uuid
 from sqlalchemy import or_, and_, case
@@ -39,7 +38,6 @@ def finish(key: str, token: str, state: str, data: dict | None = None, *, reques
 
 
 def retire_server_leases():
-    """Preserve uncertain effects across startup; retry only never-started writes."""
     now = int(time.time())
     with session_scope() as db:
         return db.query(R).filter(R.state == "processing").update({

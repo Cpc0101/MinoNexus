@@ -1,4 +1,3 @@
-"""收工只看里程碑状态和 decision.status，不从模型 thought 里找固定句子。"""
 from __future__ import annotations
 
 

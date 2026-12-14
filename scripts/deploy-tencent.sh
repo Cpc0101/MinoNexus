@@ -96,9 +96,6 @@ if grep -q '^MINO_NEXUS_IMAGE_TAG=' .env.next; then
 else
   printf 'MINO_NEXUS_IMAGE_TAG=%s\n' "$image_tag" >> .env.next
 fi
-# Production traffic reaches Nexus through the same-host HTTPS reverse proxy.
-# Normalize legacy .env files so an old public bind cannot override the safe
-# loopback-only default from docker-compose.yml.
 if grep -q '^MINO_BIND_ADDRESS=' .env.next; then
   sed -i 's/^MINO_BIND_ADDRESS=.*/MINO_BIND_ADDRESS=127.0.0.1/' .env.next
 else
@@ -145,12 +142,9 @@ PUBLIC_URL
   printf '%s=%s\n' "$key" "$value" >> .env.next
 }
 
-# A host-side nginx reaches the loopback-published container port through its bridge.
-# Honor an explicit operator allow-list; never trust an entire subnet or arbitrary XFF.
 proxy_ips=${MINO_PROXY_IPS:-}
 if [ -z "$proxy_ips" ]; then
   proxy_ips=$(sed -n 's/^MINO_PROXY_IPS=//p' .env.next | tail -n 1)
-  # Migrate the legacy wildcard to exact bridge peers rather than carrying it forward.
   case "$proxy_ips" in
     '*'|'"*"'|"'*'") proxy_ips="" ;;
   esac
@@ -168,7 +162,6 @@ if any(p.is_unspecified or p.is_multicast or getattr(p, "scope_id", None) for p 
 print(",".join(dict.fromkeys(map(str, peers))))
 PEERS
 )
-# Compose prefers the shell variable over .env; use the same normalized value in both.
 export MINO_PROXY_IPS="$proxy_ips"
 sed -i '/^MINO_PROXY_IPS=/d' .env.next
 printf 'MINO_PROXY_IPS=%s\n' "$proxy_ips" >> .env.next
@@ -287,8 +280,6 @@ from pathlib import Path
 path = Path("/data/mino.db")
 if not path.is_file():
     raise SystemExit("Production database is missing")
-# The writer is stopped before copying. SQLite may need writable shared-memory
-# files even for a reader; recovery is confined to the disposable copy.
 with tempfile.TemporaryDirectory(prefix="mino-schema-probe-") as root:
     target = Path(root) / path.name
     for suffix in ("", "-wal", "-shm"):
@@ -306,7 +297,6 @@ rollback() {
   trap - ERR
   set +e
   capture_failure_diagnostics
-  # A migrated volume must not be restarted with an older schema contract.
   current_container=$(docker compose ps -aq nexus 2>/dev/null | head -n 1)
   if [ "$updated" -eq 1 ]; then
     if [ -z "$current_container" ]; then
@@ -449,7 +439,6 @@ prune_old_nexus_images() {
   done <<< "$images"
 }
 
-# Remove all historical Nexus tags after verified cutover, keeping only the active latest image.
 prune_old_nexus_images
 docker image prune -f >/dev/null 2>&1 || true
 docker builder prune -f >/dev/null 2>&1 || true

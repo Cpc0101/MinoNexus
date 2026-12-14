@@ -1,4 +1,3 @@
-"""登录页 ping 与运行态。"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Request

@@ -1,8 +1,3 @@
-"""Explicit, evidence-bound recovery. Stopping alone never releases resources.
-
-Human observation is the stronger reset proof. Stop evidence plus a package
-baseline uses the same account-lease clear so a device exit cannot leave the
-pool lease held."""
 from copy import deepcopy
 from datetime import datetime
 import time
@@ -60,8 +55,6 @@ def _snapshot(db, project_id, run_id, actor):
     aliases = lease_aliases(run_id, doc, actions)
     accounts = db.query(PoolAccount).filter_by(project_id=project_id).all()
     leases = {a.id: deepcopy(a.lease) for a in accounts if str((a.lease or {}).get('run_id') or '') in aliases}
-    # Pool leases of this run are released with the device proof. A missing
-    # account id on the execution-resource detail must not leave the lease held.
     resources = [{key: deepcopy(getattr(row, key)) for key in ('resource_key', 'attempt_id', 'execution_unit_id',
         'sn', 'epoch', 'state', 'expires_at', 'detail')} for row in rows]
     snapshot = {'run_id': run_id, 'app_id': run.app_id, 'env': doc.get('env_profile') or 'test',
@@ -117,7 +110,6 @@ def _evidence(db, session, event, snapshot, resource, actor):
         and resource['resource_key'] in (capture.get('resource_keys') or []))
     if resource['resource_key'].startswith('account:') and account_id not in _account_ids(db, session) and not captured_scope:
         raise ValueError('recovery_account_identity_missing')
-    # An observation followed by another action is not the resource's final state.
     later = db.query(SessionEvent).filter(SessionEvent.session_id == session.session_id,
         SessionEvent.seq > event.seq, SessionEvent.type.in_(['device/action', 'tool/call'])).all()
     for row in later:
@@ -157,7 +149,6 @@ def recover(project_id, run_id, body):
     from mino_nexus.resources import resource_settlement as settlement
     from mino_nexus.models.account_fact_candidate import AccountFactCandidate
     _assert_runtime_writable()
-    # The task lock and SQLite transaction cover all old claims and their replacement epochs.
     with run_store.locked(), session_scope() as db:
         db.execute(text('BEGIN IMMEDIATE'))
         actor = owned(db, project_id, write=True)
@@ -212,7 +203,6 @@ def recover(project_id, run_id, body):
             run_id=run_id, request_digest=request_digest,
             detail={'reason': body.reason, 'before': snapshot, 'result': result}, created_at=at))
         db.flush()
-        # Never mutate verdicts or replay the original write. Future runs acquire new epochs.
         db.commit()
         run_store.invalidate_cached_run(run_id)
         run_store.notify_resource_change()

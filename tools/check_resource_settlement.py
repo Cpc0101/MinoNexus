@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable recovery/fault/concurrency contracts; no services or real resources."""
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -228,7 +227,6 @@ def main():
             reject(lambda: records.settle_resources(records.get(sid)), 'resource_resolution_conflict')
             assert state('lease-snapshot') == before
             print('PASS: changed same-task account lease rejects the complete settlement, not only the account release')
-            # A fresh interpreter must read the first decision, not settle the set again.
             before = state('safe')
             child = subprocess.run([sys.executable, '-B', '-c', """
 import mino_nexus.startup

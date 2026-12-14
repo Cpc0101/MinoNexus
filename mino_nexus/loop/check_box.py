@@ -1,4 +1,3 @@
-"""Generic checked-state operation. No login, consent text, or app-specific lookup."""
 import time
 
 
@@ -28,8 +27,6 @@ def execute(event, *, ctx, router, t0):
     def select(*, previous=None):
         nodes = _hierarchy_nodes(ctx)
         if previous is not None and not resource:
-            # node_ref 仅对原采集有效。动作后只能在新完整观察中唯一重定位，
-            # 不复用旧引用，不按 checked 状态筛选目标以免挑中另一个已勾选框。
             contract = getattr(ctx, 'observation_contract', None) or {}
             if not contract or contract.get('missing') or contract.get('truncated'):
                 return None
@@ -86,8 +83,6 @@ def execute(event, *, ctx, router, t0):
                       'point_policy': 'coordinate'}
         from mino_nexus.action_space.scheme import use_visual_fallback
         from mino_nexus.records.eventlog.writer import active_writer
-        # 已用当前截图正向核对这个精确原生控件，坐标动作必须同步切换观察策略。
-        # 否则 device_execute_params 会把 point_policy 改回 node，拒绝实际有效的视觉目标。
         use_visual_fallback(ctx, reason='native_checkbox_positive_visual_state', writer=active_writer())
     if resource:
         tap_params['target'] = {'resource_id': resource}
@@ -97,10 +92,8 @@ def execute(event, *, ctx, router, t0):
                            params=tap_params, label='设置复选框状态')
     if not _exec_ok(tap):
         return result(tap.status, str(tap.error or tap.summary), tap.raw_response)
-    # Exactly one write. A missing post-state never causes a second toggle.
     try:
         invalidate_evidence_cache(ctx)
-        # Never accept a stale pre-action node as post-action evidence.
         ctx.nav_hierarchy_nodes = []
         bind_fresh_observation(ctx, router)
     except Exception:

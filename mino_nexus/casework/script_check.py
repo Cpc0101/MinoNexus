@@ -1,4 +1,3 @@
-"""确认脚本能被执行。不限制导入、调用或属性访问。"""
 from __future__ import annotations
 
 import ast
@@ -23,7 +22,6 @@ class ScriptRejected(ValueError):
 
 
 def _string_token_lines(text: str) -> dict[int, str]:
-    """只把字符串字面量当作账号候选，注释和标识符不算。"""
     lines: dict[int, str] = {}
     try:
         for token in tokenize.generate_tokens(io.StringIO(text).readline):
@@ -60,7 +58,6 @@ def _check_account_literals(text: str) -> None:
 
 
 def check_script(source: str, *, role: str) -> None:
-    """role 是 run、pretest 或 posttest。空脚本不检查。"""
     text = str(source or "")
     if not text.strip():
         return

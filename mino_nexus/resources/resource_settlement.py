@@ -1,9 +1,3 @@
-"""Fenced, atomic device/account settlement after a caller's evidence review.
-
-Callers keep their stop/baseline/reviewer gates. This module rechecks original
-receipt identity, complete epoch sets and auxiliary lease snapshots, then records
-one durable decision in the same transaction as all releases. It never commits.
-"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -46,7 +40,6 @@ def _receipt_snapshot(record) -> dict:
 
 
 def record_scope(db, record) -> list:
-    """A stale or partially replaced epoch set cannot release even its surviving rows."""
     request = (record.context or {}).get("resource_request") or {}
     epochs = request.get("resource_epochs") or {}
     if not request.get("attempt_id") or not epochs:
@@ -62,7 +55,6 @@ def record_scope(db, record) -> list:
 
 
 def validate_reviewed_attempts(resources, indexed, actions) -> None:
-    """A baseline for an older write cannot authorize another attempt on the same SN."""
     for resource in resources:
         if resource.state == "released":
             continue
@@ -78,7 +70,6 @@ def validate_reviewed_attempts(resources, indexed, actions) -> None:
 
 def capture(db, *, run, resources, aliases: set[str], indexed, sns: set[str] | None = None,
             auxiliary: bool = True, whole_task: bool = True, reservation_keys: set[str] | None = None) -> dict:
-    """Capture only holdings covered by the caller's already-validated evidence."""
     aliases = {str(alias) for alias in aliases if alias}
     resources = list(resources)
     rows = [row for row in resources if row.state != "released"]
@@ -131,7 +122,6 @@ def capture(db, *, run, resources, aliases: set[str], indexed, sns: set[str] | N
             continue
         fence = db.get(ExecutionResource, f"account:{account.project_id}:{account.id}")
         if fence is not None and fence.state != "released" and fence.resource_key not in selected:
-            # A newer attempt in the same task is not an alias of the old one.
             if whole_task:
                 raise ValueError("resource_resolution_conflict")
             continue
@@ -165,7 +155,6 @@ def capture(db, *, run, resources, aliases: set[str], indexed, sns: set[str] | N
                 continue
             if lease.sn not in verified_sns or (lease.project_id and lease.project_id not in projects):
                 raise ValueError("resource_resolution_conflict")
-            # A run-level lease also covers siblings on this SN.
             siblings = db.query(ExecutionResource).filter_by(run_id=task_id, sn=lease.sn).filter(
                 ExecutionResource.state != "released").all()
             if any(row.resource_key not in selected for row in siblings):
@@ -182,7 +171,6 @@ def capture(db, *, run, resources, aliases: set[str], indexed, sns: set[str] | N
 
 def commit(db, scope: dict, *, actor: str, verification_kind: str, evidence: dict,
            request_id: str = "", reason: str = "verified_terminal_stop") -> dict:
-    """Revoke a complete captured set exactly once; all callers use BEGIN IMMEDIATE."""
     public_scope = {**scope, "accounts": [{"account_id": item["account_id"], "project_id": item["project_id"],
                     "lease_digest": digest(item["lease"])} for item in scope["accounts"]]}
     binding = {"scope": public_scope, "verification_kind": verification_kind, "evidence": evidence}
@@ -261,7 +249,6 @@ def commit(db, scope: dict, *, actor: str, verification_kind: str, evidence: dic
 
 
 def durable_release_block(db, run_id: str, sn: str = "", *, session_id: str = "") -> bool:
-    """Legacy cleanup must not bypass durable receipt settlement, even after TTL."""
     records = db.query(ScoutRecord).filter((ScoutRecord.task_id == run_id) |
         (ScoutRecord.session_id == run_id) | (ScoutRecord.attempt_id == run_id)).all()
     if sn:
@@ -270,7 +257,7 @@ def durable_release_block(db, run_id: str, sn: str = "", *, session_id: str = ""
     if session_id:
         selected = [record for record in records if record.session_id == session_id]
         if records and not selected:
-            return True  # An unknown lease session is not covered by another attempt's release.
+            return True
         records = selected
     if any((record.context or {}).get("resource_resolution", {}).get("state") != "released" for record in records):
         return True

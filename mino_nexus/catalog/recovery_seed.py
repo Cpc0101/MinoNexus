@@ -1,4 +1,3 @@
-"""L0 恢复规则种子（insert-only）+ 已有规则 payload 升级。"""
 from __future__ import annotations
 
 from typing import Any
@@ -303,21 +302,9 @@ _SYSTEM_MEDIA_PICKER_DISMISS: dict[str, Any] = {
 }
 
 
-
-
-
-
-
-
-
-
-
 CHECK_RUN_ENV_DESCRIPTION = (
     "确认批次 env/platform/otp；前置不要调用，环境由 env_profile 确定。"
 )
-
-
-
 
 
 FSM_NAVIGATE_DESCRIPTION = (
@@ -329,9 +316,6 @@ _FSM_NAVIGATE_PAYLOAD: dict[str, Any] = {
     "caller": "nexus_fsm_navigate",
     "mode": "advise",
 }
-
-
-
 
 
 GET_OTP_DESCRIPTION = (
@@ -363,15 +347,6 @@ _STRUCTURAL_RECOVERY_PAYLOAD: dict[str, Any] = {
 }
 
 
-
-
-
-
-
-
-
-
-
 _TARGET_APP_CAPS = (
     "launch_app",
     "close_app",
@@ -383,14 +358,7 @@ _TARGET_APP_CAPS = (
 )
 
 
-
-
-
-
-
-
 def register_current_local_capabilities() -> None:
-    """Synchronize current local declarations, retaining disabled state and audit rows."""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.catalog import CatalogEntry
     from mino_nexus.catalog.tool_schema import PARAM_DEFAULTS, schema_to_param_rows
@@ -413,7 +381,6 @@ def register_current_local_capabilities() -> None:
                         "observe": "program", "implementations": [],
                         "channel_contract_version": 1,
                         "params": schema_to_param_rows(PARAM_DEFAULTS[cid])})
-        # 模型侧的恢复入口：只有这一个能力，具体动作由块目录声明。
         sync_system_capability(
             db, cid="run_flow_block", kind="recovery", title="执行逻辑块",
             description="按块 id 执行一组已声明步骤（恢复类：拉回前台 / 重启应用 / 唤醒解锁 / system_dialog / privacy）。",

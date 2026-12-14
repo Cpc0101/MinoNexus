@@ -1,4 +1,3 @@
-"""登录后一次拉齐身份与门禁。"""
 from __future__ import annotations
 
 from fastapi import APIRouter, Header

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Durable, bounded notification delivery using inert IM connectors."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path

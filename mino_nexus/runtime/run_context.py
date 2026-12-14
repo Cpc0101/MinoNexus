@@ -1,25 +1,5 @@
-"""从 Scout 上报的 manifest 构造 RunContext。
-
-port(nexus): `RunContext` 这个 dataclass 原样搬自 MiniOrangeServer
-`server/services/runtime/run_context.py`（40 个字段一字不改 —— prompt 和落库都按它的
-形状读）。**但工厂函数是重写的。**
-
-为什么必须重写：上游 `build_run_context()` 干的是**探测** ——
-`connectivity_probe.probe_adb/remote/vlm/hitl`、`probe_playwright()`、
-`driver.agent.Crawl.device_bootstrap.resolve_mobile_serial`、查 `MDevice` 表。
-
-拆分后：
-  - 通道连通性       ← **Scout 的 REGISTER / HEARTBEAT**（CLAUDE.md §6：不要自己探）
-  - adb serial      ← Scout 的 manifest / EXECUTE.device_hint
-  - 设备元信息       ← Nexus 的设备表（models/ 未搬，暂取 Scout 上报的 model/platform）
-  - vlm / hitl 通道  ← 本仓自己就知道（有没有配 provider、UI 在不在）
-
-所以工厂改成 `from_node(session, sn, ...)`：把 NodeSession 翻译成 RunContext，
-零探测、零设备访问。
-"""
 from __future__ import annotations
 
-# 设备谓词已下沉到契约层；此处 re-export，保持 `from mino_nexus.runtime.run_context import is_web_slot` 可用。
 from mino_nexus.contract.execution.device import is_per_node_web_sn, is_web_slot  # noqa: F401
 
 from dataclasses import dataclass, field
@@ -32,11 +12,6 @@ TAG = "RunContext"
 
 @dataclass(kw_only=True, slots=True)
 class LoopState:
-    """Per-case runtime state. Slots reject misspelled/undeclared writes.
-
-    Runtime handles/evidence are deliberately excluded from the public context
-    snapshot; their owners emit session events instead of deep-copying handles.
-    """
     resolved_case: Any = field(default=None, metadata={"runtime_only": True})
     execution_cleanup_active: bool = field(default=False, metadata={"runtime_only": True})
     scout_run_id: str = field(default='', metadata={"runtime_only": True})
@@ -63,15 +38,10 @@ class LoopState:
     device_session_source: str = field(default='', metadata={"runtime_only": True})
     _evidence_cache: Any = field(default=None, metadata={"runtime_only": True})
     app_foreground: str = field(default='', metadata={"runtime_only": True})
-    # 定位链开关（off / on）；由 stamp_runtime 写，slot dataclass 必须显式声明。
     locator_chain: str | None = field(default=None, metadata={"runtime_only": True})
-    # 前台探测去重（取证 / guard / 启动核验在一回合里会各问一次）
     _fg_probe_cache: Any = field(default=None, metadata={"runtime_only": True})
     _fg_result_cache: Any = field(default=None, metadata={"runtime_only": True})
-    # 程序块连续「拿不到锚点/坐标」的次数，用于退化到看图 + 三次后记账
     program_block_unresolved: Any = field(default=None, metadata={"runtime_only": True})
-    # 页面入口（navigation/entries）刚点过的入口 id；slots 数据集里没声明就会
-    # 直接 AttributeError（cr-f27bf8835b60 的 case-f1cba7fc 死在 15 秒）。
     _nav_entry_tapped: Any = field(default=None, metadata={"runtime_only": True})
     app_launch_confirmed: bool = field(default=False, metadata={"runtime_only": True})
     web_focus: Any = field(default=None, metadata={"runtime_only": True})
@@ -119,7 +89,6 @@ class LoopState:
 
 @dataclass(slots=True)
 class RunContext(LoopState):
-    """一次执行的上下文；未知平台保留 None，不能推断为 Android。"""
 
     sn: str
     platform: str | None = None
@@ -132,20 +101,16 @@ class RunContext(LoopState):
     execution_binding: dict[str, Any] | None = None
     execution_binding_menu: Callable[[str], set[str]] | None = field(default=None, repr=False, compare=False)
 
-    # 任务归属：落到 trace，供按应用/任务查询用例历史
     app_id: str = ""
     batch_id: str = ""
-    # 项目是应用的服务端归属，不能用 app_id 作为控件命名空间。
     project_id: str = ""
 
-    # 设备元信息
     device_type: str = ""
     model: str = ""
     os_version: str = ""
     resolution: str = ""
     role: str = ""
 
-    # 通道状态（state + meta）。**来自 Scout 上报，不是本仓探的。**
     remote: dict[str, Any] = field(default_factory=dict)
     adb: dict[str, Any] = field(default_factory=dict)
     vlm: dict[str, Any] = field(default_factory=dict)
@@ -157,35 +122,25 @@ class RunContext(LoopState):
     desktop_capabilities: list[str] = field(default_factory=list)
     session_generation: str = ""
 
-    # AI provider hints
     provider_id: str = ""
     model_name: str = ""
 
-    # 被测应用包名
     target_package: str = ""
 
-    # 应用基础逻辑快照（下发时从库拷入，本趟任务内不变）
     playbook: dict[str, Any] = field(default_factory=dict)
-    # 本条用例开跑前租到的测试资源
     accounts_brief: str = ""
-    # 账号回调按 slot 取账号时，副本上下文显式带上当前 slot。
-    # RunContext 是 slots dataclass，未声明字段不能动态赋值。
     account_slot: str = ""
     picked_account: dict[str, Any] = field(default_factory=dict)
     resource_lease: dict[str, Any] = field(default_factory=dict)
-    # 一次脚本执行可租多个账号；slot 是账户用途/身份槽，不是“一个用例只能租一次”。
-    # 兼容字段 picked_account/resource_lease 始终指向 default（不存在时指向最近租约）。
     leased_accounts: list[dict[str, Any]] = field(default_factory=list)
     leased_account_leases: list[dict[str, Any]] = field(default_factory=list)
     leased_account_by_slot: dict[str, str] = field(default_factory=dict)
     resource_env: dict[str, Any] = field(default_factory=dict)
-    # 开跑前设备预置 / 登录态事实
     keep_permission_prompt: bool = False
     provision_report: dict[str, Any] = field(default_factory=dict)
     session_fact: dict[str, Any] = field(default_factory=dict)
     task_session: dict[str, Any] = field(default_factory=dict)
     task_memory: list = field(default_factory=list)
-    # 清缓存 / 杀进程之后登录态不再可信，必须重新看图
     session_dirty: bool = False
     case_scene: dict[str, Any] = field(default_factory=dict)
     app_version: str = ""
@@ -198,12 +153,9 @@ class RunContext(LoopState):
     observation_contract: dict[str, Any] = field(default_factory=dict)
     env_label: str = ""
     env_fact: dict[str, Any] = field(default_factory=dict)
-    # 发码时刻（unix），Gmail IMAP 取码时间窗
     otp_sent_at: float = 0.0
-    # 跑批发起用户，用于读取 gmail_otp 插件密钥
     plugin_user_id: str = ""
 
-    # ---- 拆分新增：这条 run 派给了哪个节点 ----
     node_id: str = ""
     execution_mode: str = "agent"
 
@@ -219,10 +171,6 @@ class RunContext(LoopState):
 
     @property
     def connectivity_flags(self) -> dict[str, bool]:
-        """喂给 catalog.registry.filter_capabilities。
-
-        使用 platform_contract.channel_connected 的统一连通状态口径。
-        """
         def _ok(d: dict[str, Any]) -> bool:
             from mino_nexus.core.platform_contract import channel_connected
             return channel_connected(d)
@@ -237,8 +185,8 @@ class RunContext(LoopState):
             "win": _ok(self.desktop) if self.platform == "win" else False,
             "vlm": _ok(self.vlm),
             "hitl": _ok(self.hitl),
-            "ai_persona": _ok(self.vlm),   # 拟人化依赖 VLM
-            "internal": True,               # wait/noop 永远可用
+            "ai_persona": _ok(self.vlm),
+            "internal": True,
         }
 
     @property
@@ -247,7 +195,6 @@ class RunContext(LoopState):
         return any(flags.get(k) for k in ("adb", "remote", "ios_wda", "playwright", "desktop"))
 
     def to_prompt_brief(self, *, app_cache_cleared: bool = False) -> dict[str, Any]:
-        """注入到 PLAN_OVERVIEW / decide prompt 的 connectivity_brief 区段。"""
         flags = self.connectivity_flags
         return {
             "sn": self.sn,
@@ -266,12 +213,8 @@ class RunContext(LoopState):
         from copy import deepcopy
         from dataclasses import fields
 
-        # Never deepcopy router/cursor/callback objects, which may own locks.
         return {item.name: deepcopy(getattr(self, item.name)) for item in fields(self)
                 if not item.metadata.get("runtime_only") and item.name != "execution_binding_menu"}
-
-
-# ---------------- 工厂：从 Scout 的 manifest 构造 ----------------
 
 
 def _channel(state: str, **meta: Any) -> dict[str, Any]:
@@ -289,10 +232,6 @@ def from_node(
     model_name: str = "",
     target_package: str = "",
 ) -> RunContext:
-    """NodeSession + sn → RunContext。**零探测、零设备访问。**
-
-    `session` 是 `node_registry.NodeSession`（用 Any 避免循环 import）。
-    """
     dev = (session.devices or {}).get(sn)
     channels = dict(getattr(dev, "channels", None) or {})
 
@@ -312,10 +251,8 @@ def from_node(
     )
 
     def _state_for(channel: str, executor: str) -> dict[str, Any]:
-        """只看这台 sn 自己报的通道。节点上装了 adb 插件 ≠ 这台设备能走 adb。"""
         raw = channels.get(channel)
         if raw is None and channel in {"mac", "win"}:
-            # Older Scout manifests keyed the native channel as "desktop".
             raw = channels.get("desktop")
         if isinstance(raw, dict):
             state = str(raw.get("state") or raw.get("status") or "").strip()
@@ -346,7 +283,6 @@ def from_node(
         if not ctx.model:
             ctx.model = "API runner" if platform == "api" else "本机浏览器"
 
-    # vlm / hitl 是 Nexus 自己的能力，本仓直接知道，不用问 Scout
     ctx.vlm = _probe_vlm(provider_id, model_name)
     ctx.hitl = _probe_hitl()
 
@@ -360,11 +296,6 @@ def from_node(
 
 
 def build_run_context(sn: str, *, inflight: bool = False, **kwargs: Any) -> RunContext:
-    """按 sn 找节点再构造，缺失平台保持未知。
-
-    找不到节点时返回一个**通道全空**的 RunContext —— `has_control_channel` 为 False，
-    上层应据此 decline，而不是拿着空菜单去问 LLM。
-    """
     from mino_nexus.resources.node_registry import get_registry
 
     registry = get_registry()
@@ -375,7 +306,6 @@ def build_run_context(sn: str, *, inflight: bool = False, **kwargs: Any) -> RunC
                          run_id=str(kwargs.get("run_id") or ""),
                          app_id=str(kwargs.get("app_id") or ""),
                          batch_id=str(kwargs.get("batch_id") or kwargs.get("run_id") or ""))
-        # 每个通道各自独立的对象：原来循环里每次都会新建，不能共用一份
         ctx.adb = _channel("disconnected", reason=why)
         ctx.remote = _channel("disconnected", reason=why)
         ctx.ios = _channel("disconnected", reason=why)
@@ -389,7 +319,6 @@ def build_run_context(sn: str, *, inflight: bool = False, **kwargs: Any) -> RunC
 
 
 def bind_case_project(ctx: RunContext, case: dict[str, Any]) -> str:
-    """在恢复租约、知识检索及设备执行前绑定真实项目；旧用例可省略项目键。"""
     from mino_nexus.resources import project_store
 
     app_id = str(ctx.app_id or "").strip()
@@ -415,7 +344,6 @@ def bind_case_project(ctx: RunContext, case: dict[str, Any]) -> str:
 
 
 def _probe_vlm(provider_id: str = "", model_name: str = "") -> dict[str, Any]:
-    """有没有配可用的 LLM provider。这是本仓的设置，不是设备状态。"""
     try:
         from mino_nexus.platform import settings
 
@@ -431,17 +359,7 @@ def _probe_vlm(provider_id: str = "", model_name: str = "") -> dict[str, Any]:
 
 
 def _probe_hitl() -> dict[str, Any]:
-    """有没有人能被问到。
-
-    上游 `connectivity_probe.probe_hitl()` 看的是有没有 UI observer 在线。
-    `websocket/observers.py` 尚未搬迁 —— 暂报 unavailable，**不假装可用**：
-    假装可用会让 LLM 选 human_* 能力，然后卡在没人应答上。
-    """
     return _channel("unavailable", reason="UI observers 尚未搬迁（websocket/observers.py）")
-
-
-# ---------------- 平台判断（上游同名函数，去掉 playwright_hub 依赖） ----------------
-
 
 
 def _looks_ios_token(value: str) -> bool:
@@ -449,17 +367,10 @@ def _looks_ios_token(value: str) -> bool:
     return "ios" in t or "iphone" in t or "ipad" in t
 
 
-# 单 Scout 节点共享 Web lane 的兼容默认值；运行时以 Scout 心跳为准。
 from mino_nexus.core.slots import WEB_PLAYWRIGHT_PARALLEL_LANES, version_string_looks_invalid  # noqa: F401,E402
 
 
-
-
-
-
-
 def device_platform_kind(device_type: str = "", channels: Any = None, sn: str = "") -> str:
-    """根据设备元信息判断 android / ios / web。"""
     if is_web_slot(sn, device_type):
         return "web"
     dt = str(device_type or "").lower()
@@ -478,7 +389,6 @@ def device_platform_kind(device_type: str = "", channels: Any = None, sn: str = 
 
 
 def version_from_execute_result(raw: dict[str, Any] | None) -> str:
-    """从 Scout get_app_version 的 raw_response 提取版本字符串。"""
     if not isinstance(raw, dict):
         return ""
     for key in ("app_version", "version", "version_name", "versionName", "name"):
@@ -494,16 +404,12 @@ def version_from_execute_result(raw: dict[str, Any] | None) -> str:
     return ""
 
 
-
 def execute_result_ok(result: Any) -> bool:
     st = getattr(getattr(result, "status", None), "value", None) or getattr(result, "status", "")
     return str(st or "").lower() in ("pass", "passed", "ok", "success")
 
 
 def stamp_app_version(ctx: Any, version: str) -> None:
-    """上游同名函数。Scout 侧的 get_app_version 现在把版本放 raw_response 回传，
-    由调用方拿到 EventResult 后调这里落到 ctx。
-    """
     try:
         ctx.remember_app_version(version)
     except Exception:

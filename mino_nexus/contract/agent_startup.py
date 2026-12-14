@@ -1,6 +1,3 @@
-"""Startup presentation is not an external agent's terminal response."""
-
-
 PROGRESS_TOOLS = frozenset({'agent_workflow_start', 'agent_workflow_plan', 'agent_workflow_draft',
     'agent_workflow_context', 'agent_workflow_execution', 'agent_workflow_finding',
     'resource_asset_prepare', 'resource_asset_prepared', 'debug_case', 'debug_case_execute', 'case_run'})

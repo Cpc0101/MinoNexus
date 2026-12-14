@@ -1,4 +1,3 @@
-"""Optional bounded DBAPI writer intervals; no SQL, parameters or identity retained."""
 from collections import deque
 import itertools
 import json
@@ -37,7 +36,6 @@ def coordinates():
 
 
 def operation(sql):
-    # Comments, CTEs and complex statements remain unknown, not guessed writes.
     if not isinstance(sql, str):return 'unknown'
     match = re.match(r'^\s*([A-Za-z]+)(?:\s+([A-Za-z]+))?', sql[:128])
     if not match:return 'unknown'
@@ -131,7 +129,6 @@ class Observation:
             while self.enabled():
                 self.wake.wait(.1);self.wake.clear();self.drain()
             self.drain()
-            # Loss and active writers at expiry are explicit incomplete coverage.
             try:self.sink({'schema':1,'epoch':self.epoch,'event':'observation_closed','dropped':self.dropped,
                 'sink_failures':self.sink_failures,'active_unfinished':len(self.active),
                 'coverage':'incomplete_process_local_window'})
@@ -157,7 +154,6 @@ def connection_factory(observer):
             except Exception:pass
 
         def _invalidate(self):
-            # Discard identity before any optional sampling or event delivery.
             self._observation_valid=False
             self._observation_writer=None
             self._observation_started=None
@@ -200,8 +196,6 @@ def connection_factory(observer):
                 return False
 
         def _mode(self):
-            # Legacy fallback is a property of the native API, never of a
-            # failed instance lookup (getattr defaults swallow AttributeError).
             if 'autocommit' not in vars(sqlite3.Connection):return 'legacy'
             try:
                 value=self.autocommit
@@ -231,8 +225,6 @@ def connection_factory(observer):
                 self._invalidate()
                 return fn()
             if kind in {'batch','script','unknown'}:
-                # One DBAPI call may commit, open, or partially execute several
-                # transactions. End attribution, never infer a batch's writer.
                 self._boundary('opaque_statement_boundary_unknown')
             try:
                 started=observer.clock()
@@ -312,8 +304,6 @@ def connection_factory(observer):
                 state=self._transaction()
                 if state is False:self._boundary(label+'_error_transaction_ended_unknown')
                 elif state is None:self._boundary(label+'_error_state_unknown')
-                # A direct deferred-FK commit failure leaves the old transaction
-                # live; do not discard confirmed ownership in that case.
                 raise
             if not self._observation_valid:return result
             mode=self._mode()
@@ -333,8 +323,6 @@ def connection_factory(observer):
             except BaseException as exc:
                 self._observe('close_error',error=type(exc).__name__)
                 raise
-            # Live RETURNING cursors can retain the SQLite write lock after
-            # Connection.close returns. This is not a release timestamp.
             self._boundary('close_returned_release_unknown')
             self._observe('connection_closed')
             return result

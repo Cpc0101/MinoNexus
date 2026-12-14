@@ -1,4 +1,3 @@
-"""Frozen testing manifests; completion is reduced from one admitted run per part."""
 from collections import Counter
 from copy import deepcopy
 import re
@@ -190,7 +189,6 @@ def run_budget_exhausted(state, part, contexts, *, full):
 
 
 def admission(state, task):
-    """Validate every expanded input, including partial diagnostic executions."""
     part = part_for(state, (task.get('workflow_binding') or {}).get('plan_part_id', ''))
     if state.get('testing_control', {}).get('status', 'running') != 'running':
         raise ValueError('testing_plan_not_running')

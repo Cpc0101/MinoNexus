@@ -1,4 +1,3 @@
-"""从 recovery 规则生成 interrupt 子里程碑（P2+）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -16,16 +15,11 @@ _DISMISS_STEP: dict[str, Any] = {
 }
 
 
-
-# Explicit ordinary-runtime policy, shared by requirement construction and recovery.
-# These actions remain subject to the committed binding, current epoch and write guard.
 from mino_nexus.contract.interrupt_caps import BUILTIN_INTERRUPT_CAPS  # noqa: F401,E402
 
 
 def builtin_obstacle_steps(kind: str, *, app_id: str = "", consent_block: str = "") -> list[dict[str, Any]]:
     if kind == "consent":
-        # 协议/隐私弹窗交给逻辑块处理：意图在编译期就定好（同意 / 拒绝），运行时不再猜。
-        # consent_block 来自用例场景（case_scene.consent_block_id）；缺省按同意处理。
         block = str(consent_block or "").strip() or "fb.global.privacy.accept"
         steps = _block_obstacle_steps(app_id, block)
         if steps:
@@ -33,7 +27,6 @@ def builtin_obstacle_steps(kind: str, *, app_id: str = "", consent_block: str = 
         return [{"id": "interrupt_accept_consent", "title": "确认当前应用协议弹窗，使弹窗关闭并恢复被遮挡页面",
                  "kind": "visual_tap", "hook_cap": "tap_element", "optional": False}]
     if kind == "permission":
-        # 系统权限弹窗交给逻辑块（fb.global.system_dialog）处理，不再有专用恢复事件。
         steps = _block_obstacle_steps(app_id, "fb.global.system_dialog")
         if steps:
             return steps
@@ -46,7 +39,6 @@ def builtin_obstacle_steps(kind: str, *, app_id: str = "", consent_block: str = 
 
 
 def _block_obstacle_steps(app_id: str, block_id: str) -> list[dict[str, Any]]:
-    """把逻辑块的视觉步骤映射成恢复步骤（中断栈只认 hook_cap + kind）。"""
     try:
         from mino_nexus.navigation.atlas.nav_flow_block_catalog import resolve_effective_steps
 
@@ -72,11 +64,6 @@ def _block_obstacle_steps(app_id: str, block_id: str) -> list[dict[str, Any]]:
 
 
 def recovery_step_diagnostics(steps: list[dict[str, Any]], bound_ids: set[str]) -> list[dict[str, Any]]:
-    """恢复步骤不再按阶段能力名单准入。
-
-    阶段绑定里没有 tap_element / screenshot 时，以前会整段丢掉协议块。
-    现在只拒绝没有事件名的步骤。
-    """
     del bound_ids
     issues = []
     for step in steps:
@@ -93,8 +80,6 @@ def recovery_step_diagnostics(steps: list[dict[str, Any]], bound_ids: set[str]) 
 
 
 def bound_recovery_ids(ctx: Any, phase: str) -> set[str]:
-    """恢复动作的可用集合。菜单在绑定/纪元抖动时会 fail-closed 成空集，
-    恢复能力不该跟着消失，所以退回本次绑定的全部事件。"""
     check = getattr(ctx, "execution_binding_menu", None)
     ids = set(check(phase) or ()) if callable(check) else set()
     if ids:
@@ -150,7 +135,6 @@ def resolve_interrupt_steps(
     reason: str = "",
     allow_fallback: bool = True,
 ) -> list[dict[str, Any]]:
-    """匹配 recovery 规则 actions；无则 dismiss + 返回/等待。"""
     steps: list[dict[str, Any]] = []
     from mino_nexus.core.platform_contract import target_platform
     from mino_nexus.loop.llm_step_context import step_scope_key
@@ -194,14 +178,13 @@ def resolve_interrupt_steps(
                     _trace_selection("recovery/selected", {"rule_id": hit.rule_id, "phase": phase,
                         "capability_ids": [row["hook_cap"] for row in steps]})
                     break
-    except Exception as exc:  # Selection failure remains visible; it is not a no-match.
+    except Exception as exc:
         _trace_selection("recovery/selection_error", {"phase": phase,
             "reason_code": getattr(exc, "reason_code", "recovery_selection_failed"),
             "error_type": type(exc).__name__, "execution_started": "no"})
         return []
 
     if not steps and allow_fallback:
-        # 未命中配置规则时只等待；猜测关闭按钮或系统返回可能改变业务状态。
         steps.append(
             {
                 "id": "interrupt_wait",

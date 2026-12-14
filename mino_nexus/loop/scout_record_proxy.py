@@ -1,4 +1,3 @@
-"""Read Scout evidence through its original node connection; never persist media here."""
 from __future__ import annotations
 
 import asyncio
@@ -61,7 +60,6 @@ class Artifact:
 
 
 def find_record(session_id: str, owner_user_id: str) -> dict[str, Any] | None:
-    """The durable index, not current device liveness, chooses the record backend."""
     return scout_record_store.get(session_id, owner_user_id)
 
 
@@ -74,16 +72,11 @@ def _prepare_request(record, capability_id, params, timeout):
     scope = {key: str(record.get(key) or "") for key in ("task_id", "session_id", "attempt_id")}
     if not all(scope.values()) or not record.get("node_id"):
         raise RecordReadError("record_contract_invalid")
-    # A device may now belong to another node. Historical evidence must stay on
-    # the node admitted for this exact attempt, including while it is offline.
     node = get_registry().get_node(str(record["node_id"]))
     if node is None:
         raise RecordReadError("evidence_temporarily_unavailable")
-    # 实体手机不归账号所有：同一台手机插到别的账号的节点上，也能读回证据。
-    # 记录本身的 owner_user_id 已在上面校验，Web/桌面仍要求节点账号一致。
     if node.owner_user_id != owner and not is_physical_device(str(record.get("sn") or "")):
         raise RecordReadError("record_owner_mismatch")
-    # Scout 只认节点认证账号：实体手机跨账号时线路用节点 owner，返回后换回本地 owner。
     scope["owner_user_id"] = wire_owner(record, node)
     if not node.alive or node.send is None:
         raise RecordReadError("evidence_temporarily_unavailable")
@@ -121,7 +114,6 @@ async def _request_async(record: dict[str, Any], capability_id: str, params: dic
             node, request, scope = await asyncio.to_thread(_prepare_request, record, capability_id, params, timeout)
             try:
                 result = await node.send(P.MsgType.EXECUTE, request, timeout=timeout)
-                # NodeConnection returns None on cancellation for its synchronous consumers.
                 task = asyncio.current_task()
                 if task is not None and task.cancelling():
                     raise asyncio.CancelledError
@@ -253,7 +245,6 @@ def _decode_chunk(data, artifact_id, offset, length):
 
 
 def read_artifact_chunk(record: dict[str, Any], artifact_id: str, *, offset: int = 0, length: int = 32768) -> dict[str, Any]:
-    """Bounded MCP-readable bytes; SHA refers to the complete artifact, not this chunk."""
     _validate_public_chunk_length(length)
     return _public_chunk(*_read_chunk(record, artifact_id, offset, length))
 
@@ -273,8 +264,6 @@ def _public_chunk(data, chunk):
     result = {"record_source": "scout", **{key: data[key] for key in (
         "artifact_id", "mime_type", "total_size", "offset", "bytes_read", "eof", "data_base64", "sha256",
     )}}
-    # Text is a convenience view only. Always retain exact bytes so a UTF-8
-    # character split at a range boundary never silently changes the evidence.
     if data["mime_type"].startswith("text/") or any(kind in data["mime_type"] for kind in ("json", "xml")):
         try:
             decoded = chunk.decode("utf-8")

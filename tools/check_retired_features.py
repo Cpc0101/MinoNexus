@@ -1,4 +1,3 @@
-"""Isolated HTTP checks for retired interfaces; no live Scout or business data."""
 from contextlib import ExitStack
 import os
 from pathlib import Path

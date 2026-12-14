@@ -1,4 +1,3 @@
-"""一次点击只走一种模式。方案由任务上的 action_scheme 决定。"""
 from __future__ import annotations
 
 from typing import Any
@@ -13,7 +12,6 @@ _POINT_CAPS = frozenset({
 
 
 def stamp_scheme_params(cap_id: str, params: dict[str, Any] | None, scheme: str) -> dict[str, Any]:
-    """按任务方案盖章。visual 去掉锚点；dom 保留锚点，并补上 target。"""
     out = dict(params or {})
     cid = str(cap_id or "").strip()
     if cid not in _POINT_CAPS and cid != "input_text":
@@ -40,25 +38,17 @@ def stamp_scheme_params(cap_id: str, params: dict[str, Any] | None, scheme: str)
 
 def input_combination(cap_id: str, params: dict[str, Any] | None, scheme: str,
                       platform: str = "") -> dict[str, Any]:
-    """绑定和派发必须算出同一个输入组合，否则绑定里没有这条 operation。
-
-    Android 当前焦点只实现 append（Scout `input_contract` v2），这里和
-    `assemble_execute_params` 用同一条规则：避免绑定按 replace 建、派发按
-    append 找，最后报成"阶段不匹配"。
-    """
     stamped = stamp_scheme_params(cap_id, params, scheme)
     target = str(stamped.get("target_mode") or stamped.get("point_policy") or "").strip()
     mode = str(stamped.get("mode") or "replace").strip().lower()
     if mode not in ("replace", "append"):
         mode = "replace"
     if str(cap_id or "").strip() == "input_text" and str(platform or "").strip().lower() == "android":
-        # Android 只有 current_focus + append 一种输入契约，绑定必须按这个建。
         target, mode = "current_focus", "append"
     return {"contract_version": 2, "target_mode": target, "write_mode": mode}
 
 
 def visual_point_missing(cap_id: str, params: dict[str, Any] | None) -> bool:
-    """看图的点、长按、连点必须带 x,y。输入写当前焦点，不带坐标。方向滑动可以只有 direction。"""
     cid = str(cap_id or "").strip()
     p = params or {}
     if cid == "input_text":
@@ -71,7 +61,6 @@ def visual_point_missing(cap_id: str, params: dict[str, Any] | None) -> bool:
 
 
 def _node_bounds_for(out: dict[str, Any], nodes: Any) -> list[Any] | None:
-    """按文案/资源 id 在当前结构里找唯一节点，返回它的 bounds。"""
     if not nodes:
         return None
     target = out.get("target") if isinstance(out.get("target"), dict) else {}
@@ -95,12 +84,6 @@ def _node_bounds_for(out: dict[str, Any], nodes: Any) -> list[Any] | None:
 
 
 def xy_from_bounds(out: dict[str, Any], width: int, height: int, nodes: Any = None) -> None:
-    """模型给了 hierarchy 节点（bounds）却没给坐标时，用节点中心点补 x/y。
-
-    bounds 是设备像素 [left, top, right, bottom]；x/y 走 0–1000 相对坐标。
-    这条路必须能补：没有导航图时模型手里只有节点，再让它「重新给一次坐标」
-    只会变成一次无坐标重试 + 一次判失败（cr-cb4bd3f86b7d 的 api-1-211）。
-    """
     if out.get("x") is not None and out.get("y") is not None:
         return
     if not width or not height:
@@ -156,9 +139,6 @@ def assemble_execute_params(
 
         out = apply_web_point(out)
     if cid == "input_text" and channel == UiChannel.ANDROID:
-        # Android 侧不存在"按节点写文本"的契约：Scout adb 只实现
-        # current_focus + append（input_contract v2），dom 的 node 输入在原生端不成立。
-        # 定位交给前一次 tap_element，这里只写当前焦点。
         from mino_nexus.action_space.visual import apply_focus_input, bind_focus_ref
 
         out = apply_focus_input(out)

@@ -1,12 +1,3 @@
-"""环境名归一化。
-
-port(nexus): 从上游 `server/services/runtime/env_gate.py`（400 行）里**只摘出这两个纯函数**。
-
-那个文件其余部分是"环境闸门"，会 lazy import `project_env` / `account_issue_service` /
-`knowledge_briefing` / `playbook_service` / `agent_executor` / `screen` —— 全都还没搬。
-整体搬过来会拖进半个服务层，所以先只取 planner 真正用到的 `canon_run_env`。
-env_gate 本体等服务层搬完再说。
-"""
 from __future__ import annotations
 
 

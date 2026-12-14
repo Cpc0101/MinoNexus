@@ -1,4 +1,3 @@
-"""Forward testing credentials to their owning Scout without Nexus persistence."""
 from mino_nexus.core import protocol as P
 from mino_nexus.core.async_util import run_sync
 from mino_nexus.platform.identity import require_user_id

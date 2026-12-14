@@ -1,5 +1,3 @@
-"""Ensure every helper used remotely by the Workbench deploy is transferred."""
-
 from pathlib import Path
 import re
 

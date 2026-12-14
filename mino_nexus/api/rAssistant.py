@@ -1,7 +1,3 @@
-"""助手：绑定、档案、轨迹、订阅、MCP token。UI（Workbench）打这里。
-
-这里的接口都是「用户管理自己的助手」，用普通登录会话鉴权。
-"""
 from __future__ import annotations
 
 import time
@@ -262,7 +258,7 @@ class McpTokenBody(BaseModel):
 
 
 class ImHoldBody(BaseModel):
-    channel: str  # wechat 或 langbot:<平台>
+    channel: str
     node_id: str
 
 
@@ -337,7 +333,6 @@ def put_profile(body: ProfileBody, sess: dict = Depends(current_session)):
 def bind_code(body: BindCodeBody, sess: dict = Depends(current_session)):
     uid = _uid(sess)
     from mino_nexus.platform.identity import execution_user
-    # 前端提供的路由只作选择；必须与当前用户可见的节点快照一致。
     from mino_nexus.assistant.im_status import identity_channel
     if not any(n["node_id"] == body.node_id and any(
             identity_channel(c["channel"]) == body.channel and c.get("instance_id") == body.instance_id
@@ -387,7 +382,6 @@ def turn_detail(turn_id: str, sess: dict = Depends(current_session)):
 
 @router.get("/turns/{turn_id}/messages")
 def turn_messages(turn_id: str, sess: dict = Depends(current_session)):
-    """只读取已保存正文；旧 IM 记录不再请求停用渠道。"""
     row = store.get_turn(_uid(sess), turn_id)
     if row is None:
         raise HTTPException(status_code=404, detail="轨迹不存在")
@@ -485,7 +479,6 @@ class ImHandoffBody(BaseModel):
 
 
 def _im_conversation_text(uid: str, item: dict[str, Any], *, limit: int) -> tuple[list[dict[str, Any]], str]:
-    """正文只在调用时从 Scout 现取；Nexus 不缓存原话。"""
     from mino_nexus.platform.identity import execution_user
     from mino_nexus.platform.im_channels import im_route
     from mino_nexus.resources.node_plugin_call import PluginCallError, call_plugin
@@ -660,7 +653,6 @@ def media_settings(sess: dict = Depends(current_session)):
 @router.put('/media-settings')
 def update_media_settings(body: MediaSettingsBody, sess: dict = Depends(current_session)):
     raise HTTPException(status_code=410, detail="IM 附件与语音配置已移除")
-
 
 
 class RequestScopeBody(BaseModel):

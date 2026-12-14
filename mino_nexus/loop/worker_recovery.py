@@ -1,4 +1,3 @@
-"""Recover only original durable attempts; uncertain dispatch never creates one."""
 from mino_nexus.casework import run_store
 from mino_nexus.resources import scout_record_store as records
 
@@ -40,19 +39,15 @@ def reconcile(run_id, checkpoint):
         sn = str(case.get('sn') or doc.get('sn') or '')
         row = _matching_record(indexed, case)
         if row:
-            # Existing submission_fence / legacy_never_submitted governs the
-            # original attempt, including unknown-send read-only reconciliation.
             outcome = wait_attempt(row)
             if outcome.get("execution_pending"):
                 pending_sns.add(sn)
                 continue
             continue
-        # A terminal case projection is not rewritten merely because its
-        # receipt index is unavailable. It is not a release proof either.
         if case.get('status') in run_store._CASE_TERMINAL:
             continue
         if prior_units is not None and case['execution_unit_id'] not in prior_units:
-            continue  # Explicit per-unit no-entry proof; preserve pending state.
+            continue
         isolated_sns.add(sn)
         with run_store.locked():
             if not owns(run_id, checkpoint):
@@ -81,8 +76,6 @@ def reconcile(run_id, checkpoint):
     for guard in (latest.get('write_safety') or {}).values():
         if isinstance(guard, dict) and guard.get('reason_code') == 'coordinator_dispatch_unconfirmed':
             isolated_sns.add(str(guard.get('sn') or latest.get('sn') or ''))
-    # Non-empty, complete original receipt coverage is required for closeout.
-    # A terminal projection with no index is preserved but cannot prove release.
     covered = {row['payload'].get('execution_unit_id') for row in indexed
                if row['status'] in records.TERMINAL and row['summary'].get('sealed') is True
                and any(case.get('report_run_id') == row['session_id'] and case.get('case_id') == row['case_id']

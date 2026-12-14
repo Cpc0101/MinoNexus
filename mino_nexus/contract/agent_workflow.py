@@ -1,4 +1,3 @@
-"""Agent investigation records. Pure transitions; never execute or admit cases."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -120,7 +119,6 @@ def _wording_parts(value: str) -> list[str]:
 
 
 def wording_only_difference(expected: str, actual: str) -> bool:
-    """Spacing, case, or joined words. Not a different title and not a substring."""
     if str(expected).strip() == str(actual).strip():
         return False
     folds = []
@@ -136,7 +134,6 @@ def wording_only_difference(expected: str, actual: str) -> bool:
 
 
 def normalize_finding(value: Any, expected: list[str]) -> dict:
-    """A review draft. It stays editable and is never a submitted defect."""
     if not isinstance(value, dict) or set(value) - set(FINDING_FIELDS) - {"status", "standard_fields", "reason", "expected_revision"} or set(FINDING_FIELDS) - set(value):
         raise ValueError("Invalid finding")
     if value.get("status") not in (None, "editing"):
@@ -262,7 +259,6 @@ def _unit_status(attempts: list[dict], unit: str) -> str:
 
 
 def _classified(attempts: list[dict], unit: str) -> str:
-    """Latest formal disposition. A later authoring or preparation completion reopens that unit."""
     last_index = -1
     disposition = ""
     for index, attempt in enumerate(attempts):
@@ -304,7 +300,6 @@ def _effective(attempts: list[dict], unit: str, observed: dict, receipts=None) -
 
 
 def _scope(state: dict) -> dict:
-    """The source scope and this workflow's declared run scope are different facts."""
     expected = list(state.get("expected_units") or state["units"])
     selection = state.get("selection")
     if isinstance(selection, dict) and selection.get("kind") in {"full", "smoke"}:
@@ -355,7 +350,6 @@ def _mask_script_receipts(state, receipts, repairs):
 
 
 def _pending_script_repairs(state, receipts, planned):
-    """Every required admission must postdate the latest repair completion."""
     pending = {}
     for unit, attempt in _script_repair_attempts(state).items():
         rows = list(receipts.get(unit) or [])
@@ -372,7 +366,6 @@ def _pending_script_repairs(state, receipts, planned):
 
 
 def _repair_plan_progress(state, planned, repairs):
-    """Keep historical receipt identities, but exclude stale script judgments."""
     affected = {p['part_id']: {r['case_id'] for r in p['rows']} & repairs.keys()
                 for p in state['testing_plan']['parts']}
     for part in planned['parts']:
@@ -399,7 +392,6 @@ def _repair_plan_progress(state, planned, repairs):
         planned.update(testing_closed=False, all_verified=False, requirement_all_verified=False,
                        judged=sum(p['judged'] for p in planned['parts']),
                        passed=sum(p['passed'] for p in planned['parts']))
-        # An unfinished repair cannot advertise a frozen-script dispatch.
         active = {pid for pid, units in affected.items()
                   if any(repairs[u].get('outcome') != 'complete' for u in units)}
         planned['next_actions'] = [a for a in planned['next_actions'] if a['part_id'] not in active]
@@ -432,7 +424,6 @@ def _business_attention(state, progress):
     attention['blocked_case_ids'] = [u for u in attention['source_order']
                                      if u in affected or u in attention['blocked_case_ids']]
     attention['preparation_units'] = [u for u in attention['preparation_units'] if u not in affected]
-    # Original attempts and uncertain writes are reconciled before business answers.
     active = next((a for a in reversed(state.get('attempts', []))
                    if not a.get('outcome') and a['unit'] in attention['source_order']), None)
     safety = next((a for a in progress.get('next_actions', [])
@@ -510,7 +501,6 @@ def coverage(state: dict) -> dict:
         "precondition_historical", "build_mismatch", "script_rerun", "ready_to_verify", "unconfirmed")}
     implementation_complete = not missing
     verification_complete = not verification_missing
-    # Unfixed scripts and creatable prerequisites are not formal reruns. Repaired scripts are.
     next_actions = []
     active_units = {a["unit"] for a in attempts if not a.get("outcome")}
     action_kinds = {"script_repair": ("authoring", "repair_script"), "source_repair": ("analysis", "repair_source"),
@@ -543,8 +533,6 @@ def coverage(state: dict) -> dict:
     disposition_counts = {name: len(units) for name, units in groups.items()}
     disposition_counts["verified"] = formal_verified
     smoke = scope["kind"] == "smoke"
-    # A smoke selection can never close the requirement: the untouched rows are
-    # still unverified source scope, not "not applicable".
     testing_closed = (not smoke and bool(expected) and all(closed.values())
                       and not any(not a.get("outcome") for a in attempts) and not any(
         a.get("write_outcome") == "unknown" and a["attempt_id"] not in state.get("resolutions", {}) for a in attempts))
@@ -627,12 +615,6 @@ _TERMINAL_DELIVERY = {"delivered", "delivered_with_findings", "delivered_with_ga
 
 
 def continuation(state: dict, progress: dict | None = None, requests: list | None = None) -> dict:
-    """Machine-readable "keep working" envelope for client-side continuation.
-
-    Nexus never starts an agent on its own. The envelope lets an authorized
-    client (Codex hooks) keep an already-running workflow alive after a mid-run
-    chat message that would otherwise end the turn.
-    """
     progress = coverage(state) if progress is None else progress
     if requests is None:
         requests = []
@@ -830,7 +812,6 @@ def summary(state: dict, now: str | None = None) -> dict:
 
 
 def selection_spec(value: Any, expected_units: list[str]) -> dict:
-    """Normalize the run scope. The full source scope stays locked even for smoke."""
     if value is None:
         return {"kind": "full", "case_ids": sorted(expected_units), "reason": ""}
     if not isinstance(value, dict) or set(value) - {"kind", "case_ids", "reason"}:
@@ -862,12 +843,6 @@ REUSE_NEXT_ACTIONS = {"run", "ask_user", "fix_config", "fix_script", "provide_so
 def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expected_units: list[str],
                      selected_units: list[str], scope_kind: str, sheet_id: str = "",
                      source_read_id: str = "", environment_units: dict | None = None) -> dict[str, dict]:
-    """Normalize one reuse plan per target environment.
-
-    A plan is useful only if it names the exact cases that will run and binds
-    them to the same requirement source hash. A 31-case plan cannot authorize
-    an 80-case source merely by declaring ``case_count=31``.
-    """
     values = [value] if isinstance(value, dict) else value
     if not isinstance(values, list) or not values or len(values) > 64:
         raise ValueError("workflow_reuse_plan_invalid")
@@ -926,9 +901,6 @@ def reuse_plan_specs(value: Any, *, content_hash: str, requirement_id: str, expe
         plan_hash = text(source.get("content_sha256"), "reuse_plan.source.content_sha256", 128)
         if plan_hash != content_hash:
             raise ValueError("workflow_reuse_plan_source_mismatch")
-        # The receipt read_id and the full unit list are the same identity
-        # proof as content_hash: a plan computed for an older read, or from a
-        # different unit list, cannot authorize this workflow.
         plan_read_id = str(source.get("read_id") or "")
         if source_read_id and plan_read_id and plan_read_id != source_read_id:
             raise ValueError("workflow_reuse_plan_source_mismatch")
@@ -1050,9 +1022,6 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         expected_units = unit_list(
             args.get("expected_units"), "expected_units", required=False
         )
-        # expected_units is the locked source-of-truth scope. Unless the caller
-        # explicitly narrows this first batch, every expected unit is declared
-        # visible immediately instead of disappearing behind a small files list.
         units = (
             expected_units
             if args.get("units") is None
@@ -1067,9 +1036,6 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
         source = workflow_source(args.get("source"))
         if source is None:
             raise ValueError("Source is required")
-        # The source registration is the requirement identity. Legacy callers
-        # may omit it, but a reuse plan must agree with the identity already
-        # locked on the source/workflow rather than inventing a new one.
         source_requirement = str(source.get("requirement_id") or "")
         if source_requirement and requirement_id and source_requirement != requirement_id:
             raise ValueError("workflow_reuse_plan_requirement_mismatch")
@@ -1103,9 +1069,6 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                 raise ValueError("Existing workflow source differs")
             existing_selection = state.get("selection")
             if existing_selection and existing_selection != selection:
-                # A smoke workflow may be promoted to the full source scope,
-                # never narrowed after the fact. This lets a smoke run close out
-                # its requirement without creating a second workflow.
                 if not (existing_selection.get("kind") == "smoke" and selection["kind"] == "full"):
                     raise ValueError("Existing workflow selection differs")
                 promoting_to_full = True
@@ -1201,9 +1164,6 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                     raise ValueError('testing_plan_locked')
                 if state.get('task_contexts') and not state.get('testing_plan'):
                     raise ValueError('testing_plan_requires_new_workflow')
-            # Each declared environment/app target runs the same selection. A
-            # target that quietly carries fewer cases is a different scope, not
-            # an environment variant, and must be rejected before dispatch.
             for key, ids in groups.items():
                 if testing_plan:
                     from mino_nexus.contract.testing_plan import matrix_units
@@ -1219,9 +1179,6 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                     tuple(target.get(key, "") for key in ("app_id", "platform", "environment", "surface", "build", "inputs_hash"))
                     for target in prior_matrix
                 }
-                # A smoke workflow may be promoted to the full selection. Only
-                # case coverage may grow then; changing or dropping the app,
-                # environment, or target identity still requires a new workflow.
                 if not promoting_to_full or not prior_targets <= set(groups):
                     raise ValueError("workflow_target_matrix_locked")
             state["target_matrix"] = deepcopy(matrix)
@@ -1373,9 +1330,6 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
             if pending:
                 return state, {'allowed': False, 'reason': 'formal_execution_in_progress',
                                'task_ids': pending, 'next': 'read_existing_task'}
-        # A sealed source plus fully implemented scripts means design work is a
-        # rerun, not a redesign. Only a declared change re-opens analysis for the
-        # units it names; verified units never re-enter analysis.
         if stage in {"analysis", "authoring"} and not repair_script:
             progress = coverage(state)
             entries = [row for row in progress["next_actions"] if row["unit"] == unit]
@@ -1413,8 +1367,6 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                     and not set(evidence) - set(prior["evidence"])):
                 return state, {"allowed": False, "reason": "repeated_blocker_without_evidence", "attempt_id": prior["attempt_id"],
                                "next": "change_approach_or_deliver_phase"}
-        # A small first batch is only a delivery hint. The locked expected_units
-        # remains authoritative, so later batches can start without a second init.
         state["delivery_status"] = "in_progress"
         state["units"] = sorted(set(state["units"]) | {unit})
         state["attempts"].append({"attempt_id": attempt_id, "unit": unit, "stage": stage, "action": action, "writes": writes,
@@ -1502,7 +1454,6 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
 
 
 def _execution_status_counts(expected, receipts):
-    """Exclusive source-unit statuses; missing matrix receipts are not blockers."""
     counts = dict.fromkeys(('not_started', 'running', 'blocked', 'failed', 'passed'), 0)
     for unit in expected:
         rows = receipts.get(unit) or []

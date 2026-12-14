@@ -1,13 +1,3 @@
-"""Old databases must upgrade before strict schema validation.
-
-Production failure this guards against: a table added to the models but missing
-from the additive migration set. A fresh database works (create_all), an
-existing database fails startup with missing_table:<name>.
-
-`tools/schema_baseline.json` is the table set of the release currently deployed.
-Refresh it only when a release is deployed: during development, any table not in
-the baseline must be in ADDITIVE_TABLES so existing databases gain it.
-"""
 from __future__ import annotations
 
 import json
@@ -60,8 +50,6 @@ def main() -> int:
             assert _version(engine) == migrations.SCHEMA_VERSION, "empty database version"
             checks.append("empty database gets full schema")
 
-            # Reproduce an existing database from the deployed release: it lacks
-            # every table this generation introduced, and must be repaired.
             with engine.begin() as conn:
                 for name in reversed(added):
                     conn.exec_driver_sql(f'DROP TABLE "{name}"')
@@ -76,8 +64,6 @@ def main() -> int:
                 assert conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 1, "rows lost"
             checks.append("deployed-release database gains new tables and keeps rows")
 
-            # A partially migrated database can already carry the new version
-            # while missing one additive table. It must still repair in place.
             with engine.begin() as conn:
                 conn.exec_driver_sql('DROP TABLE "defect_creation_claims"')
             initialize_current_schema(engine, Base.metadata)

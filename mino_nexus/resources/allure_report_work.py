@@ -1,4 +1,3 @@
-"""SQLite claims and fenced progress for owner-bound Allure publication."""
 from __future__ import annotations
 
 from time import time
@@ -48,7 +47,6 @@ def enqueue(task_id, *, refresh=False):
         index = run.payload.get("allure_report") or {}
         if index.get("sealed") and not index.get("missing_units") and not index.get("unavailable_attempts"):
             return index
-        # Validate the existence of the original owned source before creating explicit work.
         if not db.query(ScoutRecord.session_id).filter_by(task_id=task_id, owner_user_id=owner).first():
             raise ValueError("report_scout_record_required")
         row = ensure_in_transaction(db, {**run.payload, "run_id": run.run_id, "status": run.status, "owner_user_id": owner})
@@ -59,7 +57,6 @@ def enqueue(task_id, *, refresh=False):
 
 
 def backfill(limit=8):
-    """Find old terminal tasks with a sealed source but no durable work row."""
     with session_scope() as db:
         existing = (db.query(Run.run_id).outerjoin(Work, Run.run_id == Work.task_id)
             .filter(or_(Work.task_id.is_(None), (Work.state == "failed") & (Work.reason_code == "report_scout_record_required")),
@@ -89,7 +86,6 @@ def backfill(limit=8):
 def claim():
     now = time()
     with session_scope() as db:
-        # Avoid a write transaction while the queue is idle.
         if not db.query(Work.task_id).filter(Work.state.in_(("pending", "retry", "partial", "running")),
                                              Work.due_at <= now, Work.lease_until <= now).first():
             return None
@@ -114,7 +110,6 @@ def claim():
 
 
 def retire_claims():
-    """Caller owns the process-exclusive Nexus data-directory lock."""
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         return db.query(Work).filter(Work.state == "running").update({Work.state: "retry", Work.due_at: time(),

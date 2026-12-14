@@ -1,4 +1,3 @@
-"""Workbench administrator claim of a legacy node with no account owner."""
 from __future__ import annotations
 
 from fastapi import HTTPException

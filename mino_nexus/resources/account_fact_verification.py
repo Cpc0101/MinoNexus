@@ -1,4 +1,3 @@
-"""Explicit scoped business rules; unconfigured or incomplete evidence stays a candidate."""
 from copy import deepcopy
 from datetime import datetime
 import time
@@ -171,7 +170,6 @@ def verify_candidate(project_id, candidate_id):
 
 
 def capture_strict_session(session_id):
-    """Called after finalization while the exact input-account lease is still held."""
     from mino_nexus.platform.identity import require_user_id
     from mino_nexus.resources.pool_account_store import _facets_for_account
     from mino_nexus.resources.account_fact_review import view

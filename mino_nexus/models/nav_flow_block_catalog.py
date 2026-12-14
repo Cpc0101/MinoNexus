@@ -8,7 +8,6 @@ GLOBAL_APP_ID = "__global__"
 
 
 class NavFlowBlockCatalog(Base):
-    """通用 / 应用逻辑块宏（与页面 flow_block 分段分离）。"""
 
     __tablename__ = "nav_flow_block_catalog"
     __table_args__ = (UniqueConstraint("app_id", "block_id", name="uq_flow_block_catalog"),)

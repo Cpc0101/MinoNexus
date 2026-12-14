@@ -1,4 +1,3 @@
-"""角色目录：产品身份 + llm_jobs system prompt。"""
 from __future__ import annotations
 
 from typing import Any, Optional

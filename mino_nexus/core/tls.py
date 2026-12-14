@@ -1,4 +1,3 @@
-"""Verified TLS with a CA bundle fallback for Python installations on macOS."""
 import os
 import ssl
 

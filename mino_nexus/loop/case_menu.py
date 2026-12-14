@@ -1,4 +1,3 @@
-"""本用例+本阶段允许的能力菜单：渠道过滤后的可用集合。"""
 from __future__ import annotations
 
 from typing import Any
@@ -13,7 +12,7 @@ def case_menu_ids(ctx: Any, phase: str) -> set[str]:
         return set()
     extra: list[str] = []
     if getattr(ctx, "allow_model_recovery", False):
-        pass  # Navigation is a plan policy, never a model-callable event.
+        pass
     rows = available_menu_brief(
         ctx,
         audience="case",

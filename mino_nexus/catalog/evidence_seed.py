@@ -1,13 +1,3 @@
-"""Startup seeds for case evidence capabilities.
-
-Capability ids stay ``note`` and ``sample``: case scripts and compiled
-``hook_cap`` values use those names, the same way ``wait_ms`` does.
-Session events use the ``domain/name`` stream (``case/note``, ``case/sample``),
-alongside ``tool/result`` and ``assert/vision``.
-
-Only these two ids are opened as local evidence. An unknown capability
-still fails ``capability_unregistered`` in the router.
-"""
 from __future__ import annotations
 
 EVIDENCE_IDS = ("note", "sample")
@@ -34,7 +24,6 @@ def _local_impl(cid: str) -> dict:
 
 
 def register_evidence_capabilities() -> None:
-    """Synchronize note/sample. A configured disable stays disabled."""
     from mino_nexus.catalog import registry
     from mino_nexus.catalog.system_registration import sync_system_capability
     from mino_nexus.catalog.tool_schema import PARAM_DEFAULTS, schema_to_param_rows

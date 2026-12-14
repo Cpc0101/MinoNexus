@@ -1,4 +1,3 @@
-"""Atomic admission for interactive desktops and existing device/Web slots."""
 from sqlalchemy import Column, String
 from mino_nexus.core.database import Base
 

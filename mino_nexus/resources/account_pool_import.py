@@ -1,4 +1,3 @@
-"""号池批量导入：粘贴/CSV 解析、预览、commit（upsert，不 replace_all）。"""
 from __future__ import annotations
 
 import csv
@@ -15,7 +14,6 @@ OnDuplicate = Literal["skip", "merge", "overwrite_credentials"]
 _MAX_ROWS = 500
 _PREVIEW_CAP = 80
 
-# 表头别名 → 账号列或 facets.key
 _HEADER_ALIASES: dict[str, str] = {
     "display_name": "display_name",
     "展示名": "display_name",
@@ -71,7 +69,6 @@ def build_header_map(
     headers: list[str],
     pool_field_defs: list[dict[str, Any]],
 ) -> dict[int, str]:
-    """列下标 → 目标字段（display_name / facet:key / …）。"""
     label_to_key: dict[str, str] = {}
     for d in pool_field_defs or []:
         key = str(d.get("key") or "").strip()
@@ -117,7 +114,6 @@ def _cell_str(val: Any) -> str:
 
 
 def parse_spreadsheet_bytes(filename: str, data: bytes) -> tuple[list[str], list[list[str]]]:
-    """解析 .xlsx / .csv / .txt 表格，首行为表头。"""
     raw = bytes(data or b"")
     if not raw:
         return [], []
@@ -176,7 +172,6 @@ def _parse_bool(val: str) -> bool | None:
 
 
 def _parse_app_ids_cell(value: Any) -> list[str] | None:
-    """解析 CSV/API 中的应用范围；显式空值视为无效，不能退化成全部应用。"""
     if isinstance(value, list):
         raw_items = value
     else:
@@ -265,7 +260,6 @@ def _is_leased(acc: dict[str, Any]) -> bool:
 
 
 def _safe_preview_row(row: dict[str, Any]) -> dict[str, Any]:
-    """导入预览可展示字段，但密码/OTP/Token 等只显示是否已配置。"""
     return sanitize_credentials(dict(row or {}))
 
 
@@ -286,7 +280,6 @@ def _normalize_row_app_scope(
     *,
     existing: dict[str, Any] | None = None,
 ) -> str:
-    """规范化应用范围；新建必填，更新显式空数组仍拒绝。"""
     from mino_nexus.resources.accounts.app_scope import normalize_app_ids, validate_project_apps
 
     if "app_id" in row and "app_ids" not in row:
@@ -315,7 +308,6 @@ def _resolve_import_default_env(env_doc: dict[str, Any], default_env: str) -> st
 
 
 def _normalize_row_env(row: dict[str, Any], env_doc: dict[str, Any], *, default_env: str) -> str:
-    """空 env 用导入默认；有值须在项目 environments 内。"""
     from mino_nexus.resources.project_env import profile_keys
 
     doc = env_doc if isinstance(env_doc, dict) else {}
@@ -342,7 +334,6 @@ def _apply_duplicate_policy(
     *,
     on_duplicate: OnDuplicate,
 ) -> tuple[dict[str, Any] | None, str]:
-    """返回 (payload, error)；None payload 表示 skip。"""
     if on_duplicate == "skip":
         return None, ""
     if _is_leased(existing):
@@ -375,13 +366,11 @@ def _apply_duplicate_policy(
         payload["facets"] = facets
         return payload, ""
 
-    # overwrite_credentials
     for field in ("display_name", "phone", "email", "username", "note", "env", "locked"):
         if field in incoming and incoming.get(field) not in (None, ""):
             payload[field] = incoming[field]
         elif field in old:
             payload[field] = old[field]
-    # 导入空单元格表示「没有新凭据」，不能用脱敏旧值的空串覆盖密文。
     if str(incoming.get("password") or "").strip():
         payload["password"] = incoming["password"]
     if str(incoming.get("otp") or "").strip():

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise legacy receipt gaps on a disposable database; no device or business execution."""
 import os
 from pathlib import Path
 import sys
@@ -78,7 +77,6 @@ def main():
             assert grants.count(3) == 1 and grants.count(None) == 7
             with session_scope() as db:
                 row = db.get(ScoutRecord, sid)
-                # Legacy production records predate the send-intent field.
                 row.context = {key: value for key, value in row.context.items() if not key.startswith('legacy_')}
                 db.add(ExecutionResource(resource_key='device:A', project_id='project', owner_user_id='owner',
                     run_id='legacy', execution_unit_id=case['execution_unit_id'], attempt_id='resource-attempt',
@@ -104,8 +102,6 @@ def main():
                 assert trace['stop']['state'] == 'unconfirmed'
                 incident = original['context']['receipt_verification']
                 assert incident['state'] == 'timed_out'
-                # The independent repair path reads original records even when
-                # a terminal case projection/cancellation skips the coordinator.
                 from mino_nexus.loop import scout_resource_resolution as repair
                 from mino_nexus.loop.scout_record_proxy import RecordReadError
                 repair._PENDING_RECEIPT_CURSOR = ''
@@ -113,8 +109,6 @@ def main():
                     repair.repair_orphaned_receipts()
                     assert lookup.call_args.args[1] == 'record.status'
                 assert records.get(sid)['context']['receipt_verification'] == incident
-                # Restart/cache loss, an empty node and changed process generation
-                # cannot release or convert the attempt into never-executed.
                 run_store._LIVE.pop('legacy', None)
                 view = snapshot(run_store.get('legacy'), view='summary')
                 assert view['execution_pending'] and view['resource_isolated']
@@ -133,7 +127,6 @@ def main():
                 assert any(item['kind'] == 'node_observation' and not item['proves_attempt_stopped'] for item in pages)
                 with session_scope() as db:
                     assert db.get(ExecutionResource, 'device:A').epoch == 7
-                # Concurrent duplicate verification leaves the original deadline fixed.
                 def duplicate(_):
                     with execution_user('owner'):
                         check.note(original, reason='record_history_unconfirmed')

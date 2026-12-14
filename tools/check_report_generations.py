@@ -1,4 +1,3 @@
-"""Disposable SQLite cross-process report generations and owner-scoped recovery pages."""
 import json
 import multiprocessing
 import os

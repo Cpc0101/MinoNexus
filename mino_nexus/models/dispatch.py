@@ -6,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class DispatchCall(Base):
-    """调度流水：LLM / pipeline job 各一行。"""
 
     __tablename__ = "dispatch_calls"
 

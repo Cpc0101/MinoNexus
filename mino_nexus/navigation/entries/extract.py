@@ -1,12 +1,3 @@
-"""从用例步骤与被动采集里抽取入口证据。
-
-两条来源合到同一张 `nav_page_entries`：
-- 用例：用例写了“点击 X / 进入 Y / 点击 X 后跳转到 Y”，即使还没跑过，
-  也能先得到一条可用的入口；写不清楚的只记缺口，不猜。
-- 采集：Atlas 里已经观测到的 `from -> to` 跳转边，带选择器和目标页指纹。
-
-没有 Gherkin/Playwright 导入导出，也没有人工审核。抽取完直接 active。
-"""
 from __future__ import annotations
 
 import re
@@ -32,7 +23,6 @@ def _platforms(value: Any) -> set[str]:
 
 
 def _locators(label: str) -> list[dict[str, str]]:
-    """定位器优先级：content-desc > text > contains-text；本层不生成 xpath。"""
     text = str(label or "").strip()
     if not text:
         return []
@@ -112,11 +102,6 @@ def _resolve_state(doc: dict[str, Any] | None, label: str) -> tuple[str, list[st
 
 
 def _privacy_before_login(case: Any, target: str) -> dict[str, Any] | None:
-    """通用常识：登录页之前可能有首次启动的协议/隐私弹窗。
-
-    这里只产出排序提示，不直接点某个 App 的文案；运行时看到真实的
-    协议/隐私弹窗后，才用其中的“同意/接受”按钮做一次有界动作。
-    """
     if "登录" not in str(target or ""):
         return None
     text = " ".join(_case_steps(case)) + " " + str(_field(case, "precondition", "") or "")
@@ -162,7 +147,6 @@ def extract_case_entries(
                 if sem.page_label and sem.role in ("page", "nav", "action"):
                     target = sem.page_label
                 elif sem.role in ("assertion", "flow"):
-                    # “查看…”“放弃支付并返回…”不是页面目标；不生成入口/缺口。
                     target = ""
             from_hint = str(parsed.get("from_hint") or previous_target or "")
             if from_hint:
@@ -172,8 +156,6 @@ def extract_case_entries(
             from_state_id, _ = _resolve_state(doc, from_hint) if from_hint else ("", [])
             target_state_id, resolved_labels = _resolve_state(doc, target)
             if raw_target and target and raw_target != target:
-                # 旧的整句目标缺口在规范短名入口建立后关闭，避免同一页
-                # 同时出现“商品详情页”和“已配置新人折扣的商品详情页”。
                 try:
                     store.resolve_gaps(app_id, target_label=raw_target)
                 except Exception:  # noqa: BLE001
@@ -182,8 +164,6 @@ def extract_case_entries(
                 previous_target = target
             if not target:
                 continue
-            # 入口的目标名优先用用例原文，状态 display_name 只用来辅助匹配。
-            # 否则会把页面标题里的短文案（如“EditText”“背景尽量干净”）当成页名。
             target_labels = _target_labels(target) or resolved_labels
             if not target_labels:
                 continue

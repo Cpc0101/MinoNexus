@@ -1,6 +1,4 @@
-"""Public process identity stored with ordinary session events."""
 from __future__ import annotations
-
 
 
 def object_value(value):

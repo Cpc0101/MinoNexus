@@ -1,4 +1,3 @@
-"""用例步骤指针：prep → do → check。不含原文关键字分流。"""
 from __future__ import annotations
 
 import hashlib
@@ -69,7 +68,6 @@ def _achievement_label(expected: str) -> str:
 
 
 def _expected_defers_to_check(expected: str) -> bool:
-    """expected 描述的是登录后/跳转后的结果，不应在 do 阶段空等。"""
     exp = str(expected or "").strip()
     if not exp:
         return False
@@ -106,13 +104,11 @@ def _pt(key: str, **kwargs: Any) -> str:
     except (KeyError, ValueError):
         return str(tpl)
 
-# agent 决策坐标是 0–1000 千分比；10‰ ≈ 1280 宽屏 13px，仅视为同一触点。
 TAP_REPEAT_TOL_MILLI = 10
 from mino_nexus.contract.step_pointer import _OBSERVE_PREFIXES, _WAIT_THEN_ACT_RE  # noqa: F401,E402
 
 
 def enrich_assert_expectation(instruction: str, expected: str) -> str:
-    """登录类步骤：收紧 VLM 校验措辞，减少密码页/验证码页混判。"""
     exp = str(expected or "").strip()
     instr = str(instruction or "").strip()
     blob = f"{instr}\n{exp}"
@@ -166,7 +162,6 @@ def tap_summary_is_login_entry(summary: str) -> bool:
 
 
 def tap_params_guard_summary(params: dict[str, Any] | None) -> str:
-    """Guard 判定登录入口时只用 tap 参数，勿用 LLM thought（易误含「登录」字样）。"""
     p = params if isinstance(params, dict) else {}
     parts = [
         str(p.get("selector_text") or "").strip(),
@@ -198,7 +193,6 @@ from mino_nexus.contract.step_pointer import is_observe_only_step  # noqa: F401,
 from mino_nexus.contract.step_pointer import _NAV_CLEAR_CAPS  # noqa: F401
 
 def cap_clears_repeat_tap(cap_id: str) -> bool:
-    """导航类操作后允许同坐标重试（误点进子页、返回后重勾等）。"""
     cid = str(cap_id or "").strip()
     if not cid:
         return False
@@ -214,7 +208,6 @@ def screen_fingerprint(
     width: int = 0,
     height: int = 0,
 ) -> str:
-    """粗粒度界面指纹：用于判断点击后页面是否切换。"""
     parts = [f"{int(width or 0)}x{int(height or 0)}"]
     hier = str(hierarchy_text or "").strip()
     if hier:
@@ -227,7 +220,6 @@ def screen_fingerprint(
 
 
 def format_skip_repeat_read_device_message(last_summary: str = "") -> str:
-    """写入 history，让模型在前置满足后 signal_done。"""
     hint = f"（上次结果：{last_summary[:80]}）" if last_summary else ""
     return (
         f"已拒绝重复 read_device_data{hint}：前置数据已读过且满足要求，"
@@ -263,7 +255,6 @@ def format_skip_repeat_tap_message(
     last: Optional[dict[str, Any]],
     params: Optional[dict[str, Any]],
 ) -> str:
-    """写入 history，让模型知道同位置再点无效。"""
     p = params or {}
     last = last or {}
     sel = str(p.get("selector_text") or last.get("selector_text") or "").strip()
@@ -297,7 +288,6 @@ def repeats_last_tap(
 
 
 class StepCursor:
-    """prep → do → check → 下一步。前置原文不并进步骤指令。"""
 
     def __init__(self, nodes: list[SeqNode], *, precondition: str = ""):
         self.nodes = list(nodes)
@@ -482,7 +472,6 @@ class StepCursor:
         return try_finish_do_if_milestones_complete(self, ctx, writer=writer)
 
     def refresh_do_subphase(self) -> None:
-        """意图和动作族只记证据，不再单独把本步抬成可收工。"""
         if self.phase != "do":
             self.do_subphase = "operation"
 
@@ -674,11 +663,6 @@ class StepCursor:
         )
 
     def reopen_do(self, *, case_step: int | None = None) -> bool:
-        """校验发现「当前页面不是本步骤要求的页面」时，退回操作阶段重新到达。
-
-        校验阶段按设计不许点屏幕（结果要可信），所以页面不对只有两条路：
-        判死，或者退回 do 让模型把页面走到位再来验。预算还没用完时选后者。
-        """
         if self.phase != 'check':
             return False
         self.phase = 'do'
@@ -720,16 +704,13 @@ class StepCursor:
             return
 
     def clear_repeat_tap(self) -> None:
-        """界面已导航离开（返回、滑动等）后，同坐标点击不算重复入口。"""
         self.tap_epoch += 1
         self.last_tap = None
 
     def prompt_block_full(self) -> str:
-        """排查用：含已完成/未到步骤的完整指针（不注入 LLM）。"""
         return self._prompt_block_impl(scoped=False)
 
     def prompt_block(self) -> str:
-        """注入 LLM：仅当前 phase / 当前用例步（P0）。"""
         return self._prompt_block_impl(scoped=True)
 
     def _prompt_block_impl(self, *, scoped: bool) -> str:

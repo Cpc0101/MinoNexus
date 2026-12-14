@@ -1,4 +1,3 @@
-"""项目访问：登录用户可使用已有项目。"""
 from __future__ import annotations
 
 from mino_nexus.platform.identity import require_user_id

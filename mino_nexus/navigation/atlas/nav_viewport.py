@@ -1,4 +1,3 @@
-"""视口维度：有限/无限高宽 + layout_class（结构信号，不硬编码 App 文案）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -8,7 +7,6 @@ def classify_viewport_extent(
     framework: dict[str, Any] | None,
     wireframe: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """返回 layout_extent + layout_class，写入 Atlas state.meta。"""
     from mino_nexus.navigation.atlas.nav_app_skeleton import infer_scroll_semantic
 
     fw = dict(framework or {})
@@ -60,7 +58,6 @@ def evidence_tier_from_counts(
     session_count: int = 0,
     morph_count: int = 0,
 ) -> str:
-    """逻辑页证据量（morph 不抬高 tier）。visit 按逻辑页计。"""
     vc = max(0, int(visit_count))
     sc = max(0, int(session_count))
     if vc >= 8 or sc >= 3:

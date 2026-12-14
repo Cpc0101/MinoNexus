@@ -1,8 +1,3 @@
-"""RouteAssist 编译：把 NavPlan 编成注入 prompt 的一段文本。
-
-设计稿 docs/专题/导航图谱.md §5、§6。
-文案必须让人和大模型都能读懂：用 Tab/屏面中文名，不要裸 state_id / edge_id。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -67,7 +62,6 @@ def wiki_block(wiki_refs: list[str], *, app_id: str = "", project_id: str = "") 
 
 
 def compile_page_identity_block(fsm: dict[str, Any] | None, state_id: str) -> str:
-    """从 NavFSM identify.required 编译「本屏应/不应有什么」，供 LLM 判页，非 alias 口语。"""
     sid = str(state_id or "").strip()
     if not sid or not fsm:
         return ""
@@ -107,7 +101,6 @@ def compile_page_identity_block(fsm: dict[str, Any] | None, state_id: str) -> st
 
 
 def state_label(fsm: dict[str, Any] | None, state_id: str) -> str:
-    """屏面中文/可读名（配置真源在 NavFSM，不硬编码 App 文案）。"""
     sid = str(state_id or "").strip()
     if not sid:
         return "未知屏"

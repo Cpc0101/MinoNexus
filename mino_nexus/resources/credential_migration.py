@@ -1,4 +1,3 @@
-"""凭据落库迁移与状态统计；不输出任何凭据值。"""
 from __future__ import annotations
 
 import sqlite3
@@ -20,7 +19,6 @@ def _field_stats(value: Any) -> str:
 
 
 def credential_database_status() -> dict[str, Any]:
-    """统计密码/OTP 的密文状态；不返回项目、账号或凭据内容。"""
     counts = {
         "accounts": 0,
         "password": {"empty": 0, "encrypted": 0, "plaintext": 0},
@@ -35,10 +33,6 @@ def credential_database_status() -> dict[str, Any]:
 
 
 def migrate_plaintext_credentials(*, dry_run: bool = False) -> dict[str, Any]:
-    """把历史明文密码/OTP 原地转为 AES-GCM 密文。
-
-    调用方必须持有数据目录服务锁并先完成一致备份。已加密字段不会重复加密。
-    """
     migrated = {"password": 0, "otp": 0}
     skipped = {"password": 0, "otp": 0}
     with session_scope() as db:
@@ -76,7 +70,6 @@ def migrate_plaintext_credentials(*, dry_run: bool = False) -> dict[str, Any]:
 
 
 def backup_sqlite_database(data_root: Path) -> Path | None:
-    """使用 SQLite backup API 生成一致备份；源不存在时返回 None。"""
     source = Path(data_root) / "mino.db"
     if not source.exists():
         return None

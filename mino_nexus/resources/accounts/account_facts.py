@@ -1,12 +1,3 @@
-"""账号事实词汇与用例侧编译。
-
-账号事实和「流程阶段」不是一类东西：
-- registered_days 是账号在应用内完成注册后的天数，可做 ``lte 30`` / ``gt 30``；
-- register_flow 是注册流程走到了哪一步，不能拿来表达账号年龄。
-
-这里只定义稳定字段与自然语言抽取；是否允许某条事实作为前置，由
-``case_semantic_integrity.validate_precondition_hits`` 再校验。
-"""
 from __future__ import annotations
 
 import re
@@ -19,7 +10,6 @@ FACT_VALUE_KINDS = frozenset({FACT_VALUE_KIND_ENUM, FACT_VALUE_KIND_NUMBER})
 NUMERIC_OPS = frozenset({"lt", "lte", "gt", "gte"})
 CLAUSE_OPS = frozenset({"eq", "ne", "in"}) | NUMERIC_OPS
 
-# 内置账号事实。它们不属于某个业务模板，任何项目都能用。
 ACCOUNT_FACT_FIELDS: list[dict[str, Any]] = [
     {
         "key": "registered_days",
@@ -36,7 +26,6 @@ ACCOUNT_FACT_FIELDS: list[dict[str, Any]] = [
 ]
 
 _PREFIX = r"注册(?:时间|时长|天数|日期)?\s*"
-# 顺序很重要：先匹配「不超过」再匹配「超过」，先匹配「未满」再匹配「满」。
 _AGE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(_PREFIX + r"(?:≤|<=|不超过|未超过|至多)\s*(\d+)\s*天"), "lte"),
     (re.compile(_PREFIX + r"(?:少于|小于|不足|未满|不满|不到|<)\s*(\d+)\s*天"), "lt"),
@@ -48,7 +37,6 @@ _AGE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 def registration_age_clauses(text: str) -> list[dict[str, str]]:
-    """从一段前置/步骤里抽取注册天数事实；抽不到返回空。"""
     blob = str(text or "")
     if not blob or "注册" not in blob:
         return []
@@ -83,7 +71,6 @@ def parse_number(value: Any) -> float | None:
 
 
 def normalize_fact_value(definition: dict[str, Any] | None, value: Any) -> str:
-    """把数值 fact 规范成不带小数点尾巴的字符串；枚举 fact 返回原值。"""
     raw = str(value or "").strip().lower()
     if not is_numeric_fact(definition):
         return raw

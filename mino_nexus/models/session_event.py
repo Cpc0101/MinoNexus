@@ -6,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class SessionMeta(Base):
-    """Session Event Log 元数据：一行一会话。"""
 
     __tablename__ = "session_meta"
 
@@ -27,7 +26,6 @@ class SessionMeta(Base):
 
 
 class SessionEvent(Base):
-    """Session Event Log：append-only 事件流。"""
 
     __tablename__ = "session_events"
     __table_args__ = (UniqueConstraint("session_id", "seq", name="uq_session_events_seq"),)

@@ -1,4 +1,3 @@
-"""Read-only task summaries and byte-bounded pages; never dispatch or recapture."""
 from collections import Counter
 from copy import deepcopy
 import hashlib
@@ -38,7 +37,6 @@ def snapshot(doc, *, status='', phase='', phase_status='', offset=0, limit=20, v
         current = str(case.get('status') or 'pending')
         counts[current] += 1
         phases = case.get('phases') or []
-        # Elapsed time is presentation, not progress; evidence/isolation changes are progress.
         digest.update(json.dumps([{key: case.get(key) for key in CASE_FIELDS if key != 'elapsed_ms'}, phases],
                                  sort_keys=True, default=str, separators=(',', ':')).encode())
         matching = [row for row in phases if (not phase or row.get('name') == phase)
@@ -93,7 +91,6 @@ def snapshot(doc, *, status='', phase='', phase_status='', offset=0, limit=20, v
     for case, phases, current in selected[offset:offset + limit]:
         item = {key: deepcopy(case.get(key)) for key in CASE_FIELDS} | {'phases': deepcopy(phases), 'status': current}
         if _size(item) > PAGE_BYTES // 2:
-            # Full text/phase records remain on the original Scout; never truncate a verdict silently.
             item = {key: value for key, value in item.items() if key not in {'summary', 'phases'}}
             item.update(projection_omitted=True, detail_action='session_record/session_events on original session_id')
         if _size({**result, 'items': [*result['items'], item]}) > PAGE_BYTES - 128:
@@ -113,7 +110,6 @@ def wait_result(result, after_version):
                    else 'wait on the same task/version; do not reread workflow/source/evidence')
     if result.get('resource_wait_only'):
         next_action = 'Report the original queued task; Nexus resumes after release without another submission or repeated polling.'
-    # Timeouts never return the page again; clients retain their previous evidence.
     return {**result, 'items': [], 'changed': changed,
             'wait_timed_out': not changed and result['execution_pending'],
             'next_action': next_action}
@@ -141,7 +137,6 @@ async def wait(task_id: str, owner: str, after_version: str, timeout_sec: float)
     end = loop.time() + timeout_sec
     with signals.subscribe(owner, ("run", owner, task_id)) as event:
         while True:
-            # Arm before reading the committed row; a notification during the read stays set.
             event.clear()
             result = await asyncio.to_thread(_owned_summary, task_id, owner)
             if result is None:
@@ -153,5 +148,4 @@ async def wait(task_id: str, owner: str, after_version: str, timeout_sec: float)
                 async with asyncio.timeout(min(remaining, _TASK_POLL_FALLBACK_SEC * random.uniform(0.85, 1.15))):
                     await event.wait()
             except TimeoutError:
-                # Uninstrumented/remote writers may not publish a notification.
                 pass

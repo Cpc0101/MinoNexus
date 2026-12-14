@@ -1,4 +1,3 @@
-"""N0 write safety in the existing run record; not the N2 binding contract."""
 from __future__ import annotations
 from typing import Any
 
@@ -18,8 +17,6 @@ class WriteAdmissionError(RuntimeError):
         super().__init__(messages.get(reason_code, "当前任务不可派发新的写动作；保留原动作与资源状态"))
 
 
-# `unresolved` / `protected` 已下沉到 records/write_state.py（只读、不发放资源）。
-# 这里 re-export，既有 `from ...run_write_safety import protected` 的调用点不变。
 from mino_nexus.records.write_state import protected, unresolved  # noqa: E402,F401
 
 
@@ -120,7 +117,6 @@ def _finished_epoch(doc: dict) -> float:
 
 
 def stop_proof_matches(proof: dict, action: dict, *, current_generation: str, doc: dict) -> bool:
-    """Check a stop receipt against the original write, not the status of its task."""
     if not action.get("action_ref") or not action.get("sn") or not current_generation:
         return False
     generation = str(action.get("scout_process_generation") or "")
@@ -134,7 +130,6 @@ def _proof_mode_valid(proof: dict, generation: str, current_generation: str, doc
     if proof.get("mode") == "same_process":
         if doc.get("execution_mode") == "v5" and proof.get("lane_terminated") is not True:
             return False
-        # A legacy intent without generation counts only if this process still holds the exact action record.
         return generation == current_generation or (not generation and proof.get("action_present") is True)
     if proof.get("mode") != "retired_generation" or generation == current_generation:
         return False
@@ -143,17 +138,10 @@ def _proof_mode_valid(proof: dict, generation: str, current_generation: str, doc
         return False
     if generation:
         return True
-    # Without a recorded generation, the current process must have started after the task ended.
     started, finished = proof.get("process_started_at"), _finished_epoch(doc)
     return bool(finished) and type(started) in (int, float) and started > finished + _CLOCK_SKEW_SEC
 
 
 def _require_fresh_baseline(sn: str, package: str) -> dict:
-    """Baseline identity only. The session row is updated by the isolation exit.
-
-    Writing ``device_app_sessions`` here cleared ``lease_run_id`` while pool
-    account leases stayed held, so the device looked free and the next claim
-    returned ``resource_busy``.
-    """
     from mino_nexus.casework.isolation_exit import baseline_mark
     return baseline_mark(sn, package)

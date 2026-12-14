@@ -1,4 +1,3 @@
-"""UI 节点的属性归一：布尔标记与整型数组（纯函数）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -15,7 +14,6 @@ def safe_int(value: Any, default: int = 0) -> int:
 
 
 def node_flag(node: dict[str, Any] | None, key: str) -> bool:
-    """checkable / checked / focused：协议可能给 bool 或 0/1 字符串。"""
     if not isinstance(node, dict):
         return False
     val = node.get(key)
@@ -32,7 +30,6 @@ def node_flag(node: dict[str, Any] | None, key: str) -> bool:
 
 
 def int_list(raw: Any, size: int) -> list[int]:
-    """只接受 list/tuple；字符串不当字符序列迭代。缺位补 0。"""
     if size <= 0:
         return []
     if not isinstance(raw, (list, tuple)):

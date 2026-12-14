@@ -1,4 +1,3 @@
-"""把一次 run 的终态落到 JSON。独立模块，不拖 copilot / CLIP（MIGRATION E1）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -10,7 +9,6 @@ TAG = "PersistRunFinish"
 
 
 def persist_run_finish(run_doc: dict[str, Any]) -> None:
-    """对齐上游 persist_run_finish：写完即权威。无 SQLAlchemy。"""
     if not isinstance(run_doc, dict) or not run_doc.get("run_id"):
         return
     try:

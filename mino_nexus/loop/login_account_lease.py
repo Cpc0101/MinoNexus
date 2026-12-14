@@ -1,4 +1,3 @@
-"""进入登录界面后再租号（不在 prep 强制 lease_account）。"""
 from __future__ import annotations
 
 import re
@@ -15,7 +14,6 @@ _LOGIN_TAP_RE = re.compile(
 
 
 def picked_account_ready_for_login(ctx: Any) -> bool:
-    """已租号且具备当前 login.kind 所需凭据（email 或 phone）。"""
     lease = getattr(ctx, "resource_lease", None) or {}
     picked = getattr(ctx, "picked_account", None) or {}
     if not isinstance(picked, dict):
@@ -43,7 +41,6 @@ def login_surface_detected(
     *,
     tap_hint: str = "",
 ) -> bool:
-    """登录表单/弹窗已出现，或本步刚点了登录入口类控件。"""
     if str(tap_hint or "").strip() and _LOGIN_TAP_RE.search(str(tap_hint)):
         return True
     row = [n for n in (nodes or getattr(ctx, "nav_hierarchy_nodes", None) or []) if isinstance(n, dict)]
@@ -58,7 +55,6 @@ def try_lease_on_login_surface(
     ctx: Any,
     case: dict[str, Any] | None = None,
 ) -> tuple[bool, str, str]:
-    """登录界面触发租号。返回 (成功, 错误文案, 成功摘要)。"""
     if picked_account_ready_for_login(ctx):
         brief = str(getattr(ctx, "accounts_brief", "") or "").strip()
         return True, "", brief

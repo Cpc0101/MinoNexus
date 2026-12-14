@@ -1,4 +1,3 @@
-"""Real put/get/project and retention SQL on disposable databases; no services."""
 import json
 import os
 from pathlib import Path
@@ -91,7 +90,6 @@ def exercise(directory, count, payload_size, workflow_count, workflow_padding, d
     if throttled:
         run_store._TRIM_NEXT_AT = 0.0
     with patch.object(run_store,'_LOCK',measured_lock),patch.object(database,'engine',engine),patch.object(database,'SessionLocal',factory),patch.object(database,'ensure_db'),patch.object(run_store,'_trim_runs',side_effect=measured_trim):
-        # Existing current run bypasses only new-resource admission, using actual put/get/project bodies.
         put()
         for _ in range(4):
             with ThreadPoolExecutor(max_workers=3) as pool:

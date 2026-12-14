@@ -1,4 +1,3 @@
-"""User launchd service for a wheel installation; never handles application data migration."""
 from __future__ import annotations
 import argparse
 import json
@@ -12,7 +11,6 @@ LABEL = "com.mino.nexus"
 
 
 def service_document(data: Path, logs: Path, host: str, port: int) -> dict:
-    # Keep the venv path: resolving its python symlink would lose installed dependencies.
     python = os.path.abspath(sys.executable)
     return {
         "Label": LABEL,

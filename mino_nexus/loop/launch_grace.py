@@ -1,4 +1,3 @@
-"""launch_app 后短时豁免 bring_target_app_foreground，避免异步启动误触发 recovery。"""
 from __future__ import annotations
 
 import time

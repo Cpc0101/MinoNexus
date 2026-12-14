@@ -1,4 +1,3 @@
-"""Small SigV4 client for S3-compatible artifact stores."""
 from __future__ import annotations
 
 import hashlib
@@ -96,7 +95,6 @@ def _use_path_style(hostname: str) -> bool:
     explicit = _env("PATH_STYLE")
     if explicit:
         return explicit.lower() not in ("false", "0", "no")
-    # Tencent Cloud COS buckets created after 2024 require virtual-hosted style.
     return not _is_tencent_cos(hostname)
 
 
@@ -275,7 +273,6 @@ def delete_object(key: str) -> bool:
 
 
 def verify_connectivity() -> dict:
-    """Round-trip PUT -> HEAD -> GET -> DELETE probe against the configured bucket."""
     import io
     import ipaddress
     import socket

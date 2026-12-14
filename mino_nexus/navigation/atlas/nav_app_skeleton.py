@@ -1,4 +1,3 @@
-"""应用骨骼：屏面聚类键与多访线框去噪（不依赖固定三层带布局假设）。"""
 from __future__ import annotations
 
 import hashlib
@@ -27,7 +26,6 @@ def _region_key(region: dict[str, Any]) -> str:
 
 
 def normalize_framework_for_cluster(framework: dict[str, Any]) -> dict[str, Any]:
-    """聚类用框架：tab_shell 与 Tab 主列表视为同一壳层。"""
     out = dict(framework or {})
     if str(out.get("kind") or "") == "tab_shell":
         out["kind"] = "profile_page"
@@ -57,12 +55,10 @@ def infer_scroll_semantic(framework: dict[str, Any], wireframe: dict[str, Any] |
 
 
 def shell_band_signature(wireframe: dict[str, Any] | None) -> str:
-    """顶/底壳线框（量化坐标），不含中间流式列表区域。"""
     return shell_cluster_signature(wireframe, fine=True)
 
 
 def shell_cluster_signature(wireframe: dict[str, Any] | None, *, fine: bool = False) -> str:
-    """聚类用壳层签名：粗量化，忽略流式正文 label。"""
     if not isinstance(wireframe, dict):
         return "empty"
     step = 0.1 if fine else 0.25
@@ -90,7 +86,6 @@ def chrome_has_nav_back(chrome: list[str]) -> bool:
 
 
 def is_feed_surface_chrome(title: str) -> bool:
-    """主列表/个人页顶栏统计、货号等 —— 不用于拆子页桶。"""
     from mino_nexus.navigation.geometry.nav_layout import is_volatile_text
 
     val = str(title or "").strip()
@@ -112,7 +107,6 @@ def chrome_cluster_discriminator(
     y_tab_max: int,
     exclude_tabs: set[str] | None,
 ) -> str:
-    """子页拆分：真实标题拆桶；主 Feed 面统一为 main。"""
     from mino_nexus.navigation.geometry.nav_layout import stable_chrome_texts
 
     fw = framework or {}
@@ -142,7 +136,6 @@ SCROLL_MORPH_JACCARD_MIN = 0.12
 VIEWPORT_TRANSFORM_JACCARD_MIN = 0.72
 VIEWPORT_CROP_CONTENT_Y_MIN = 0.42
 VIEWPORT_LETTERBOX_INSET_MIN = 0.06
-# vision 渠道常把多任务/桌面叠在 App 屏上；不参与视口 match / 壳层 Tab
 VISION_MATCH_IGNORE_LABEL_SUBSTR = (
     "应用图标网格",
     "搜索框",
@@ -170,7 +163,6 @@ def vision_region_ignored_for_match(region: dict[str, Any]) -> bool:
 
 
 def representative_wireframe_from_meta(meta: dict[str, Any] | None) -> dict[str, Any]:
-    """并页/比对用：优先 turn 序列合成，避免空桶 merge_skeleton 导致 same_page 恒 false。"""
     if not isinstance(meta, dict):
         return {}
     turns = [w for w in (meta.get("turn_wireframes") or []) if isinstance(w, dict)]
@@ -186,7 +178,6 @@ def representative_wireframe_from_meta(meta: dict[str, Any] | None) -> dict[str,
 
 
 def regions_for_viewport_match(wireframe: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """视口/聚类比对：hierarchy 为主；vision 仅作补充，且排除 launcher 类误检。"""
     if not isinstance(wireframe, dict):
         return []
     out: list[dict[str, Any]] = []
@@ -206,7 +197,6 @@ def regions_for_viewport_match(wireframe: dict[str, Any] | None) -> list[dict[st
 
 
 def content_regions_for_match(wireframe: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """展示/多态等仍用 hierarchy 为主，并去掉 vision launcher 噪声。"""
     return regions_for_viewport_match(wireframe)
 
 
@@ -339,7 +329,6 @@ def shell_tab_text_set(wireframe: dict[str, Any] | None) -> set[str]:
 
 
 def wireframe_looks_viewport_cropped(wireframe: dict[str, Any] | None) -> bool:
-    """多任务/后台卡片：内容整体下移或仅露出下半屏。"""
     regs = content_regions_for_match(wireframe)
     if len(regs) < 2:
         return False
@@ -369,7 +358,6 @@ def _wireframe_has_surface_token(wireframe: dict[str, Any] | None, token: str) -
 
 
 def wireframe_looks_letterbox_inset(wireframe: dict[str, Any] | None) -> bool:
-    """启动/多任务缩略图：内容区相对全屏四边内缩。"""
     regs = regions_for_viewport_match(wireframe)
     if len(regs) < 3:
         return False
@@ -384,7 +372,6 @@ def wireframes_same_page_under_viewport_transform(
     canonical: dict[str, Any] | None,
     variant: dict[str, Any] | None,
 ) -> bool:
-    """启动缩放、后台多任务卡片等：与 canonical 为同一逻辑页，非真实跳转。"""
     if not isinstance(canonical, dict) or not isinstance(variant, dict):
         return False
     aligned = wireframe_aligned_transform_jaccard(canonical, variant)
@@ -426,23 +413,19 @@ def region_is_shell(region: dict[str, Any]) -> bool:
     w = float(rect.get("w") or 0)
     if w * h > 0.82:
         return False
-    # 顶栏 / 状态条（宽 feed 容器 y≈0.1 不算壳）
     if y <= 0.06 or (y <= 0.12 and h <= 0.14):
         return True
-    # 底栏 Tab 条
     if y + h >= 0.92 and h <= 0.14:
         return True
     role = str(region.get("role") or "").lower()
     if "tab" in role or role in ("bottom_nav", "tab_bar"):
         return True
-    # 底栏 Tab 槽（窄条），排除信息流宽卡片行
     if y + h >= 0.86 and h <= 0.07 and w <= 0.24:
         return True
     return False
 
 
 def region_is_fullscreen_container(region: dict[str, Any]) -> bool:
-    """ScrollView / 根布局等铺满屏的容器，不参与架构卡片展示。"""
     rect = region.get("rect") or {}
     w = float(rect.get("w") or 0)
     h = float(rect.get("h") or 0)
@@ -456,7 +439,6 @@ def region_is_fullscreen_container(region: dict[str, Any]) -> bool:
 def merge_display_wireframe_for_atlas(
     wireframes: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
-    """架构卡片：初始帧内容 + 各帧并集底栏/顶栏（去重）。"""
     clean = [w for w in wireframes if isinstance(w, dict) and (w.get("regions") or [])]
     if not clean:
         return None
@@ -596,7 +578,6 @@ def annotate_morph_axes_from_turn_samples(
     layout_class: str = "",
     layout_extent: dict[str, Any] | None = None,
 ) -> None:
-    """组件级多态：同一结构 key 在多帧 y/x 漂移 → 竖/横滑区。"""
     annotate_wireframe_region_morph(
         display,
         layout_class=layout_class,
@@ -632,7 +613,6 @@ def annotate_morph_axes_from_turn_samples(
 
 
 def count_scroll_morph_variants(wireframes: list[dict[str, Any]] | None) -> int:
-    """同页竖滑多态：与初始帧 Jaccard 落在 scroll 带内的采集帧数。"""
     clean = [w for w in (wireframes or []) if isinstance(w, dict) and (w.get("regions") or [])]
     if len(clean) < 2:
         return 0
@@ -673,7 +653,6 @@ def wireframes_share_scroll_morph(
 
 
 def region_key_structural(region: dict[str, Any], *, grid: float = 0.08) -> str:
-    """聚类用语义：类名 + 粗几何，不用流式文案。"""
     rect = region.get("rect") or {}
     cls = str(region.get("class_name") or region.get("source") or "r").split(".")[-1][:24]
     x = round(float(rect.get("x") or 0) / grid) * grid
@@ -708,7 +687,6 @@ def wireframe_jaccard(a: dict[str, Any] | None, b: dict[str, Any] | None) -> flo
 
 
 def structural_cluster_token(wireframe: dict[str, Any] | None) -> str:
-    """多组件骨骼 token；组件不足时不与「仅返回」类帧共用粗桶。"""
     keys = sorted(wireframe_structural_keys(wireframe))
     if len(keys) >= STRUCT_MIN_REGION_KEYS:
         return _short_hash("|".join(keys[:28]), 10)
@@ -721,7 +699,6 @@ def should_coalesce_morph_clusters(
     wireframes: list[dict[str, Any] | None],
     clusters: list[list[int]],
 ) -> bool:
-    """同 chrome、内容 Jaccard 在 morph 带内 → 不拆 *-sN。"""
     if len(clusters) <= 1:
         return False
     chrome: set[str] = set()
@@ -768,7 +745,6 @@ def split_indices_by_wireframe_similarity(
     min_jaccard: float = WIRE_FRAME_MERGE_JACCARD,
     frameworks: list[dict[str, Any]] | None = None,
 ) -> list[list[int]]:
-    """采集增多时：簇内 Jaccard 不够则拆成多页。"""
     n = len(wireframes)
     if n <= 1:
         return [list(range(n))]
@@ -852,7 +828,6 @@ def skeleton_fp_from_turn(
     exclude_tabs: set[str] | None = None,
     nav_edge_hint: str = "",
 ) -> str:
-    """聚类粗车道 v9：仅 surface/kind/cols/scroll；细粒度合并由 Atlas 桶内 Jaccard 完成。"""
     raw_fw = framework or {}
     fw = normalize_framework_for_cluster(raw_fw)
     kind = str(fw.get("kind") or "unknown")
@@ -875,7 +850,6 @@ def merge_skeleton_wireframe(
     *,
     min_visit_ratio: float = 0.5,
 ) -> dict[str, Any] | None:
-    """多访去噪：保留在多数帧出现的 region；单次则返回当帧线框。"""
     clean = [w for w in wireframes if isinstance(w, dict) and (w.get("regions") or [])]
     if not clean:
         return wireframes[0] if wireframes and isinstance(wireframes[0], dict) else None

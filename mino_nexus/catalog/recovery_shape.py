@@ -1,4 +1,3 @@
-"""kind=recovery 的统一语义：同一 catalog kind，按 payload 形状拆成规则或原子能力。"""
 from __future__ import annotations
 
 from typing import Any
@@ -7,7 +6,6 @@ from mino_nexus.catalog.exec_classes import LOCAL_ORCH_IDS
 
 
 def is_recovery_rule_payload(payload: dict[str, Any]) -> bool:
-    """L0 恢复规则：match/actions/verify 编排。"""
     if not isinstance(payload, dict):
         return False
     if payload.get("actions"):
@@ -26,7 +24,6 @@ def is_recovery_rule_payload(payload: dict[str, Any]) -> bool:
 
 
 def is_recovery_atomic_payload(entry_id: str, payload: dict[str, Any]) -> bool:
-    """恢复原子能力：implementations / 本地编排 / 资源网关。"""
     if not isinstance(payload, dict):
         return False
     if is_recovery_rule_payload(payload):

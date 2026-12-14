@@ -1,4 +1,3 @@
-"""持久任务归属：从 run 记录恢复执行账号，未归属的旧任务拒绝执行。"""
 from __future__ import annotations
 
 from threading import Lock
@@ -15,7 +14,6 @@ def owned_job_active(fn, owner: str, run_id: str) -> bool:
 
 
 def owned_job(owner_field: str = "owner_user_id", *, single_instance=False):
-    """从参数里的持久任务归属恢复上下文，未归属的旧任务拒绝执行。"""
     from functools import wraps
     def decorate(fn):
         @wraps(fn)

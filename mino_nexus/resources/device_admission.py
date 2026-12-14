@@ -1,4 +1,3 @@
-"""SQLite-backed resource admission; UI checks are informative, not locks."""
 from __future__ import annotations
 
 import os
@@ -9,11 +8,6 @@ from mino_nexus.resources.queue_deadline import QUEUE_TIMEOUT, deadline_at, expi
 
 
 class ResourceBusy(ValueError):
-    """Structured admission refusal.
-
-    ``reason_code``/``capacity`` travel with the exception so the API can return
-    the exact conflict instead of overwriting it with a generic ``resource_busy``.
-    """
     def __init__(self, sn: str, run_id: str, *, reason_code: str = "",
                  retryable: bool = True, retry_after_sec: int | None = 15,
                  wait_condition: str = "持有资源的任务结束或释放后重试",
@@ -29,18 +23,12 @@ class ResourceBusy(ValueError):
 
 
 def resource_group(row: dict, *, headless=True) -> str:
-    """Return the one admission group for a target.
-
-    ``headless`` is retained in the public call shape for compatibility, but it
-    never changes grouping. Web run/debug/headed/headless share one SN pool.
-    """
     sn, platform = str(row.get("sn") or ""), str(row.get("platform") or row.get("type") or "")
     node = str(row.get("node_id") or row.get("current_scout_id") or "")
     if platform in ("mac", "win"):
         from mino_nexus.core.platform_contract import native_sn
         if sn != native_sn(platform, node):
             raise ValueError("native_identity_conflict")
-        # Device identities change; host desktop contention never splits.
         return f"desktop:{node}:console"
     if platform in {"desktop", "mac", "win"}:
         return f"desktop:{node}:console"
@@ -66,7 +54,6 @@ def _recorded_target(db, payload: dict, sn: str) -> dict:
 
 
 def _run_lane_limit() -> int:
-    """Largest number of shared Web lanes one run may reserve."""
     from mino_nexus.core.slots import (
         MAX_WEB_PLAYWRIGHT_PARALLEL_LANES,
         MIN_WEB_PLAYWRIGHT_PARALLEL_LANES,
@@ -82,12 +69,6 @@ def _run_lane_limit() -> int:
 
 
 def _web_lane_demand(db, group: str, legacy_ids: set[str]) -> int:
-    """Lane count held by the given runs, not the number of runs.
-
-    A single run may reserve several lanes for parallel cases. Runs without a
-    reservation row still count as one lane so a just-created run cannot be
-    over-admitted before its rows commit.
-    """
     rows = db.query(DeviceReservation).filter(
         DeviceReservation.resource_key.startswith(group + ":lane:", autoescape=True)).all()
     per_run: dict[str, int] = {}
@@ -98,12 +79,6 @@ def _web_lane_demand(db, group: str, legacy_ids: set[str]) -> int:
 
 
 def _web_pool_context(db, sn: str, legacy_ids: set[str]) -> tuple[dict, int]:
-    """Combine Nexus reservations with lanes claimed outside Nexus.
-
-    Scout reports both aggregate lane counts and the run ID on each claimed
-    lane. Union the two ID sets so a formal reservation that has not reached
-    Scout still counts, while the same run observed by both sides counts once.
-    """
     from mino_nexus.core.slots import web_lane_snapshot
     from mino_nexus.resources.node_registry import get_registry
 
@@ -115,9 +90,6 @@ def _web_pool_context(db, sn: str, legacy_ids: set[str]) -> tuple[dict, int]:
                      if item.sn == sn and item.lanes_total is not None), None)
     pool = web_lane_snapshot(capacity, fallback_active=demand)
     if not pool["reported"]:
-        # Without a heartbeat, Nexus reservations are the only trustworthy
-        # evidence. fallback_active already equals this count, so subtracting
-        # the overlap again would turn one run into two.
         return pool, demand
     from collections import Counter
     reported = Counter(str(item.run_id) for item in workloads
@@ -125,8 +97,6 @@ def _web_pool_context(db, sn: str, legacy_ids: set[str]) -> tuple[dict, int]:
                        and item.capability_id.startswith("web.lane.")
                        and item.capability_id != "web.lane.capacity")
     if not reported:
-        # Older heartbeats identify jobs, not individual claims. Count each
-        # named run once and retain anonymous aggregate occupancy below.
         reported.update({str(item.run_id): 1 for item in workloads
                          if item.sn == sn and item.run_id})
     reservations = db.query(DeviceReservation).filter(
@@ -220,7 +190,6 @@ def busy_for(row: dict, *, headless=True) -> str:
             found = db.get(DeviceReservation, group)
             reservations = [found] if found else []
         owners = {r.run_id for r in reservations}
-        # Historical tasks without reservation rows remain visible as busy.
         for run in db.query(AppRegressionRun).filter(AppRegressionRun.status.in_(("running", "queued"))):
             payload = run.payload if isinstance(run.payload, dict) else {}
             for sn in payload.get("sns") or [payload.get("sn") or run.sn]:
@@ -248,20 +217,10 @@ def _reservation_in_group(key: str, group: str) -> bool:
 
 
 def reap_terminal_reservations(db, *, keep_run_id: str = "") -> int:
-    """Drop lane/device reservations whose holder can no longer release them.
-
-    A task that exits without settling leaves its reservation behind, and every
-    later admission counts it as an occupied lane forever. Reap only holders that
-    are provably gone: no run row at all, or a terminal status. Live/queued runs
-    keep their rows, and any holder with an unresolved write or an isolated
-    resource keeps them as well; that protection is why this must never widen to
-    the whole node.
-    """
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.records.write_state import protected
     removed = 0
     from sqlalchemy import or_
-    # Filter before ORM payload decoding while the caller owns the SQLite writer.
     candidates = db.query(DeviceReservation).outerjoin(
         AppRegressionRun, AppRegressionRun.run_id == DeviceReservation.run_id).filter(
         or_(AppRegressionRun.run_id.is_(None), AppRegressionRun.status.is_(None),
@@ -271,10 +230,6 @@ def reap_terminal_reservations(db, *, keep_run_id: str = "") -> int:
     for row in candidates.all():
         try:
             if protected(row.run_id, db=db) and not row.resource_key.startswith("web:"):
-                # A terminal Web run's lane token is pool capacity, not evidence.
-                # The unknown write stays fenced by its ExecutionResource row and
-                # Scout's quarantined lane count; keeping the token would leak a
-                # lane forever and block unrelated tasks on the same Scout.
                 continue
         except Exception:
             continue
@@ -284,7 +239,6 @@ def reap_terminal_reservations(db, *, keep_run_id: str = "") -> int:
 
 
 def admit_in_transaction(db, doc: dict) -> None:
-    """Caller holds BEGIN IMMEDIATE and persists the run in the same transaction."""
     from mino_nexus.models.run import AppRegressionRun
     rid = str(doc["run_id"])
     if doc.get("status") not in ("running", "queued"):
@@ -293,9 +247,6 @@ def admit_in_transaction(db, doc: dict) -> None:
         from mino_nexus.models.execution_resource import ExecutionResource
         pending += [{"sn": row.sn} for row in db.query(ExecutionResource).filter_by(run_id=rid).all()
                     if row.state == "isolated" or (row.state == "held" and row.expires_at <= time.time())]
-        # Web lane/queue rows only reserve pool capacity for a live run. Once the
-        # run is terminal that capacity must return to the pool; isolation is
-        # carried by the ledger and ExecutionResource rows, never by the token.
         for reservation in list(db.query(DeviceReservation).filter_by(run_id=rid).all()):
             if reservation.resource_key.startswith("web:"):
                 db.delete(reservation)
@@ -306,7 +257,7 @@ def admit_in_transaction(db, doc: dict) -> None:
         for action in pending:
             sn = str(action.get("sn") or "")
             if not sn:
-                return  # Unknown device identity must retain all physical reservations.
+                return
             target = _recorded_target(db, doc, sn)
             if not target.get("platform") or not target.get("node_id"):
                 return
@@ -321,8 +272,6 @@ def admit_in_transaction(db, doc: dict) -> None:
     previous = db.get(AppRegressionRun, rid)
     if previous is not None:
         return
-    # Terminal holders cannot settle their own rows; stale rows would otherwise
-    # inflate lane demand and block every later task on this Scout.
     reap_terminal_reservations(db, keep_run_id=rid)
     targets = {}
     queue = doc.get("resource_queue")
@@ -430,7 +379,6 @@ def _reserve_group(db, doc: dict, group: str, sn: str, sns: list[str], *, one_la
             own_rank, other_rank = doc.get("bundle_queue_rank"), payload.get("bundle_queue_rank")
             earlier = (entry["queued_at"], run.run_id) < sequence
             if one_lane and entry.get("mode") == "bundle" and type(own_rank) is int and type(other_rank) is int:
-                # Use the same durable order for both shared-device and shared-account contention.
                 earlier = (other_rank, run.run_id) < (own_rank, rid)
             if not earlier:
                 continue
@@ -455,8 +403,6 @@ def _reserve_group(db, doc: dict, group: str, sn: str, sns: list[str], *, one_la
         available = min(int(pool["free"]), max(0, limit - committed))
         cases_on_sn = max(1, sum(1 for case in doc.get("cases") or []
                                  if str(case.get("sn") or "").strip() == sn))
-        # Reserve one lane per parallel case, capped by the run limit and
-        # by what the shared pool can actually give this run.
         take = min(cases_on_sn, _run_lane_limit(),
                    int((doc.get("execution_policy") or {}).get("max_parallelism") or 64), available)
         if one_lane:
@@ -548,7 +494,6 @@ def claim_waiting_group(db, doc: dict, group: str) -> bool:
 
 
 def reserved_web_lanes(db, run_id: str, sn: str) -> int:
-    """Lanes this exact run reserved on one Web SN."""
     return len(db.query(DeviceReservation).filter(
         DeviceReservation.run_id == run_id,
         DeviceReservation.resource_key.like(f"web:{sn}:lane:%")).all())

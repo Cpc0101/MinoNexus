@@ -1,4 +1,3 @@
-"""步骤 expected → CheckPlan（校验点草稿 + 歧义标记）。"""
 from __future__ import annotations
 
 import re
@@ -57,7 +56,6 @@ def _terms(expected: str) -> list[str]:
 
 
 def _plan_from_checkpoints_v1(exp: str) -> CheckPlan | None:
-    """扩展包 / expected 内嵌 mino.checkpoints.v1（P5）。"""
     import json
 
     if not exp.startswith("{"):

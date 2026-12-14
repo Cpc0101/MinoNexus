@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Bounded thread ingress, account fencing and socket lifecycle without network."""
 import asyncio
 import json
 import os
@@ -137,7 +136,6 @@ async def main():
                 threads = [threading.Thread(target=produce) for _ in range(4)]
                 for thread in threads:
                     thread.start()
-                # Keep the consumer unscheduled until producer calls are queued.
                 for thread in threads:
                     thread.join(4)
                     assert not thread.is_alive()
@@ -198,7 +196,6 @@ async def main():
             assert [m['data']['seq'] for m in tabs[0].frames[-7:]] == list(range(7))
             CHECKS.append('slow_consumer_closes_without_delaying_peers')
 
-            # A terminal notification lost before routing forces only affected tabs to reread.
             with execution_user('a'):
                 for seq in range(13):
                     observers.broadcast_sync(frame(run=f'owner-a-overflow-{seq}', terminal=True))
@@ -228,7 +225,7 @@ async def main():
             assert hub.contains(replacement_client) and hub.contains(b_client)
             CHECKS.append('logout_revokes_idle_and_active_same_token_only')
 
-            auth_store.logout('token-b')  # A revocation not delivered by the HTTP handler.
+            auth_store.logout('token-b')
             await until(b.closed.is_set)
             assert b.close_code == 1008 and not hub.contains(b_client)
             CHECKS.append('idle_bulk_sweep_detects_revocation_without_push')

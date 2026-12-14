@@ -1,4 +1,3 @@
-"""Bounded MCP catalog projections; invocation stays on the original guarded path."""
 from __future__ import annotations
 
 import hashlib

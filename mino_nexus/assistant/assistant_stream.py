@@ -1,4 +1,3 @@
-"""模型内容的草稿流；工具调用完整解析后才允许执行。"""
 from __future__ import annotations
 import time
 from mino_nexus.assistant.assistant_envelope import capabilities

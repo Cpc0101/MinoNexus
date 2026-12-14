@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Unique case source and requirement-level reuse gates, on a disposable database.
-
-Covers the failure modes behind "pre environment rebuilt from scratch": one
-canonical source per requirement, full-scope matrix, smoke selection that can
-never close the requirement, reuse plans bound to source hash/scope/env, and
-smoke-to-full promotion. No device dispatch and no repository test files.
-"""
 from copy import deepcopy
 from json import dumps
 import os
@@ -56,14 +49,12 @@ def main():
         target = {'app_id': 'app', 'platform': 'android', 'environment': 'pre', 'surface': '', 'build': ''}
         HASH = 'c' * 64
 
-        # 1. A target matrix carrying 31 of 80 locked units is refused at init.
         expect(lambda: transition(None, 'init', 'w1', {
             'scope': 'REQ', 'source_read_id': 'read', 'expected_units': units,
             'source': {'kind': 'file', 'reference': 'offline', 'content_hash': HASH},
             'target_matrix': [{'case_ids': subset31, **target}]}, AT), 'workflow_target_matrix_incomplete')
         results.append('target matrix 31/80 rejected')
 
-        # 2. Smoke selection is recorded but can never close the full requirement.
         smoke_state, smoke_summary = transition(None, 'init', 'w2', {
             'scope': 'REQ', 'source_read_id': 'read', 'expected_units': units,
             'selection': {'kind': 'smoke', 'case_ids': subset31, 'reason': 'pre smoke'},
@@ -75,7 +66,6 @@ def main():
         assert cov['expected'] == 80 and cov['selected'] == 31
         results.append('smoke 31/80 cannot close full')
 
-        # 3. Two sources bound to the same requirement conflict.
         with session_scope() as db:
             db.add(Project(id='p', name='offline', created_by='owner'))
             db.add(ProjectScriptRepo(project_id='p', url='https://fixture.invalid/repo.git', branch='locked'))
@@ -91,7 +81,6 @@ def main():
             expect(lambda: case_sources.save('p', body), 'source_requirement_conflict')
         results.append('same requirement second source conflict')
 
-        # Persist a canonical read for the workflow gate scenarios.
         with session_scope() as db:
             db.add(CaseSource(source_id='src', project_id='p', owner_user_id='owner', generation=1,
                               kind='file', configuration={'columns': {'external_case_no': 0, 'steps_raw': 2, 'expected_raw': 3},
@@ -160,7 +149,6 @@ def main():
                 row.state = state
 
         with patch.object(case_sources, 'owned', return_value='owner'):
-            # Use the persisted receipt, not fixture sort order or a fresh source read.
             def execution(**overrides):
                 return operate('owner', 'w-exec', 'get',
                                {'section': 'execution', 'case_order': 'source_desc', 'limit': 2,
@@ -299,7 +287,7 @@ def main():
                                          targets=[{'case_ids': ['C00']}], revision=revision)
             expect(lambda: pinned_scope('b' * 40), 'workflow_reuse_plan_script_revision_mismatch')
             assert pinned_scope(fixed)['requested_units'] == ['C00']
-            assert execution()['revision'] == pinned['revision']  # Readiness itself admits no task or write.
+            assert execution()['revision'] == pinned['revision']
             results.append('execution view uses physical order, exposes missing script, and admits only its fixed SHA')
             batch_cases = {'C00': 'tests/REQ/C00.py'}
             batch = dict(plan(scope='batch', cases=batch_cases), selected=['C00'], script_revision=fixed)
@@ -353,8 +341,6 @@ def main():
                 assert not wrong_sheet['next_action']['writeback_supported'] and not wrong_sheet.get('writeback_candidates')
             results.append('writeback excludes unjudged, technical, wrong-sheet and non-sheet results')
 
-            # 4. A plan bound to a different source digest is rejected both when
-            # recorded and again immediately before dispatch.
             expect(lambda: transition(None, 'init', 'w-bad-hash', init_args([plan(content='d' * 64)]), AT),
                    'workflow_reuse_plan_source_mismatch')
             make_workflow('w', [plan()])
@@ -362,7 +348,6 @@ def main():
             expect(lambda: scope(), 'workflow_reuse_plan_source_mismatch')
             results.append('reuse plan hash mismatch rejected at init and dispatch')
 
-            # 5. A 31-case plan cannot be relabeled as full or authorize 80 cases.
             expect(lambda: transition(None, 'init', 'w-bad-scope', init_args([dict(plan(), scope='smoke')]), AT),
                    'workflow_reuse_plan_scope_mismatch')
             make_workflow('w', [plan()])
@@ -371,7 +356,6 @@ def main():
             expect(lambda: scope(), 'workflow_reuse_plan_incomplete')
             results.append('31-case plan rejected at init and for 80-case dispatch')
 
-            # 6. The plan must exist for the dispatch environment itself.
             expect(lambda: transition(None, 'init', 'w-bad-env', init_args([plan(env='test')]), AT),
                    'workflow_reuse_plan_env_mismatch')
             make_workflow('w', [plan()])
@@ -379,8 +363,6 @@ def main():
             expect(lambda: scope(env='pre'), 'workflow_reuse_plan_env_mismatch')
             results.append('plan env mismatch rejected at init and dispatch')
 
-            # 7. A smoke workflow may be promoted to full in place, but full scope
-            # can never be narrowed after the fact.
             smoke_plan = plan(scope='smoke')
             smoke_state = make_workflow('w', [smoke_plan],
                                         selection={'kind': 'smoke', 'case_ids': subset31, 'reason': 'smoke'})
@@ -397,13 +379,10 @@ def main():
                 raise AssertionError('full -> smoke must be refused')
             results.append('smoke->full allowed, full->smoke refused')
 
-            # 8. No machine-generated reuse plan means no dispatch.
             make_workflow('w', None)
             expect(lambda: scope(), 'workflow_reuse_plan_required')
             results.append('dispatch without reuse plan rejected')
 
-            # 9. A plan computed from another receipt read is a different source
-            # identity even when the content digest happens to match.
             expect(lambda: transition(None, 'init', 'w-other-read', init_args([plan(read_id='older-read')]), AT),
                    'workflow_reuse_plan_source_mismatch')
             make_workflow('w', [plan()])
@@ -411,8 +390,6 @@ def main():
             expect(lambda: scope(), 'workflow_reuse_plan_source_mismatch')
             results.append('reuse plan read_id mismatch rejected at init and dispatch')
 
-            # 10. A plan whose unit list is a subset of the locked source cannot
-            # authorize the full requirement (the 31/80 failure mode again).
             expect(lambda: transition(None, 'init', 'w-few-units', init_args([plan(plan_units=subset31)]), AT),
                    'workflow_reuse_plan_source_mismatch')
             make_workflow('w', [plan()])
@@ -420,8 +397,6 @@ def main():
             expect(lambda: scope(), 'workflow_reuse_plan_source_mismatch')
             results.append('reuse plan expected_units subset rejected at init and dispatch')
 
-            # 11. range_rows may be null only when the receipt read_id and the
-            # full unit list prove the range; a null alone proves nothing.
             assert make_workflow('w-null-range', [plan()])
             no_receipt_proof = plan(read_id='', plan_units=[])
             no_receipt_proof['source']['range_rows'] = None
@@ -429,9 +404,6 @@ def main():
                    'workflow_reuse_plan_source_mismatch')
             results.append('null range_rows requires receipt-bound plan')
 
-            # 12. A workflow that locked 31 of the 80 receipt units is refused
-            # at dispatch, even if the init-time receipt check was bypassed or
-            # the workflow predates it. The receipt stays the only case list.
             legacy_args = {'scope': 'REQ', 'source_read_id': 'read', 'expected_units': subset31,
                            'project_id': 'p',
                            'source': {'kind': 'file', 'reference': 'offline', 'content_hash': HASH,
@@ -448,9 +420,6 @@ def main():
             expect(lambda: scope('w-legacy31'), 'workflow_scope_source_mismatch')
             results.append('workflow locked 31/80 rejected at dispatch')
 
-            # 13. Shrinking a full workflow's stored scope, obligations and
-            # plans down to 31 together is still caught: the lock must equal
-            # the receipt, not merely be internally consistent.
             make_workflow('w31', [plan()])
             mutate_workflow(lambda state: state.update(
                 expected_units=subset31,

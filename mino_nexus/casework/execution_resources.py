@@ -1,4 +1,3 @@
-"""Atomic device/account/domain admission, using the account allocator's transaction."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -60,12 +59,6 @@ def _attempt_rows(db, request):
 
 
 def renew_device_leases(db, request: dict, expires_at: str) -> None:
-    """Renew every lease for this run/sn/package.
-
-    A device lease belongs to the run's target, not to one case. Web runs
-    execute several cases concurrently and each heartbeat must renew the same
-    lease instead of silently finding no row for its own case_id.
-    """
     from mino_nexus.models.resource_ops import DeviceResourceLease
     for lease in db.query(DeviceResourceLease).filter_by(
             run_id=request["run_id"], sn=request["sn"],
@@ -77,7 +70,6 @@ def renew(request):
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         from mino_nexus.models.scout_record import ScoutRecord
-        # An account may have been leased by a separate callback thread after dispatch.
         receipts = db.query(ScoutRecord).filter_by(task_id=request["run_id"], sn=request["sn"],
                                                    owner_user_id=request["owner"]).all()
         receipt = next((row for row in receipts if (row.context or {}).get("resource_request", {}).get("attempt_id") == request["attempt_id"]), None)
@@ -89,7 +81,6 @@ def renew(request):
             context = receipt.context or {}
             if active(context) or (not receipt.summary_version and context.get("scoped_store")
                                    and (context.get("submission_fence") or {}).get("outstanding") is True):
-                # Lack of a receipt is not evidence of lease loss or permission to cancel/release resources.
                 if strict:
                     rows, valid = _attempt_rows(db, {**request, "resource_epochs": saved.get("resource_epochs")})
                     return valid and all(row.state == "held" and row.expires_at > time.time() for row in rows)
@@ -149,7 +140,6 @@ def _renew_in_transaction(db, request, *, durable=False, strict_session="", expi
 
 
 def revalidate(*, owner, sn, task_id, session_id, attempt_id, case_id, node_id, process_generation):
-    """Renew an existing verified, unexpired attempt without ordinary lease shortcuts."""
     from mino_nexus.core.stable_digest import digest
     from mino_nexus.models.run import AppRegressionRun
     from mino_nexus.models.scout_record import ScoutRecord
@@ -203,7 +193,6 @@ def revalidate(*, owner, sn, task_id, session_id, attempt_id, case_id, node_id, 
             raise PermissionError("lease_revalidation_write_fenced")
         if not _renew_in_transaction(db, request, strict_session=session_id):
             raise PermissionError("lease_revalidation_resources_unconfirmed")
-        # Do not expose resource keys (including account IDs) to the worker.
         return digest({"resource_attempt_id": request["attempt_id"], "epochs": epochs})
 
 
@@ -241,7 +230,6 @@ class _LeaseCommitUnknown(Exception):
 
 
 def _strict_lease_pulse(original, handle, deadline, *, isolate=False, acknowledged_expiry=0.0):
-    """Return the new expiry only after the original scope commits."""
     from mino_nexus.core.database import DB_PATH, dedicated_writer_engine, ensure_db, override_sqlite_busy_timeout
     from mino_nexus.models.scout_record import ScoutRecord
     from mino_nexus.resources.scout_receipt_verification import active
@@ -274,7 +262,7 @@ def _strict_lease_pulse(original, handle, deadline, *, isolate=False, acknowledg
                 return 0, None
             if not isolate and (active(receipt.context) or (not receipt.summary_version and receipt.context.get("scoped_store")
                                            and (receipt.context.get("submission_fence") or {}).get("outstanding") is True)):
-                return None, None  # An uncertain Scout receipt is not an extension.
+                return None, None
             tx["resource_epochs"] = saved.get("resource_epochs") or tx.get("resource_epochs")
         rows, valid = _attempt_rows(db, tx)
         previous_expiry = min((row.expires_at for row in rows), default=0) if valid else 0
@@ -345,7 +333,6 @@ def heartbeat(request):
                 try:
                     _strict_lease_pulse(original, handle, due, isolate=True, acknowledged_expiry=expires)
                 except Exception:
-                    # The expired epoch remains fenced; reconciliation keeps the original receipt.
                     pass
             _LEASE_WORKER.revoke(handle)
 
@@ -362,7 +349,6 @@ def heartbeat(request):
         request["local_lease_started"] = True
         yield
     finally:
-        # Once lost, the current tick can only quarantine its original epoch.
         if not expires or not request.get("reason"):
             _LEASE_WORKER.revoke(handle)
         else:
@@ -376,7 +362,6 @@ def heartbeat(request):
 
 
 def _preserve_local_isolation(request, acknowledged_expiry):
-    """Ensure a failed local lease stays protected before run-wide release can inspect it."""
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         rows, _ = _attempt_rows(db, request)
@@ -399,7 +384,6 @@ def local_lease_guard():
         return None
 
     def guard(*, verify_epochs=True):
-        # The callback retains its independently authenticated connection context.
         if request.get("reason") or handle.cancelled.is_set():
             raise ValueError("resource_lease_lost")
         if verify_epochs:
@@ -428,11 +412,8 @@ def release(run_id, sn="", *, attempt_id=""):
             query = query.filter_by(attempt_id=attempt_id)
         for row in query.all():
             if row.state == "released" or row.attempt_id in durable_attempts:
-                continue  # Only the evidence-bound settlement may release a durable attempt.
+                continue
             if row.state == "isolated" or row.expires_at <= time.time() or protected(run_id, db=db, sn=row.sn):
-                # Expiry or an unknown effect stays isolated. Deleting the ledger
-                # is not a release; stop evidence plus a package baseline commits
-                # device isolation and account leases together.
                 row.state = "isolated"
             else:
                 row.state = "released"
@@ -455,7 +436,6 @@ def _assert_lease_request(db, request, handle, run_id, sn):
     if (request["run_id"] != run_id or request["sn"] != sn or request.get("reason")
             or (handle is not None and handle.cancelled.is_set())):
         raise ValueError("resource_lease_lost")
-    # A sibling Web unit's isolated or expired rows do not gate this attempt.
     rows, valid = _attempt_rows(db, request)
     if not valid or any(row.state != "held" or row.expires_at <= time.time() for row in rows):
         raise ValueError("resource_lease_lost")

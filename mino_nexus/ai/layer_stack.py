@@ -1,4 +1,3 @@
-"""四层编排：驱动 → 技能 → 角色 → 触发。绑定可覆盖，目录本身写死。"""
 from __future__ import annotations
 
 from typing import Any

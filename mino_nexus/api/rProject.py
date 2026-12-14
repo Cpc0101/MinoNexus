@@ -1,4 +1,3 @@
-"""项目 / 应用 / 号池。契约对齐上游 `rProject`，存储走 JSON。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -80,7 +79,6 @@ class TestAccountCreateBody(TestAccountPatchBody):
 
 
 class AccountTemplateStateBody(BaseModel):
-    """执行任务或 Console 写回号池模板状态（facets + 参数字段）。"""
 
     facets: Optional[dict[str, Any]] = None
     env: Optional[str] = None
@@ -111,7 +109,7 @@ class AccountImportBody(BaseModel):
     text: str = ""
     rows: list[dict[str, Any]] = []
     default_env: str = "test"
-    on_duplicate: str = "merge"  # skip | merge | overwrite_credentials
+    on_duplicate: str = "merge"
 
 
 class ResourceTrialBody(BaseModel):
@@ -283,7 +281,6 @@ def _missing(exc: KeyError) -> None:
 
 
 def _resolve_project_id(project_or_app_id: str) -> str:
-    """Console 有时把 app_id 填进 project 段；按 project 优先，否则反查所属项目。"""
     raw = str(project_or_app_id or "").strip()
     if not raw:
         raise HTTPException(status_code=404, detail="project_id required")
@@ -422,7 +419,6 @@ def update_project_env(project_id: str, item: ProjectEnvUpdate, _sess: dict = De
         _missing(exc)
     raw_prev = project.get("env") if isinstance(project.get("env"), dict) else {}
     try:
-        # 仅在合并已保存值时适配旧 phone/login_kind；保留其他字段，避免丢号池配置。
         prev = adapt_stored_project_env(raw_prev) if raw_prev else {}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -490,8 +486,6 @@ def update_project_env(project_id: str, item: ProjectEnvUpdate, _sess: dict = De
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     env_keys = {e["key"] for e in doc.get("environments") or []}
     try:
-        # 旧项目可能仍存有 phone/login_kind；只在合并“已保存值”时适配，
-        # 新写入仍由 validate_environment_write 严格拒绝废弃字段。
         prev_norm = normalize_stored_project_env(prev) if isinstance(prev, dict) else {}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -718,7 +712,6 @@ def download_accounts_import_template(
     project_id: str,
     _sess: dict = Depends(current_session),
 ):
-    """CSV 表头模板（含项目扩展字段 label）。"""
     project_id = _resolve_project_id(project_id)
     try:
         doc = ps.project_env(project_id)

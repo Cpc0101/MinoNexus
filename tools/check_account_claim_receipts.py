@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable claim regression; --scout-root additionally checks the paired transport."""
 from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -249,7 +248,6 @@ def bridge_checks(root, legacy_nexus="", legacy_scout=""):
         assert entered.is_set()
         original = error.details["nexus_error"]["claim_request_id"]
         assert original == captured[-1]["params"]["claim_request_id"]
-        # A reconstructed SDK object still reads the original unresolved local slot.
         restored = SimpleNamespace(**vars(case))
         restored._debug_request_id = "new-outer"
         count = len(captured)
@@ -258,7 +256,6 @@ def bridge_checks(root, legacy_nexus="", legacy_scout=""):
         with execution_user("owner"):
             params = {**captured[-1]["params"], "claim_request_id": "different-claim"}
             expect(lambda: receipts.begin("dynamic-session", "demo", "dynamic", "different-claim", params), "account_claim_unresolved")
-        # A duplicate from a reconnected transport never enters the allocator.
         repeat = pool.submit(execute, SP.Execute(**captured[-1]))
         release.set()
         assert pending[-1].result(timeout=5).status == SP.EventStatus.PASS
@@ -268,7 +265,6 @@ def bridge_checks(root, legacy_nexus="", legacy_scout=""):
             late = receipts.read_owned("dynamic-session", original)
             assert late["outcome"] == "allocated" and late["outer_request_id"] == "outer"
             assert not state()["spare"]
-        # New Scout / old Nexus: no server receipt is claimed, and loss still fences locally.
         legacy[0] = True
         result = callbacks.account(case, slot="legacy")
         assert result.claim_receipt_supported is False
@@ -281,7 +277,6 @@ def bridge_checks(root, legacy_nexus="", legacy_scout=""):
         expect(lambda: callbacks.account(case, slot="old-server-lost"), "account_claim_reconcile_required")
     pool.shutdown(wait=True)
     print("PASS cross-end: multiple claims/outer, duplicate/conflict, concurrent duplicate, timeout/late allocation, reconstructed slot fence, old Nexus compatibility")
-
 
 
 def close_before_checks():

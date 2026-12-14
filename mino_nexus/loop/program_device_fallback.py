@@ -1,4 +1,3 @@
-"""程序链 Web 设备步 DOM 无坐标时，交给看图执行（vision exec）兜底。"""
 from __future__ import annotations
 
 from typing import Any
@@ -43,7 +42,6 @@ def _fallback_hint(payload: dict[str, Any]) -> str:
 
 
 def note_vision_fallback_streak(cursor: Any, payload: dict[str, Any]) -> int:
-    """同一里程碑连续拿不到坐标的次数。换了里程碑就从头计。"""
     mid = str((payload or {}).get("milestone_id") or (payload or {}).get("step_id") or "")
     cap = str((payload or {}).get("capability_id") or "input_text")
     key = f"{mid}:{cap}"

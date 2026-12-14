@@ -1,4 +1,3 @@
-"""配置化资源转移：规则表 → 效果 → 审计 + session log。"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -146,7 +145,6 @@ def record_transition(
     source: str = "",
     meta: dict[str, Any] | None = None,
 ) -> None:
-    """仅审计 + session log（状态已由调用方写入登记簿时使用）。"""
     tid = str(trigger_id or "").strip()
     if not tid:
         return
@@ -168,13 +166,10 @@ def fire_transition(
     package_id: str = "",
     meta: dict[str, Any] | None = None,
 ) -> bool:
-    """按规则表执行转移；返回是否至少应用了一条 effect。"""
     tid = str(trigger_id or "").strip()
     if not tid:
         return False
     if tid == "clear_app_cache":
-        # 2026-10-22：clear_app_cache 就是 pm clear（清数据+缓存），等价未登录重置；
-        # 旧库里的清数据别名不再产生新的转移规则。
         from mino_nexus.casework.resource_transition import emit_clear_app_cache
         emit_clear_app_cache(ctx, package_id=package_id)
         return True

@@ -1,4 +1,3 @@
-"""号池业务模板：Console 可编辑；项目启用；申请账号按模板匹配并下发凭证。"""
 from __future__ import annotations
 
 import copy
@@ -17,7 +16,6 @@ from mino_nexus.resources.resource_pool import normalize_facets
 
 
 def normalize_template_extensions(raw: Any) -> list[dict[str, Any]]:
-    """模板字段定义：允许 lifecycle/session 等键（与项目扩展 normalize_extensions 不同）。"""
     from mino_nexus.resources.account_facet_schema import _KEY_RE, _norm_option, _slug_key
 
     rows = raw if isinstance(raw, list) else []
@@ -89,7 +87,6 @@ FACET_DATA_KINDS: dict[str, dict[str, str]] = {
     },
 }
 
-# 账号级维度（五维中的注册/登录/健康），不出现在业务模板字段里
 ACCOUNT_LEVEL_FACET_KEYS = frozenset({"lifecycle", "session", "health"})
 
 TEMPLATE_GUIDE = (
@@ -146,7 +143,6 @@ _EXT_ADDRESS = {
 }
 
 
-# 账号「基础信息」编辑，不属于模板字段
 ACCOUNT_BASIC_FACET_KEYS = frozenset({"health"})
 ACCOUNT_HEALTH_FIELD: dict[str, Any] = dict(_EXT_HEALTH)
 ACCOUNT_CORE_FACET_FIELDS: list[dict[str, Any]] = [
@@ -222,7 +218,6 @@ DYNAMIC_FLOW_STARTERS: list[dict[str, Any]] = [
 
 
 def _strip_account_level_from_template(tpl: dict[str, Any]) -> dict[str, Any]:
-    """Catalog 展示：去掉注册/登录/健康，只留业务扩展字段。"""
     out = dict(tpl)
     defs = []
     for ext in normalize_template_extensions(out.get("facet_extensions") or []):
@@ -628,7 +623,6 @@ def save_template_catalog(
 
 
 def upsert_custom_template(row: dict[str, Any]) -> dict[str, Any]:
-    """只 upsert 一条自定义模板，不覆盖其它模板或 extension_addons。"""
     from mino_nexus.platform import settings_store as ss
 
     if not isinstance(row, dict) or bool(row.get("builtin")):
@@ -667,7 +661,6 @@ def upsert_custom_template(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def upsert_extension_addon(template_id: str, fields: list[dict] | None) -> list[dict[str, Any]]:
-    """保存内置模板的字段定制：覆盖同名内置字段或追加新 key（相对出厂定义 diff 落盘）。"""
     from mino_nexus.platform import settings_store as ss
 
     tid = str(template_id or "").strip()
@@ -783,7 +776,6 @@ def template_facet_extensions(template: dict[str, Any] | None) -> list[dict]:
 
 
 def merged_template_field_defs(env_doc: dict | None = None) -> list[dict[str, Any]]:
-    """项目启用的全部模板字段合并；账号共享同一套维度，不按账号绑唯一模板。"""
     from mino_nexus.resources.project_account_pool import list_templates_for_project
 
     seen: set[str] = set()
@@ -801,7 +793,6 @@ def merged_template_field_defs(env_doc: dict | None = None) -> list[dict[str, An
 
 
 def merged_pool_field_defs(env_doc: dict | None = None) -> list[dict[str, Any]]:
-    """内置账号事实 + 模板字段 + 项目级 account_facet_extensions。"""
     from mino_nexus.resources.account_facet_schema import extensions_from_env
 
     out = [dict(row) for row in ACCOUNT_FACT_FIELDS]
@@ -882,7 +873,6 @@ def augment_requirements_with_template(
     template_id: str,
     env_doc: dict | None = None,
 ) -> dict[str, Any]:
-    """模板默认 facet 并入 DSL：扩展字段默认必满足；五维仅在前置未约束时追加。"""
     from mino_nexus.resources.resource_pool import DEFAULT_FACETS
 
     tid = str(template_id or "").strip()
@@ -914,7 +904,6 @@ def merge_need_requirements(
     base: dict[str, Any],
     extra: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """合并 CaseScene.lease_requirements 与 event params.requirements。"""
     out = dict(base or {})
     if not isinstance(extra, dict):
         return out

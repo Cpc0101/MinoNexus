@@ -1,4 +1,3 @@
-"""Mino MCP 对外 agent 路由契约的唯一 Python 真源。"""
 from __future__ import annotations
 
 from typing import Any
@@ -80,7 +79,6 @@ AGENT_INSTRUCTIONS = """Mino: discover tools progressively with tool_search, fet
 
 
 def agent_contract() -> dict[str, Any]:
-    """Agent 工具契约的单一字段定义。"""
     return {
         "environment_boundary": {
             "scope": "只用 MCP 返回的事实、项目/应用配置和用户明确给出的信息；不探测、不反查运行环境。",

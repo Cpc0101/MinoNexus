@@ -1,4 +1,3 @@
-"""Read only the image already attached to an owned session event."""
 import asyncio
 import base64
 import binascii

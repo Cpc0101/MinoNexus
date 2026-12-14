@@ -1,9 +1,3 @@
-"""MCP 远程 HTTP 的 OAuth 2.1 授权服务器。
-
-Nexus 同时是资源服务器和授权服务器。访问令牌的主人就是 Workbench 用户，
-工具、模型密钥和审计沿用这个 user_id。刷新令牌只轮换一次；短窗口内同源
-并发返回已提交的新令牌，窗口以外的复用吊销整组授权。
-"""
 from __future__ import annotations
 
 import base64
@@ -30,8 +24,6 @@ ACCESS_PREFIX = "mino_oat_"
 REFRESH_PREFIX = "mino_ort_"
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 24 * 3600
-# Cover a full token-worker attempt plus a bounded same-grant retry. Outside
-# this window an already rotated predecessor still revokes its family.
 REFRESH_REPLAY_SECONDS = 60
 CODE_TTL = 60
 REQUEST_TTL = 600
@@ -50,7 +42,6 @@ _token_usage = TokenUsage()
 
 
 class OAuthPage(Exception):
-    """错误只能显示在 Nexus 自己的页面上，不能跳到未核验的回调。"""
 
     def __init__(self, error: str, description: str, status: int = 400):
         super().__init__(description)
@@ -74,12 +65,6 @@ def _hash(value: str) -> str:
 
 
 def public_origin(base_url: str) -> str:
-    """Canonical public origin. Prefer MINO_NEXUS_PUBLIC_URL, otherwise the request.
-
-    Tokens and public links use this portless origin. A client that opened the
-    8443 alias still needs discovery documents to name that same URL; see
-    client_origin. Token comparison treats the alias and 443 as one resource.
-    """
     raw = str(base_url or "").rstrip("/")
     from mino_nexus.core.url_norm import canonical_origin
 
@@ -93,14 +78,6 @@ def public_origin(base_url: str) -> str:
 
 
 def discovery_origin(base_url: str) -> str:
-    """Discovery documents echo the legacy TLS alias when the client opened it.
-
-    Strict MCP clients require both the authorization-server issuer and the
-    protected-resource identifier to match the URL they requested. Answering a
-    `https://<host>:8443/mcp` client with the portless origin makes it abort
-    before consent. Stored tokens stay canonical because `_norm_resource`
-    already treats 443 and 8443 as the same resource.
-    """
     canonical = public_origin(base_url)
     try:
         parts = urlsplit(str(base_url or "").rstrip("/"))
@@ -123,11 +100,6 @@ def canonical_resource(base_url: str) -> str:
 
 
 def client_origin(base_url: str, forwarded_port: str = "") -> str:
-    """Origin the client opened, including the 8443 alias behind the proxy.
-
-    Nginx keeps `Host` portless and reports the accepted listener in
-    `X-Forwarded-Port`. Direct `:8443` URLs are recognized the same way.
-    """
     if str(forwarded_port or "").strip() == "8443":
         host = urlsplit(public_origin(base_url)).hostname or ""
         if host:
@@ -147,7 +119,6 @@ def _norm_resource(value: str) -> str:
     if parts.username or parts.password or parts.query or parts.fragment:
         return ""
     host = parts.hostname.lower()
-    # 8443 与 443 是同一 nginx 服务块的迁移别名，两边的既有令牌必须继续有效。
     if (parts.scheme == "https" and port in {443, 8443}) or (parts.scheme == "http" and port == 80):
         port = None
     path = (parts.path or "").rstrip("/")
@@ -468,7 +439,6 @@ def begin_authorization(params: dict[str, str], resource_expected: str, remote: 
 
 
 def consent_target(base_url: str) -> str:
-    """同意页放在用户已经登录的 Workbench 上：开发是另一个端口，生产是另一个域名。"""
     from mino_nexus.core.browser_origins import browser_origins
 
     def key(origin: str) -> tuple[str, int | None]:
@@ -587,7 +557,6 @@ def exchange(form: dict[str, str], resource_expected: str, remote: str) -> dict[
     client = _client_record(str(form.get("client_id") or ""))
     _check_secret(client, str(form.get("client_secret") or ""))
     resource = str(form.get("resource") or "").strip()
-    # RFC 8707 §2.2: omitting `resource` on refresh_token retains the bound resource.
     if grant == "refresh_token" and not resource:
         resource = resource_expected
     if not same_resource(resource, resource_expected):
@@ -649,7 +618,7 @@ def _exchange_refresh(form: dict[str, str], client: dict[str, Any], resource: st
     tokens: dict[str, Any] = {}
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        now = _now()  # Measure the window after acquiring the writer, not before waiting.
+        now = _now()
         row = db.query(OauthToken).filter_by(token_hash=digest, kind="refresh").one_or_none()
         if row is not None and not row.revoked:
             if row.client_id != client["client_id"] or row.resource != resource:
@@ -697,7 +666,7 @@ def _refresh_replay(db, sign, presented, predecessor, receipt, now):
     pair = _rotation_pair(sign, presented, predecessor, receipt.nonce)
     if not (secrets.compare_digest(_hash(pair[0]), receipt.access_hash)
             and secrets.compare_digest(_hash(pair[1]), receipt.refresh_hash)):
-        return {}  # Key mismatch must not mint or disclose a different successor.
+        return {}
     successors = db.query(OauthToken).filter(OauthToken.token_hash.in_((receipt.access_hash, receipt.refresh_hash)),
         OauthToken.family_id == predecessor.family_id, OauthToken.user_id == predecessor.user_id,
         OauthToken.client_id == predecessor.client_id, OauthToken.resource == predecessor.resource,
@@ -710,7 +679,6 @@ def _refresh_replay(db, sign, presented, predecessor, receipt, now):
 
 
 def resolve_access_token_identity(token: str, resource_expected: str) -> tuple[str, str]:
-    """Return the authenticated owner and stable OAuth family across rotations."""
     raw = str(token or "")
     if not raw.startswith(ACCESS_PREFIX):
         return "", ""

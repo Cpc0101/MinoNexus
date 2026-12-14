@@ -1,4 +1,3 @@
-"""Session Event Log 投影：供 Studio / eval 读取。"""
 from __future__ import annotations
 
 from typing import Any
@@ -11,7 +10,6 @@ def resolve_session_id(run_id: str, *, case_id: str = "") -> str:
 
 
 def _is_valid_thumb(thumb: str) -> bool:
-    """Session log 旧版会把 thumb 截断成 ...(+N)，拼 data URL 会 ERR_INVALID_URL。"""
     s = str(thumb or "").strip()
     if not s:
         return False
@@ -68,7 +66,6 @@ def merge_engine_thumbs(
     engine_steps: list[dict[str, Any]] | None,
     ui_events: list[dict[str, Any]] | None,
 ) -> list[dict[str, Any]]:
-    """把 session 事件里的 thumb 合并进 engine_steps，结束后详情页才能看图。"""
     steps = [dict(x) for x in (engine_steps or []) if isinstance(x, dict)]
     if not steps:
         return steps
@@ -101,7 +98,6 @@ def merge_engine_thumbs(
 def _turn_sidecars(
     events: list[dict[str, Any]],
 ) -> tuple[dict[int, str], dict[int, dict], dict[int, dict], list[dict[str, Any]]]:
-    """按 turn 索引 dispatch_id、context/slots、context/menu、inspection 列表。"""
     dispatch: dict[int, str] = {}
     slots: dict[int, dict[str, Any]] = {}
     menus: dict[int, dict[str, Any]] = {}
@@ -130,7 +126,6 @@ def _turn_sidecars(
 
 
 def _exec_mode_by_turn(events: list[dict[str, Any]]) -> dict[int, str]:
-    """replay / interrupt / heal_skip，后写覆盖前写。"""
     out: dict[int, str] = {}
     for row in events:
         typ = str(row.get("type") or "")
@@ -224,7 +219,6 @@ def _turn_bucket(turns: dict[int, dict[str, Any]], turn: int) -> dict[str, Any]:
 
 
 def project_turns(session_id: str) -> dict[str, Any] | None:
-    """按 turn 聚合 debug 轨迹：menu / slots / LLM / 决策 / 工具链。"""
     sid = str(session_id or "").strip()
     if not sid:
         return None
@@ -395,7 +389,6 @@ def _ui_status_from_raw(status: str) -> str:
 
 
 def _stamp_ui_status(events: list[dict[str, Any]]) -> None:
-    """同一 step_id 出现第二次起，这一步记为 retry，即使最后一次通过。"""
     counts: dict[str, int] = {}
     for row in events:
         sid = str(row.get("step_id") or row.get("milestone_id") or "").strip()
@@ -410,7 +403,6 @@ def _stamp_ui_status(events: list[dict[str, Any]]) -> None:
 
 
 def project_trajectory(session_id: str) -> dict[str, Any] | None:
-    """投影为 agent_stream 兼容形状；优先用于 Studio 回放。"""
     sid = resolve_session_id(session_id)
     if not sid:
         return None
@@ -561,7 +553,6 @@ def _parse_event_ts(ts: str) -> float | None:
 
 
 def _turn_elapsed_ms(events: list[dict[str, Any]]) -> dict[int, int]:
-    """每个回合从 turn/start 到该回合最后一条 result 的耗时。"""
     start: dict[int, float] = {}
     end: dict[int, float] = {}
     for row in events:
@@ -608,7 +599,6 @@ def _enrich_stream_outcomes(
     events: list[dict[str, Any]],
     ui_events: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """为 Studio 回放补齐 result_status / 是否下发设备 / 守卫跳过。"""
     turn_ends: dict[int, dict[str, Any]] = {}
     guard_turns: set[int] = set()
     device_turns: set[int] = set()
@@ -650,7 +640,6 @@ def _merge_resource_transition_events(
     events: list[dict[str, Any]],
     ui_events: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """把 resource/transition 钉进 Studio 时间线（按 session seq 与 step 排序）。"""
     pins: list[tuple[float, int, dict[str, Any]]] = []
     max_step = 0
     for i, ev in enumerate(ui_events):
@@ -688,7 +677,6 @@ def _merge_resource_transition_events(
 
 
 def _ext_to_ui(typ: str, payload: dict[str, Any], *, turn: int, phase: str, status: str = "") -> dict[str, Any]:
-    """外部 agent 上报的 ext/* 事件 → 时间线行。状态只取 agent 自述的值。"""
     kind = typ.split("/", 1)[1]
     label = " ".join(str(payload.get(k)) for k in ("action", "target") if payload.get(k))
     summary = str(payload.get("note") or payload.get("result") or label or kind)
@@ -720,7 +708,6 @@ def _structured_to_ui(
     inspections: list[dict[str, Any]] | None = None,
     exec_modes: dict[int, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """无 stream/emit 时，用 structured event 拼简易 UI 时间线。"""
     dispatch = dispatch or {}
     slots_by_turn = slots_by_turn or {}
     menus_by_turn = menus_by_turn or {}

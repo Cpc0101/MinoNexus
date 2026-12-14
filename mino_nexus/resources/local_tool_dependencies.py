@@ -1,4 +1,3 @@
-"""Ordinary local tools share menu and dispatch dependency policy; no tool I/O."""
 from mino_nexus.resources.execution_dependencies import fact, model_fact, plugin_fact
 
 
@@ -13,7 +12,6 @@ def evaluate(capability_id, *, ctx, shot=None, execution=False):
     if capability_id == "assert_visual":
         facts = [model_fact(uid, str(getattr(ctx, "provider_id", "") or ""),
                             explicit_selection=bool(getattr(ctx, "provider_id", "")))]
-        # A menu is assembled before capture; only dispatch requires fresh evidence.
         if execution:
             present = shot is not None and callable(getattr(shot, "has_image", None)) and shot.has_image()
             facts.append(fact("ready", "observation_available") if present

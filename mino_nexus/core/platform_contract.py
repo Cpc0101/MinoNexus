@@ -1,4 +1,3 @@
-"""Current target-platform contract. No runtime aliases or implicit migration."""
 from __future__ import annotations
 
 from typing import Literal
@@ -34,7 +33,6 @@ def platform_set(values, *, field="platforms") -> list[str]:
 
 
 def coverage(document: dict) -> dict:
-    """Missing, explicitly empty and all are three distinct states."""
     scope = document.get("platform_scope")
     if scope not in ("all", "explicit"):
         raise PlatformContractError("platform_scope_required", "platform_scope")
@@ -49,7 +47,6 @@ def coverage(document: dict) -> dict:
 
 
 def host_os_from_system(value) -> str:
-    """Only for the OS API boundary, never for a device/API platform input."""
     result = {"Darwin": "mac", "darwin": "mac", "Windows": "win",
               "win32": "win", "Linux": "linux", "linux": "linux"}.get(value)
     if result is None:
@@ -130,7 +127,6 @@ def batch_platforms(platforms_by_sn) -> list[str]:
 
 
 def registration_shadow(host, devices, runtime_capabilities) -> dict:
-    """Bounded, value-free diagnostics. Never changes registration/routing."""
     from collections import Counter
     counts = Counter()
     try:
@@ -165,7 +161,6 @@ def registration_shadow(host, devices, runtime_capabilities) -> dict:
 
 
 def native_request_platform(request: dict, *, node_id: str, host_system: str) -> str:
-    """Validate canonical native requests without interpreting aliases or SN prefixes."""
     platform = execute_platform(request)
     if platform not in NATIVE_PLATFORMS:
         raise PlatformContractError("native_platform_required")
@@ -176,7 +171,6 @@ def native_request_platform(request: dict, *, node_id: str, host_system: str) ->
 
 
 def runtime_capabilities_contract(rows, *, system):
-    """Validate nested declarations before they can influence routing or revision."""
     from mino_nexus.core import protocol as P
 
     if not isinstance(rows, list) or len(rows) > 256:
@@ -283,7 +277,6 @@ def validate_platform_announcement(message, *, fallback_host=None):
 
 
 def covered_platforms(document: dict) -> frozenset[str]:
-    """Current single-target or explicit coverage contract; no aliases or guessing."""
     if "platform_scope" in document or "platforms" in document:
         declared = coverage(document)
         return frozenset(TARGET_PLATFORMS if declared["platform_scope"] == "all" else declared["platforms"])
@@ -291,6 +284,5 @@ def covered_platforms(document: dict) -> frozenset[str]:
 
 
 def channel_connected(value) -> bool:
-    """Shared interpretation of current Scout channel states."""
     state = (value.get("state") or value.get("status")) if isinstance(value, dict) else value
     return isinstance(state, str) and state.strip().lower() in {"connected", "online", "available", "authenticated"}

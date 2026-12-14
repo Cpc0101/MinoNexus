@@ -1,4 +1,3 @@
-"""测试资源租号/释放审计与选号降权。"""
 from __future__ import annotations
 
 import time
@@ -32,7 +31,6 @@ def _now_iso() -> str:
 
 
 def _resolve_session_id(run_id: str, *, case_id: str = "", sn: str = "") -> str:
-    """只返回已存在且归属明确的 Session；不猜测另一设备或用例。"""
     rid = str(run_id or "").strip()
     if not rid:
         return ""
@@ -43,7 +41,6 @@ def _resolve_session_id(run_id: str, *, case_id: str = "", sn: str = "") -> str:
         from mino_nexus.records.eventlog import store as session_store
 
         if device and cid:
-            # 资源审计通常传 batch ID；Session 主键还包含实际设备。
             sid = f"{batch}::{cid}::{device}"
             meta = session_store.get_meta(sid)
             return sid if meta and meta.get("run_id") == batch and meta.get("case_id") == cid else ""
@@ -51,7 +48,6 @@ def _resolve_session_id(run_id: str, *, case_id: str = "", sn: str = "") -> str:
         if meta and (not cid or meta.get("case_id") == cid):
             return rid
         if not cid:
-            # 批次级租约或 Session 尚未创建：只保留资源审计，不选某个用例镜像。
             return ""
         items, total = session_store.list_sessions(run_id=batch, case_id=cid, limit=2)
         if total == 1 and len(items) == 1:
@@ -244,7 +240,6 @@ def account_recent_pick_penalty(
     run_id: str = "",
     holder_sn: str = "",
 ) -> tuple[int, str]:
-    """跨任务/跨设备近期用过则降权，避免每轮都命中同一账号。"""
     pid = str(project_id or "").strip()
     aid = str(account_id or "").strip()
     rid = str(run_id or "").strip()

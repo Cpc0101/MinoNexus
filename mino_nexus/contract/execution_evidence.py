@@ -1,4 +1,3 @@
-"""Verify the evidence index against an immutable execution admission."""
 from mino_nexus.core.protocol import execution_digest, expectation_obligations, validate_case_execution_contract
 
 

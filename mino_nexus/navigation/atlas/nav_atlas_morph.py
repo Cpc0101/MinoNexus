@@ -1,4 +1,3 @@
-"""Atlas 多态 VLM 判定（M4）：same_page_morph | split_page，仅 pin/split，不改 state_id 自动合并。"""
 from __future__ import annotations
 
 import base64
@@ -48,7 +47,6 @@ def judge_atlas_morph(
     provider_id: str | None = None,
     timeout_sec: int = 45,
 ) -> dict[str, Any]:
-    """返回 {ok, verdict, confidence, reason, apply_hint}。"""
     from mino_nexus.platform.llm.client import call_chat_text, resolve_regression_provider
     from mino_nexus.platform.llm.render import JobRenderError, render
 

@@ -1,4 +1,3 @@
-"""Persisted absolute limits. Model retries and process restarts cannot extend them."""
 import time
 
 
@@ -102,6 +101,5 @@ def expire_runs():
                     run_store.put(doc)
                     run_store.finish(doc["run_id"], status="failed", error="batch_deadline_exceeded")
                     expired.append(doc["run_id"])
-        # Finished rows leave the live set. Count only surviving rows for next page.
         offset += sum(row["run_id"] not in expired for row in rows)
     return expired

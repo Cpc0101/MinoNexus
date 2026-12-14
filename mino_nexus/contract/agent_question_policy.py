@@ -1,4 +1,3 @@
-"""Technical tool parameters are Agent repairs, not operator decisions."""
 import re
 
 INTERNAL_FIELDS = frozenset({"session_id", "client_request_id", "attempt_id", "plugin", "command",

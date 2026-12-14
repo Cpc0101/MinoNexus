@@ -1,4 +1,3 @@
-"""Immutable workflow delivery snapshots; no inferred execution verdicts."""
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -38,7 +37,6 @@ def seal_report(state, now, *, final=False):
         state['delivery_status'] = 'delivered' if view['coverage']['all_verified'] else 'delivered_with_findings'
 
 
-
 def update_delivery(state, operation, args, now):
     from mino_nexus.contract.agent_workflow import text, facts, unit_list
     if operation == "draft":
@@ -49,7 +47,6 @@ def update_delivery(state, operation, args, now):
                   "note": text(args.get("note", ""), "note", required=False)}
         question = args.get("help_request")
         if question is not None:
-            # Source questions have no case IDs until the successful source read.
             if not isinstance(question, dict) or question.get("affected_units") != []:
                 raise ValueError("Draft help request affected_units must be empty before source lock")
             if set(question) != {"question", "missing", "checked_sources", "affected_units"}:

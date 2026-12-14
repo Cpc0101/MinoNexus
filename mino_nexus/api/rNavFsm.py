@@ -1,11 +1,3 @@
-"""NavFSM 配置与校准证据。设计稿 docs/专题/导航图谱.md §0.2.3、§10.2。
-
-配置真源在 `mino.db`（`nav_fsm*` 三张表），校准证据在 `data_dir()`。两者都不进 git。
-
-路由前缀按本仓约定用 `/nav-fsm`（本仓 router 一律不带 `/api`）。
-
-请求模型必须留在模块级 —— CLAUDE.md §7.1，函数内定义会让整个 app 起不来。
-"""
 from __future__ import annotations
 
 from typing import Any
@@ -175,10 +167,6 @@ def put_screen_key_refs(app_id: str, body: ScreenKeyRefsBody, sess: dict = Depen
 
 @router.get("/{app_id}")
 def get_nav_fsm(app_id: str, version: str = store.DEFAULT_VERSION, _sess: dict = Depends(current_session)):
-    """编辑口：原样返回，附上 runtime 是否会接受它。
-
-    草稿里带 `__CALIBRATE__` 不是错误 —— 那正是等着人去补录的部分（§8.5）。
-    """
     doc = store.read_raw(app_id, version=version)
     if doc is None:
         raise HTTPException(status_code=404, detail=f"app_id={app_id} 没有 nav_fsm 配置")
@@ -215,7 +203,6 @@ def delete_nav_fsm(app_id: str, version: str = store.DEFAULT_VERSION, _sess: dic
 
 @router.put("/{app_id}/atlas-flow-groups", dependencies=[Depends(app_maintainer)])
 def put_atlas_flow_groups(app_id: str, body: AtlasFlowGroupsBody, sess: dict = Depends(current_session)):
-    """架构页保存业务流展示分组（meta.atlas_flow_groups）。"""
     try:
         row = nav_screen_registry.save_atlas_flow_groups(
             app_id,
@@ -230,7 +217,6 @@ def put_atlas_flow_groups(app_id: str, body: AtlasFlowGroupsBody, sess: dict = D
 
 @router.put("/{app_id}/atlas-manual-edges", dependencies=[Depends(app_maintainer)])
 def put_atlas_manual_edges(app_id: str, body: AtlasManualEdgesBody, sess: dict = Depends(current_session)):
-    """架构页只保存手动跳转，不覆盖正式 NavFSM states/edges。"""
     try:
         row = nav_screen_registry.save_atlas_manual_edges(
             app_id,
@@ -245,7 +231,6 @@ def put_atlas_manual_edges(app_id: str, body: AtlasManualEdgesBody, sess: dict =
 
 @router.post("/{app_id}/route")
 def plan_nav_route(app_id: str, body: NavRouteBody, _sess: dict = Depends(current_session)):
-    """路线图最短路（与 recovery 能力 fsm_navigate 同一逻辑）。"""
     result = nav_route.plan_route_for_app(
         app_id,
         from_state=body.from_state,
@@ -264,7 +249,6 @@ def patch_state_labels(
     body: StateLabelsBody,
     sess: dict = Depends(current_session),
 ):
-    """屏面展示名、别名、顶栏文案等。写入 draft NavFSM（架构 state 可 upsert）。"""
     sid = str(state_id or "").strip()
     if not sid:
         raise HTTPException(status_code=422, detail="state_id 不能为空")
@@ -375,7 +359,6 @@ def post_atlas_merge_states(
     body: AtlasMergeStatesBody,
     sess: dict = Depends(current_session),
 ):
-    """架构页：将多个 state 合并展示到 canonical_id（meta.atlas_state_remap）。"""
     row = nav_screen_registry.save_atlas_state_merge(
         app_id,
         canonical_id=body.canonical_id,
@@ -394,7 +377,6 @@ def post_atlas_pin_capture(
     body: AtlasPinCaptureBody,
     sess: dict = Depends(current_session),
 ):
-    """将单条采集钉到指定 architecture state（刷新 atlas 后生效）。"""
     row = nav_screen_registry.save_atlas_capture_pin(
         app_id,
         session_id=body.session_id,
@@ -414,7 +396,6 @@ def post_atlas_split_capture(
     body: AtlasSplitCaptureBody,
     sess: dict = Depends(current_session),
 ):
-    """按采集帧强制拆成独立 state（meta.atlas_capture_pins）。"""
     row = nav_screen_registry.save_atlas_capture_split(
         app_id,
         session_id=body.session_id,
@@ -435,7 +416,6 @@ def post_atlas_morph_vlm(
     body: AtlasMorphVlmBody,
     sess: dict = Depends(current_session),
 ):
-    """M4：VLM 判定 morph vs split；可选 apply 执行 pin/split。"""
     from mino_nexus.navigation.atlas.nav_atlas_morph import apply_atlas_morph_verdict, judge_atlas_morph
 
     session_id = str(body.session_id or "").strip()
@@ -484,9 +464,6 @@ def post_alias_governance_apply(
     raise HTTPException(status_code=410, detail="别名治理已停用；请使用 Atlas 命名或手动编辑")
 
 
-# ---------------- v2.5 被动采集 + 候选（§19） ----------------
-
-
 @router.get("/{app_id}/captures")
 def list_captures(app_id: str, limit: int = 50, _sess: dict = Depends(current_session)):
     return ok(capture.list_sessions(app_id, limit=max(1, min(200, limit))))
@@ -527,7 +504,6 @@ def clear_captures(
     also_config: bool = False,
     sess: dict = Depends(current_session),
 ):
-    """清空被动采集；可选同时删除已发布 NavFSM 配置。"""
     result = capture.clear_all(app_id)
     if also_config:
         result["config_deleted"] = store.delete(app_id)
@@ -547,7 +523,6 @@ def get_screen_atlas(
     rebuild: bool = False,
     sess: dict = Depends(current_session),
 ):
-    """Screen Atlas：默认读库内快照；rebuild=1 时全量重算并落盘。"""
     row = nav_screen_registry.fetch_screen_atlas(
         app_id,
         project_id=project_id,
@@ -584,7 +559,6 @@ def get_live_graph(
     project_id: str = "",
     sess: dict = Depends(current_session),
 ):
-    """实时合成导航图 + 轨迹；默认 sync 写入正式库，UI 无需手点发布。"""
     row = nav_live_graph.get_live_graph(
         app_id,
         project_id=project_id,
@@ -600,7 +574,6 @@ def get_live_graph(
 
 @router.get("/{app_id}/calibration-report")
 def get_calibration_report(app_id: str, _sess: dict = Depends(current_session)):
-    """v2.5 采集报告（非 walkthrough 批次）。"""
     report = capture.capture_report(app_id)
     batch = candidates.load_batch(app_id)
     report["pending_candidates"] = int(batch.get("pending_count") or 0)
@@ -640,7 +613,6 @@ def list_candidates(app_id: str, _sess: dict = Depends(current_session)):
 
 @router.post("/{app_id}/candidates/compile")
 def compile_candidates(app_id: str, sess: dict = Depends(current_session)):
-    """从采集合成导航页并写入 nav_fsm，和应用逻辑页读的是同一份页面。"""
     return ok(compiler.publish_pages_from_captures(
         app_id,
         updated_by=str(sess.get("username") or sess.get("user_id") or ""),
@@ -649,7 +621,6 @@ def compile_candidates(app_id: str, sess: dict = Depends(current_session)):
 
 @router.post("/{app_id}/expectations/compile")
 def compile_version_expectations(app_id: str, _sess: dict = Depends(current_session)):
-    """从 Atlas 业务流 + 用例提示生成 pending 候选（待验证逻辑块）。"""
     from mino_nexus.navigation.atlas import nav_screen_registry as atlas_reg
     from mino_nexus.navigation.atlas.nav_expectation_compiler import (
         merge_candidates_into_batch,
@@ -714,7 +685,6 @@ def apply_candidates_to_draft(app_id: str, _sess: dict = Depends(current_session
 
 @router.post("/{app_id}/publish", dependencies=[Depends(app_maintainer)])
 def publish_nav_fsm(app_id: str, sess: dict = Depends(current_session)):
-    """一键发布：自动接受高置信候选、填平草稿、校验后写入正式配置。"""
     try:
         result = compiler.prepare_publish(
             app_id,
@@ -749,7 +719,6 @@ def publish_nav_fsm(app_id: str, sess: dict = Depends(current_session)):
 
 @router.post("/{app_id}/feedback")
 def nav_feedback(app_id: str, body: FeedbackBody, _sess: dict = Depends(current_session)):
-    """失败点反馈 → 定点候选（不写正式库）。"""
     try:
         return ok(
             compiler.compile_from_feedback(
@@ -762,9 +731,6 @@ def nav_feedback(app_id: str, body: FeedbackBody, _sess: dict = Depends(current_
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-# ---------------- 遗留 walkthrough 批次（只读兼容，新采集走 /captures） ----------------
 
 
 @router.get("/{app_id}/calibration")
@@ -787,19 +753,11 @@ def get_calibration_step(
     index: int,
     _sess: dict = Depends(current_session),
 ):
-    """单步 hierarchy 片段。正文可能很大，按需取，不塞进 §10.2 的响应里。"""
     return ok({"index": index, "hierarchy_text": calib.read_step(app_id, calibration_id, index)})
-
-
-# ---------------- 空壳模板与草稿（§8.5） ----------------
 
 
 @router.get("/{app_id}/template")
 def get_template(app_id: str, _sess: dict = Depends(current_session)):
-    """产一份待校准骨架。**不落库** —— 库里永远不该有 `__CALIBRATE__`（§10.5）。
-
-    拿去当填空题：状态名先按实际界面改，实测值等 walkthrough 采完再填。
-    """
     from mino_nexus.resources import project_store as ps
 
     app = ps.find_app(app_id)
@@ -817,7 +775,6 @@ def get_draft(app_id: str, _sess: dict = Depends(current_session)):
 
 @router.put("/{app_id}/draft", dependencies=[Depends(app_maintainer)])
 def put_draft(app_id: str, body: DraftBody, _sess: dict = Depends(current_session)):
-    """存半成品。允许残留 `__CALIBRATE__`，落在 `data_dir` 而不是库里。"""
     doc = calib.save_draft(app_id, body.doc)
     return ok({"pending": tpl.pending_marks(doc), "saved": True})
 
@@ -829,7 +786,6 @@ def delete_draft(app_id: str, _sess: dict = Depends(current_session)):
 
 @router.post("/{app_id}/draft/promote", dependencies=[Depends(app_maintainer)])
 def promote_draft(app_id: str, sess: dict = Depends(current_session)):
-    """草稿 → 正式配置。还有占位符没填就 422，并告诉你差哪些字段。"""
     try:
         saved = calib.promote_draft(
             app_id, updated_by=str(sess.get("username") or sess.get("user_id") or "")
@@ -849,12 +805,8 @@ def promote_draft(app_id: str, sess: dict = Depends(current_session)):
     return ok(saved)
 
 
-# ---------------- walkthrough 写入（§8.4） ----------------
-
-
 @router.post("/{app_id}/calibration")
 def start_calibration(app_id: str, body: CalibrationStartBody, _sess: dict = Depends(current_session)):
-    """【遗留】手动 walkthrough 批次。v2.5 起请用被动采集 `/captures` + `/candidates/compile`。"""
     from mino_nexus.resources import project_store as ps
 
     app = ps.find_app(app_id)
@@ -875,7 +827,6 @@ def append_calibration_step(
     body: CalibrationStepBody,
     _sess: dict = Depends(current_session),
 ):
-    """记一步。**顺序即语义**：中途会改账号状态，跳步补采无效（§8.4.0）。"""
     if calib.read(app_id, calibration_id) is None:
         raise HTTPException(status_code=404, detail="没有这批校准，先 POST /calibration 开批次")
     step = calib.append_step(
@@ -899,13 +850,9 @@ def finish_calibration(
     body: CalibrationFinishBody,
     _sess: dict = Depends(current_session),
 ):
-    """收工：把比对结论并进 manifest，供人照着填 `nav_fsm*`。"""
     if calib.read(app_id, calibration_id) is None:
         raise HTTPException(status_code=404, detail="没有这批校准")
     return ok(calib.finish(app_id, calibration_id, conclusions=body.conclusions))
-
-
-# ---------------- 指标与人工标注（§9） ----------------
 
 
 @router.get("/{app_id}/metrics")
@@ -915,13 +862,11 @@ def get_metrics(
     limit: int = 50,
     _sess: dict = Depends(current_session),
 ):
-    """§9 的指标。**指标为 `null` 表示没样本**，不是达标 —— 别把「没抽检过」读成「没问题」。"""
     return ok(telemetry.aggregate_app(app_id, run_id=run_id, limit=limit))
 
 
 @router.get("/{app_id}/reviews")
 def list_reviews(app_id: str, session_id: str = "", limit: int = 50, _sess: dict = Depends(current_session)):
-    """待人工标注的 guard 事件。给 Console 的抽检待办列表用。"""
     from mino_nexus.records.eventlog import store as session_store
 
     if session_id:
@@ -940,13 +885,11 @@ def get_localize_samples(
     limit: int = 20,
     _sess: dict = Depends(current_session),
 ):
-    """localize 人工抽检样本。§9 的 `localize_acc` 只能这么算，没有自动判定。"""
     return ok({"samples": telemetry.localize_samples(session_id, limit=limit)})
 
 
 @router.post("/{app_id}/annotate")
 def annotate_guard_event(app_id: str, body: AnnotateBody, sess: dict = Depends(current_session)):
-    """QA 把 fp / fn 判断写回 session log（append-only，不改原事件）。"""
     try:
         row = telemetry.annotate(
             body.session_id,

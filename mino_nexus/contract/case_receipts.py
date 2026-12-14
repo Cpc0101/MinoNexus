@@ -1,4 +1,3 @@
-"""Read-only receipts from the task index; transport delivery remains client-owned."""
 from __future__ import annotations
 
 import hashlib

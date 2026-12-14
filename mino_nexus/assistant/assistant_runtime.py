@@ -1,4 +1,3 @@
-"""不依赖聊天正文的追问续接与控制指令。"""
 from __future__ import annotations
 import re
 from typing import Any
@@ -13,7 +12,6 @@ def _task_id(outcome: ToolOutcome | None) -> str:
         return ''
     data = outcome.data
     return str(data if isinstance(data, str) else (data.get('task_id') or data.get('run_id') or '') if isinstance(data, dict) else '')
-
 
 
 def _target_items(args: dict) -> list[list[str]]:

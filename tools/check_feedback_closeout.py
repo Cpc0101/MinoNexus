@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline scope-completion gates, with disposable Nexus state only."""
 from copy import deepcopy
 import os
 from pathlib import Path

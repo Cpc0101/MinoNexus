@@ -1,4 +1,3 @@
-"""Read retained task-column receipts; external writes belong to native agents."""
 from mino_nexus.contract.quality import digest
 from mino_nexus.core.database import session_scope
 from mino_nexus.models.run import AppRegressionRun
@@ -42,7 +41,6 @@ def get_status(owner, task_id, *, reconcile=False):
                 'read_only': True, 'remote_reconciled': False, 'execution': 'agent_native',
                 'status': 'recorded' if rows else 'unbound',
                 'reason_code': '' if rows else 'sheet_task_source_binding_missing'}
-
 
 
 def tick(limit=20):

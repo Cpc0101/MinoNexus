@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Bounded public readiness check. Never requests OAuth metadata or MCP tools."""
 import argparse
 import json
 import ssl

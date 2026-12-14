@@ -1,4 +1,3 @@
-"""覆盖生成的异步任务：进度、取消。任务挂在进程内存，flush 回写 qa_process。"""
 from __future__ import annotations
 
 from mino_nexus.platform.identity import current_user_id, require_user_id
@@ -17,7 +16,7 @@ _MAX = 64
 
 
 class Cancelled(Exception):
-    """人点了取消。"""
+    pass
 
 
 class CoverJob:

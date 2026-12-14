@@ -1,4 +1,3 @@
-"""Account authentication snapshots; execution evidence stays on Scout."""
 from sqlalchemy import Column, Integer, String, Text
 from mino_nexus.core.database import Base
 

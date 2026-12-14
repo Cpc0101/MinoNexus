@@ -3,7 +3,6 @@ from mino_nexus.core.database import Base
 
 
 class ModelUsage(Base):
-    """一条实际 SDK 尝试一行；不存密钥、提示词、截图或模型回复。"""
     __tablename__ = "model_usage"
     id = Column(String, primary_key=True)
     owner_user_id = Column(String, nullable=False, index=True)

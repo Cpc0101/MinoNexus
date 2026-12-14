@@ -6,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class AppIntelLink(Base):
-    """跨渠道关联边（补充 wiki_ref，不替代 guards 内权威挂接）。"""
 
     __tablename__ = "app_intel_links"
 
@@ -20,7 +19,6 @@ class AppIntelLink(Base):
 
 
 class AppIntelProposal(Base):
-    """待审队列：nav_patch / knowledge_draft / doc_learn_batch 等。"""
 
     __tablename__ = "app_intel_proposals"
 

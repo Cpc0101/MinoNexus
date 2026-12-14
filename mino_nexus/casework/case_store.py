@@ -1,4 +1,3 @@
-"""项目用例库。真源表 project_cases。"""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -128,7 +127,6 @@ def find_similar_case(
     requirement_id: str,
     row: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """同需求下按名称（+ 模块）找内容相同的已有用例。无编号导入时防重复。"""
     name = str(row.get("name") or "").strip()
     if not name:
         return None
@@ -304,7 +302,6 @@ def save_case(project_id: str, row: dict[str, Any], *, requirement_id: str = "")
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         obj = db.query(ProjectCase).filter_by(project_id=pid, case_id=cid).one_or_none()
-        # Preparation happened before the lock; reject concurrent source saves.
         if (existing is None) != (obj is None) or (obj is not None and obj.updated_at != existing.get("updated_at")):
             raise ValueError("case_revision_conflict")
         _persist_fields(db, fields, obj, expected_updated_at=_client_updated_at(row))
@@ -319,7 +316,6 @@ def upsert_cases(
     *,
     replace: bool = False,
 ) -> list[dict[str, Any]]:
-    """LLM / 配置回写。replace=True 时整需求替换。"""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.case import ProjectCase
 
@@ -371,7 +367,6 @@ def apply_import_row(
     on_conflict: ConflictAction = "skip",
     compiled: bool = False,
 ) -> tuple[str, dict[str, Any] | None]:
-    """Legacy callers share the same transactional write path."""
     from sqlalchemy import text
     from mino_nexus.core.database import session_scope
     prepared = prepare_import_row(project_id, requirement_id, row, on_conflict=on_conflict, compiled=compiled)

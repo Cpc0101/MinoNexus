@@ -1,4 +1,3 @@
-"""Transactional per-unit admission for device + declared account slots."""
 from copy import deepcopy
 import time
 
@@ -19,7 +18,7 @@ from mino_nexus.resources.run_budget import remaining
 
 
 class BundleBlocked(Exception):
-    """Abort the savepoint, including any device reservation or earlier slot."""
+    pass
 
 
 _RETRY = WAIT_REASONS | {"resource_busy",
@@ -139,7 +138,6 @@ def _try_turn(db, row, doc, group, unit, request, target, field_defs):
             reap_terminal_reservations(db, keep_run_id=doc["run_id"])
             claim["bundle_reservation_key"] = _reserve_group(db, doc, group, sn, entry["sns"], one_lane=True)
             next_entry = candidate["resource_queue"][group]
-            # Publish to this transaction first so normal resource checks see the reservation.
             next_entry.update(state="reserved", reason_code="", bundle_claim=claim, blockers=[])
             next_entry.pop("not_before", None)
             candidate["status"] = "running"

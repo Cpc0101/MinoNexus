@@ -1,4 +1,3 @@
-"""需求点 id：覆盖度主分母，避免每条用例都落成 case:<id> 兜底。"""
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +32,6 @@ def _intent_ids(case: dict[str, Any]) -> list[str]:
 
 
 def requirement_point_ids(case: dict[str, Any]) -> tuple[list[str], str]:
-    """返回 (point_ids, source)。source: explicit | module | intent | fallback。"""
     if not isinstance(case, dict):
         return [], "fallback"
     explicit = [str(x).strip() for x in (case.get("point_ids") or []) if str(x).strip()]
@@ -53,7 +51,6 @@ def requirement_point_ids(case: dict[str, Any]) -> tuple[list[str], str]:
 
 
 def ensure_point_ids(case: dict[str, Any]) -> tuple[list[str], str]:
-    """编译/同步时写入 case.point_ids（不覆盖已有 explicit）。"""
     ids, source = requirement_point_ids(case)
     if source != "explicit" and ids:
         case["point_ids"] = ids

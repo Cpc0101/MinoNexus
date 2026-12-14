@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Isolated HTTP integration for versioned quality assets, not device QA."""
 from pathlib import Path
 import os
 import sys
@@ -70,7 +69,6 @@ def main():
         assert req('POST', p+'/requirements', {'title': 'Idempotent title', 'app_ids': [aid]})['requirement']['id'] == unnamed['id']
         assert req('GET', q+'/features', token=peer['token'])['items'][0]['id'] == feature['id']
 
-        # Only temporary fixture rows bypass HTTP, to represent pre-migration data.
         with engine.begin() as db:
             for app_id, url in ((aid, 'https://example.test/web'), (mobile, 'https://example.test/mobile')):
                 db.execute(sa.update(App.__table__).where(App.id == app_id).values(env={'automation': {'qa_process': {
@@ -255,7 +253,6 @@ def main():
             req('POST', q+'/memories/'+scoped['id']+'/decision', {'request_id': 'approve-scoped-'+suffix,
                 'expected_revision': scoped['revision'], 'action': 'approve', 'reason': 'Scoped rule'})
 
-        # Working-catalog scope changes must not rewrite the old pinned context.
         req('PUT', p+'/requirements/trade_one', {'title': 'Renamed current title', 'feature_id': '',
             'app_ids': [mobile], 'expected_revision': 1})
         historical = req('POST', q+'/requirements/trade_one/context', {**cbody, 'request_id': 'historical-context'})
@@ -423,7 +420,6 @@ def main():
                   f'WAL before checkpoint={wal_bytes:,} bytes, '
                   f'submit+approve p95={sorted(write_times)[47]:.1f} ms; 100 reads created no rows; backup restored')
         client.close()
-        # Recreate absent quality tables as a version-15 upgrade; preserve old-domain rows.
         from mino_nexus.core.schema_migrations import QUALITY_TABLES
         with engine.begin() as db:
             for table_name in QUALITY_TABLES:

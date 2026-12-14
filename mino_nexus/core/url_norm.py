@@ -1,9 +1,7 @@
-"""URL 规范化。"""
 from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-# 8443 是历史 TLS 入口的迁移别名，对外只发布 443。
 LEGACY_HTTPS_PORTS = frozenset({8443})
 
 
@@ -23,10 +21,6 @@ def origin(value):
 
 
 def canonical_origin(value, *, configured="") -> str:
-    """对外地址：校验后去掉默认端口和 8443 迁移别名，无效时返回空串。
-
-    `configured` 优先于请求推断值，用于部署时固定 `MINO_NEXUS_PUBLIC_URL`。
-    """
     for candidate in (configured, value):
         text = str(candidate or "").strip().rstrip("/")
         if not text:

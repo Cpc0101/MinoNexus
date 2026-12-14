@@ -1,4 +1,3 @@
-"""账号：邮箱注册 / 登录，以及内部账号密码登录。"""
 from __future__ import annotations
 
 from typing import Any

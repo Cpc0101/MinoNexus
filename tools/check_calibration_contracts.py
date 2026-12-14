@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline calibration contracts; synthetic evidence, no server or business DB."""
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -42,7 +41,7 @@ def main():
     assert result['allowed']
     assert probe_gate(state, context, 'authoring', ['obs:2'], at(3)) is None
     _, result = transition(state,'start','fixture',dict(args, attempt_id='a3', evidence=['obs:2']),at(50))
-    assert result['allowed']  # Time between attempts is not investigation time.
+    assert result['allowed']
     spent = deepcopy(state); spent['attempts'][0]['finished_at']=at(11)
     _, result=transition(spent,'start','fixture',dict(args,attempt_id='a4',evidence=['obs:2']),at(12))
     assert result['reason']=='investigation_time_budget_exhausted'
@@ -68,7 +67,6 @@ def main():
     assert probe_gate(adjusted, context, 'authoring', ['new'], at(12)) is None
     rejects(lambda: key(dict(context,role='unknown')), 'unverified')
     rejects(lambda: key({k:v for k,v in context.items() if k!='tenant'}), 'invalid')
-    # Cross-component report normalization preserves candidate count, not PASS.
     report=dict(version=1,run_purpose='authoring',counts=dict(total=0,pass_=0),
         items=[],items_truncated=False,attribution='',reason_code='',candidate_matches=1,
         model_usage=dict(calls=0,llm_calls=0,vlm_calls=0,elapsed_ms=0,total_tokens=0,usage_complete=True),
@@ -77,7 +75,6 @@ def main():
     report['auxiliary_assertions']={'total':1,'pass':0,'fail':0,'unknown':1}
     assert normalize_test_report(report)['candidate_matches']==1
     rejects(lambda: normalize_test_report(dict(report,candidate_matches=True)), 'record_report_invalid')
-    # Source-locked CAS and approved exceptions cannot change coverage or expected text.
     state['obligation_index']={'A':[dict(id='E1',source_ref='E1',text='Member can create project')],
                                'B':[dict(id='E1',source_ref='E1',text='Member can create project')]}
     raw=dict(calibration_id='c1',request_id='req1',expected_revision=0,unit='A',

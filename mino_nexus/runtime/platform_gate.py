@@ -1,4 +1,3 @@
-"""Case admission against the current target-platform contract."""
 from __future__ import annotations
 from typing import Any
 from mino_nexus.core.platform_contract import covered_platforms, target_platform, TARGET_PLATFORMS

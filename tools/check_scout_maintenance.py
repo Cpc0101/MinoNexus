@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline MCP fixed-release maintenance, ownership, busy gates and anti-replay checks."""
 from pathlib import Path
 import asyncio
 import os
@@ -37,7 +36,6 @@ async def crash_before_send(updates, node_registry, fixed):
     with patch.object(node_registry, "get_registry", return_value=registry):
         updates.request(node, owner, op, fixed)
         assert updates._prepare_tick(op)[1] == "submit"
-        # Process dies after committing the handoff but before sending submit.
         await updates.tick(op)
         status = updates.get(node, op, owner=owner)
         assert status["can_reconcile_unstarted"] and status["update_hold"] and sent == ["status"]
@@ -76,7 +74,6 @@ async def stale_update_replies(updates, node_registry, fixed):
             runtime_capabilities=[{"id": "node.update", "contract_version": 1}])
         registry._nodes[nid] = live
         def disconnect_before_commit(*args):
-            # _send already verified live; replace it while the DB phase was queued.
             registry._nodes[nid] = SimpleNamespace(**{**vars(live), "node_connection_generation": "replacement"})
             persist(*args)
         with patch.object(node_registry, "get_registry", return_value=registry), \

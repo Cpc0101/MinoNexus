@@ -1,6 +1,4 @@
-# !/usr/bin/env python
 # -*-coding:utf-8 -*-
-"""能力菜单 → OpenAI function tools。agent-decide 用，其它 job 仍走 JSON。"""
 from __future__ import annotations
 
 import json
@@ -278,7 +276,6 @@ PARAM_DEFAULTS: dict[str, dict[str, Any]] = {
     },
 }
 
-# 这些能力故意不向模型要业务参数（值由 Nexus 从会话/设备注入）。
 INTENTIONALLY_EMPTY_PARAM_CAPS = frozenset({
     "wait_screen_ready",
     "get_foreground_app",
@@ -444,12 +441,10 @@ def _merge_param_schemas(base: dict[str, Any], overlay: dict[str, Any]) -> dict[
 
 
 def params_schema_for(cap_id: str, catalog_params: Any = None) -> dict[str, Any]:
-    """Schema is projected only from the catalog; defaults are registration inputs."""
     return _strip_target_app_params(str(cap_id or ""), _params_to_schema(catalog_params))
 
 
 def schema_to_param_rows(schema: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """OpenAI JSON Schema → catalog payload.params 行。"""
     if not isinstance(schema, dict):
         return []
     props = schema.get("properties") or {}
@@ -476,7 +471,6 @@ def cap_specific_param_names(cap_id: str, catalog_params: Any = None) -> list[st
     ]
 
 
-# Scout low_level 模板 `{package}` 从 EXECUTE.params 取值，不读 device_hint。
 _CONTEXT_ADDRESS_CAPS = frozenset({
     "launch_app",
     "close_app",
@@ -506,7 +500,6 @@ def _low_level_needs_package(low_level: Any) -> bool:
 
 
 def _strip_target_app_params(cap_id: str, schema: dict[str, Any]) -> dict[str, Any]:
-    """被测应用的打开、关闭、清缓存不把包名交给模型。"""
     if str(cap_id or "") not in _CONTEXT_ADDRESS_CAPS:
         return schema
     out = dict(schema or {})
@@ -529,7 +522,6 @@ def fill_target_package(
     target_package: str,
     low_level: Any = None,
 ) -> dict[str, Any]:
-    """被测应用的包名和地址只取本趟上下文，模型多填的不采用。"""
     out = dict(params or {})
     pkg = str(target_package or "").strip()
     cid = str(cap_id or "").strip()
@@ -579,7 +571,6 @@ def tools_for_menu(
     review_only: bool = False,
     execution_scheme: str = "visual",
 ) -> list[dict[str, Any]]:
-    """当前 Run 可用能力；可选控制信号。assert / 资源网关能力不进 tools。"""
     tools: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in menu or []:
@@ -635,8 +626,6 @@ def tools_for_menu(
             else:
                 parameters["properties"].pop("prior_status", None)
         if slim_envelope and require_prior_status and isinstance(review_transition, dict) and cid not in {"wait_screen_ready", "wait_ms"}:
-            # Publish the same branch contract the result consumer enforces.
-            # A device redo cannot simultaneously confirm a terminal result.
             statuses = []
             following = review_transition.get("if_pass") or {}
             failed = review_transition.get("if_fail") or {}
@@ -663,7 +652,6 @@ def tools_for_menu(
         ))
     if review_only and include_review_confirmation and require_prior_status:
         tools[-1]["function"]["description"] = "只核验 prior_action.expected 的可见结果，必须给 pass 或 fail 和画面证据；不操作设备。证据不足用等待或挡屏报告，不猜测。"
-    # 本地控制工具不依赖设备能力目录，也不要求回看结论。挡屏不能证明业务动作成败。
     tools.append(openai_tool(
         REPORT_SCREEN_OBSTACLE,
         "报告当前目标被弹窗或加载层遮挡，不操作设备、不完成业务里程碑；程序安排独立恢复后继续原目标。",

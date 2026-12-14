@@ -1,11 +1,9 @@
-"""用例密钥（ResourceClaim）词汇表：Workbench「用例密钥」页与编译器共用真源。"""
 from __future__ import annotations
 
 from typing import Any
 
 from mino_nexus.contract.build_identity import CATALOG_VERSION  # noqa: F401,E402
 
-# Claim 落库：case.meta.resource_key（v1）；与 case_scene 合并时 case_scene 优先同名字段。
 CLAIM_STORAGE = {
     "primary": "case.meta.resource_key",
     "fallback_compile_from": ["precondition", "precondition_raw", "case_scene"],

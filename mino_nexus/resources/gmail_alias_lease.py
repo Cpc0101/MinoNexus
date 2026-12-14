@@ -1,4 +1,3 @@
-"""Gmail +别名 自动开号：按应用×环境的起始位递增，租号失败或未注册需求时写入号池。"""
 from __future__ import annotations
 
 import re
@@ -37,7 +36,6 @@ def merge_alias_slots(
     incoming: Any,
     prev: Any = None,
 ) -> dict[str, str]:
-    """保存时合并：用户可改 start；next 只递增，不因改 start 而低于已发号位。"""
     out = _norm_alias_slot(incoming)
     p = _norm_alias_slot(prev)
     if not out.get("start") and p.get("start"):
@@ -127,7 +125,6 @@ def get_channel_gmail_alias(
 
 
 def gmail_plus_address(base_inbox: str, tag: str) -> str:
-    """插件收件箱本体 + 数字别名，如 qamino@gmail.com + 10003 → qamino+10003@gmail.com。"""
     base = str(base_inbox or "").strip().lower()
     tag_s = str(tag or "").strip()
     if not base or not tag_s or "@" not in base:
@@ -154,7 +151,6 @@ def enrich_gmail_alias_account_row(
     *,
     env_doc: dict | None = None,
 ) -> dict[str, Any]:
-    """号池行 email 必须用插件收件箱 + 别名；纠正误写成「应用名+别名@域」的历史数据。"""
     src = row if isinstance(row, dict) else {}
     note = str(src.get("note") or "")
     if "gmail_alias auto" not in note:
@@ -200,7 +196,6 @@ def precondition_wants_unregistered(prompt: str) -> bool:
 
 
 def ensure_ctx_env_surface(ctx: Any, env_doc: dict | None) -> str:
-    """Resolve a channel inside this account slot's app/platform scope only."""
     from mino_nexus.resources.project_env import resolve_surface_for_app
 
     doc = env_doc if isinstance(env_doc, dict) else {}
@@ -326,7 +321,6 @@ def _bump_alias_next(
     env_profile: str,
     app_id: str = "",
 ) -> tuple[str, dict[str, Any]]:
-    """返回 (tag_digits, updated_env_doc)。"""
     from mino_nexus.resources import project_store as ps
     from mino_nexus.resources.project_env import normalize_project_env
 
@@ -418,8 +412,6 @@ def provision_gmail_alias_account(
             raise ValueError("gmail_alias_collision_limit")
         display = email[:80]
         aid = new_account_id()
-        # 生成别名只证明邮箱地址在 Nexus 号池里尚未使用，不证明该邮箱在业务
-        # 侧仍是新用户；业务状态必须由 App 的注册/登录结果核验后写回。
         facets = {
             "lifecycle": "unknown",
             "session": "logged_out",
@@ -469,7 +461,6 @@ def try_provision_after_lease_miss(
     run_id: str,
     force_unregistered: bool = False,
 ) -> dict[str, Any] | None:
-    """池内无可用号或未注册硬约束时，尝试 +别名 开号。"""
     uid = ""
     try:
         uid = str(getattr(ctx, "plugin_user_id", "") or getattr(ctx, "user_id", "") or "")
@@ -478,7 +469,6 @@ def try_provision_after_lease_miss(
     if not gmail_alias_lease_enabled(env_doc, ctx, plugin_user_id=uid):
         return None
     if not force_unregistered and not requirements_want_unregistered(requirements):
-        # 仅「租不到」时也允许开新别名（邮箱登录 + 已配起始位）
         pass
     row = provision_gmail_alias_account(
         ctx,

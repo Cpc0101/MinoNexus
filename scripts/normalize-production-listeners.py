@@ -1,4 +1,3 @@
-"""Remove obsolete Mino listeners while preserving HTTP and the public HTTPS port."""
 import pathlib
 import re
 import sys

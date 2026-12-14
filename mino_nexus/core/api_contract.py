@@ -1,4 +1,3 @@
-"""API readiness consumes authenticated manifests, never host UI facts."""
 from __future__ import annotations
 
 from mino_nexus.core.protocol import API_TESTING_FEATURES_V1_REQUIRED, supports_features

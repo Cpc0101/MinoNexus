@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Capture a genuine MCP CallToolResult after durable admission in a disposable Nexus.
-
-Only device/catalog/preflight inputs are synthetic. Both HTTP routes, mutation
-receipts, the actual case runner, database commit and MCP projection are real.
-No server socket or Scout execution is started.
-"""
 import argparse
 import asyncio
 from contextlib import ExitStack
@@ -20,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 async def _capture_recovery(client, headers, payload, task, output):
-    """Read the same committed request via MCP and HTTP; never submit a second run."""
     request = payload["client_request_id"]
     response = await client.post("/mcp", headers=headers, json={"id": 3, "jsonrpc": "2.0",
         "method": "tools/call", "params": {"name": "task_admission", "arguments": {"request_id": request}}})

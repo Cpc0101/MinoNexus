@@ -1,4 +1,3 @@
-"""用例结束写回 facet 转移；探针观测写入 ctx。"""
 from __future__ import annotations
 
 from typing import Any
@@ -36,12 +35,6 @@ def commit_case_facet_effects(
     status: str,
     outcome: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """每条用例结束（pass/fail/超时）分析轨迹并记录待确认的 facet 候选。
-
-    返回一份摘要（``{"called", "reason", "effects", "source", "candidate", "error"}``）
-    由调用方塞进 outcome —— 这条链以前静默失败，库里 ``account_fact_candidates``
-    一直是 0 行，无法判断是没跑还是跑了没结果。
-    """
     report: dict[str, Any] = {"called": True}
     lease = getattr(ctx, "resource_lease", None) or {}
     pid = str(lease.get("project_id") or "").strip()
@@ -117,7 +110,6 @@ def commit_case_facet_effects(
     if stored == facets_for_storage(current, merged_pool_field_defs(env_doc)):
         report.update(reason="no_change")
         return report
-    # Inferences and author hints are candidates, never allocation facts.
     from mino_nexus.resources.account_fact_review import capture
     try:
         candidate = capture(ctx, stored, source=source, expected_before=current)

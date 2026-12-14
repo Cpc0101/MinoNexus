@@ -1,4 +1,3 @@
-"""凭据脱敏：对外响应、审计日志和导入预览不得携带明文凭据。"""
 from __future__ import annotations
 
 import re
@@ -81,7 +80,6 @@ def _has_value(value: Any) -> bool:
 
 
 def scrub_credential_text(text: Any) -> str:
-    """清洗自由文本里的 key=value / key: value；不处理手机号、邮箱等审计字段。"""
     raw = "" if text is None else str(text)
     if not raw:
         return ""
@@ -89,7 +87,6 @@ def scrub_credential_text(text: Any) -> str:
 
 
 def sanitize_credentials(value: Any) -> Any:
-    """递归返回不含凭据值的副本，只保留 ``*_configured`` 状态。"""
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
         for key, item in value.items():

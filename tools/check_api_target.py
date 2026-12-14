@@ -1,4 +1,3 @@
-"""Isolated Nexus API admission and actual spawned-Scout record projection."""
 from __future__ import annotations
 from copy import deepcopy
 from dataclasses import asdict

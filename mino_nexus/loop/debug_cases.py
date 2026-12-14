@@ -1,4 +1,3 @@
-"""Local authoring sessions using the existing Scout admission and record ledger."""
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +18,6 @@ _MAX_DEBUG_WAIT_CONNECTIONS = 3
 
 
 def _owned_by_node_account(node: Any, owner: str, sn: str) -> bool:
-    """节点账号一致即可；实体手机不归账号，插在该节点上就放行。"""
     if node is None:
         return False
     if str(getattr(node, "owner_user_id", "") or "") == owner:
@@ -30,7 +28,6 @@ def _owned_by_node_account(node: Any, owner: str, sn: str) -> bool:
 
 
 class DebugCallError(ValueError):
-    """A Scout debug call failed without conflating transport and business reasons."""
 
     def __init__(self, reason_code: str, message: str = "", *, transport: bool = False):
         self.reason_code = str(reason_code or "debug_node_unavailable")
@@ -95,7 +92,6 @@ def _scope(record: dict[str, Any], node: Any = None) -> dict[str, str]:
 
 
 def _terminal_debug_error(record: dict[str, Any]) -> DebugCallError | None:
-    """Map a terminal debug record to the error a later control call should show."""
     from mino_nexus.resources import scout_record_store
 
     if record.get("status") not in scout_record_store.TERMINAL:
@@ -115,7 +111,6 @@ def _terminal_debug_error(record: dict[str, Any]) -> DebugCallError | None:
 
 
 def _wait_control_node(record: dict[str, Any], owner_user_id: str) -> tuple[Any, dict[str, Any]]:
-    """Wait briefly through a heartbeat gap, but never mask a terminal session."""
     from mino_nexus.resources import scout_record_store
 
     session_id = str(record.get("session_id") or "")
@@ -175,7 +170,6 @@ def _stopping(task_id: str, session_id: str, blocking_code: str, *, stop_confirm
 
 
 def _leases_released(task_id: str, session_id: str, owner_user_id: str) -> bool:
-    """Confirm every resource holding is gone instead of trusting finish() alone."""
     from mino_nexus.core.database import session_scope
     from mino_nexus.models.device_reservation import DeviceReservation
     from mino_nexus.models.execution_resource import ExecutionResource
@@ -204,7 +198,6 @@ def _leases_released(task_id: str, session_id: str, owner_user_id: str) -> bool:
 
 
 def _close_state(record: dict[str, Any], owner_user_id: str) -> dict[str, Any]:
-    """Project an already-terminal record and report the remaining close gates."""
     from mino_nexus.casework import run_store
     from mino_nexus.loop.scout_record_tasks import project
     from mino_nexus.resources import scout_record_store
@@ -250,8 +243,6 @@ def _close(record: dict[str, Any], *, review_unknown: bool = False) -> dict[str,
     if record.get("owner_user_id") != owner:
         raise PermissionError("debug_session_not_found")
 
-    # Cancellation is only an intent. Resources remain fenced until Scout has
-    # persisted a sealed terminal summary and any Web lane stop has been proved.
     run_store.cancel_run(task_id, release=False)
     scout_record_store.request_cancel(task_id)
     record = scout_record_store.get(session_id) or record
@@ -451,7 +442,6 @@ async def _retained_wait(record, node, scope, args, remaining):
 
 
 async def wait(session_id, args):
-    """Await original Scout's read-only wait; local signals only invalidate a connection or snapshot."""
     from mino_nexus.core.wait_signals import signals
     from mino_nexus.resources.scout_record_store import TERMINAL
 
@@ -464,7 +454,7 @@ async def wait(session_id, args):
     begun = loop.time()
     end = begun + min(40.0, timeout + _CONTROL_NODE_RECONNECT_WAIT_SEC + 5)
     initial, first_node, _, pending = await asyncio.to_thread(_wait_read, session_id, owner)
-    if initial is None:  # Keep the original pre-admission starting/closed contract.
+    if initial is None:
         return pending
     identity = tuple(initial[key] for key in ("task_id", "session_id", "attempt_id", "node_id"))
     process = str((initial.get("summary") or {}).get("scout_process_generation")
@@ -572,7 +562,6 @@ def control(session_id, operation, args):
         _wait_arguments(args)
     record = scout_record_store.get(session_id)
     if not record:
-        # A just-created task may not yet have reached durable Scout admission.
         doc = run_store.get(str(session_id).split("::", 1)[0])
         if not doc or doc.get("owner_user_id") != require_user_id() or doc.get("execution_kind") != "debug" or not any(c.get("report_run_id") == session_id for c in doc.get("cases", [])):
             raise ValueError("debug_session_not_found")
@@ -634,7 +623,6 @@ def control(session_id, operation, args):
     try:
         capture_debug(require_user_id(), record["task_id"], data)
     except Exception:
-        # The Scout receipt is authoritative; its writeback projection is recoverable.
         data["sheet_result_receipt_pending"] = True
     if sheet_binding:
         data["sheet_result_binding"] = sheet_binding

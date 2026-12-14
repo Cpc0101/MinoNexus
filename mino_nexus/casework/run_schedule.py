@@ -1,4 +1,3 @@
-"""队列状态转换。调用方持有任务锁；返回值仅在事务提交后用于更新缓存。"""
 from __future__ import annotations
 
 import copy
@@ -55,7 +54,6 @@ def claim_waiting(run_id: str, group: str) -> Claim | None:
         acquired = not timed_out and claim_waiting_group(db, current, group)
         timed_out = current_entry["state"] == "expired"
         if acquired:
-            # An implicit batch execution budget must not be used up by time waiting for a device.
             policy = current.get("execution_policy") or {}
             if not policy.get("run_wall_budget_sec") and policy.get("batch_budget_seconds"):
                 policy["batch_deadline_at"] = max(float(policy.get("batch_deadline_at") or 0),

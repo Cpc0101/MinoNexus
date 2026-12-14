@@ -1,4 +1,3 @@
-"""Freeze source, target, data and reviewed knowledge in the task admission."""
 from copy import deepcopy
 
 from mino_nexus.contract.quality import digest, now
@@ -127,7 +126,6 @@ def freeze_contracts(doc, *, case_sources=None):
             from mino_nexus.core.protocol import validate_case_execution_contract
             case['execution_contract'] = validate_case_execution_contract(case['execution_contract'])
             case['expected_build'] = build
-            # Once coverage shards devices; per_device coverage declares each device a separate obligation.
             logical_target = {k: v for k, v in identity.items() if k != 'sn'}
             if doc.get('coverage') == 'per_device':
                 logical_target['sn'] = case['sn']

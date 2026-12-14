@@ -1,4 +1,3 @@
-"""Frozen authoring context and baseline impact; no LLM or device execution."""
 from copy import deepcopy
 import json
 from sqlalchemy import text
@@ -244,7 +243,6 @@ def impact(project_id, body):
                 for r in db.query(BaselineCase).filter_by(baseline_id=after.id)}
             case_changes = _diff(left_cases, right_cases)
         else:
-            # A draft context is input evidence, not a new published case set.
             right_cases = {}
             for cid, ref in left_cases.items():
                 snapshot = db.get(CaseRevision, ref['revision_id']).snapshot

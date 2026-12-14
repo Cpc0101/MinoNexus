@@ -1,4 +1,3 @@
-"""解析通用逻辑块 + 应用 override。"""
 from __future__ import annotations
 
 from typing import Any
@@ -37,7 +36,6 @@ def is_global_display_flow_block(block: dict[str, Any]) -> bool:
 
 
 def strip_global_flow_blocks_from_doc(doc: dict[str, Any] | None) -> dict[str, Any]:
-    """Studio 架构图：去掉通用逻辑块分段，避免与应用 flow_blocks 混淆。"""
     if not isinstance(doc, dict):
         return {}
     out = dict(doc)
@@ -142,7 +140,6 @@ def upsert_app_block(
     block_origin: str = "app",
     case_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """App 私有块：从用例拓扑沉淀，不进 global 骨架。"""
     raise ValueError("logic_write_stopped")
     from mino_nexus.core.database import SessionLocal
     from mino_nexus.navigation.atlas.nav_key_refs import default_block_key_ref
@@ -190,7 +187,6 @@ def upsert_app_block(
 
 
 def delete_app_blocks(app_id: str, *, prefix: str = "fb.app.") -> int:
-    """删除某个 App 的私有块（从用例拓扑重新沉淀时用）。"""
     from mino_nexus.core.database import SessionLocal
     from mino_nexus.models.nav_flow_block_catalog import NavFlowBlockCatalog
 

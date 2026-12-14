@@ -1,4 +1,3 @@
-"""扩展包控制台：读 catalog_entries；管理员可写 builtin。"""
 from __future__ import annotations
 
 from typing import Any, Optional

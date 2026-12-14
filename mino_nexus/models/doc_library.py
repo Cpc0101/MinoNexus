@@ -6,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class DocSource(Base):
-    """上传的原始文档元数据。正文分片见 DocChunk。"""
 
     __tablename__ = "doc_sources"
 
@@ -32,7 +31,6 @@ class DocSource(Base):
 
 
 class DocChunk(Base):
-    """文档分片。全文检索经 FTS5 虚拟表 doc_chunks_fts。"""
 
     __tablename__ = "doc_chunks"
 

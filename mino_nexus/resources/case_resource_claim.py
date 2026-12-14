@@ -1,4 +1,3 @@
-"""前置 → ResourceClaim v1；合并进 case_scene / lease_requirements。"""
 from __future__ import annotations
 
 import copy
@@ -163,7 +162,6 @@ def ensure_resource_key_on_case(
     env: str = "test",
     package: str = "",
 ) -> dict[str, Any]:
-    """若无 resource_key，从 precondition 编译并写回 case。"""
     if not isinstance(case, dict):
         return {}
     existing = _case_resource_key(case)
@@ -192,7 +190,6 @@ def apply_claim_to_merged_scene(
     env: str = "test",
     package: str = "",
 ) -> dict[str, Any]:
-    """把 Claim 并入即将 clamp 的 scene 字典（已有 scene 字段优先）。"""
     out = dict(merged or {})
     key = _case_resource_key(case) or ensure_resource_key_on_case(
         case, env_doc=env_doc, env=env, package=package
@@ -222,7 +219,6 @@ def apply_claim_to_merged_scene(
 
 
 def project_package_ids(project_id: str, *, app_id: str = "") -> list[str]:
-    """项目下被测 App 包名集合（Android 优先，用于机态列表过滤）。"""
     from mino_nexus.resources import project_store as ps
     from mino_nexus.resources.app_automation import package_for_app
 
@@ -284,7 +280,6 @@ def sync_case_resource_metadata(
     env: str = "test",
     force_recompile: bool = False,
 ) -> dict[str, Any]:
-    """保存用例前编译 resource_key，并补全缺失的 case_scene 字段。"""
     out = dict(row)
     if force_recompile:
         out.pop("resource_key", None)
@@ -313,12 +308,9 @@ def sync_case_resource_metadata(
         env=env,
         package=pkg,
     )
-    # Resource metadata is not an executable CaseScene. The compiler must supply
-    # explicit scene fields; execution admission validates them separately.
     if scene_existing:
         out["case_scene"] = dict(scene_existing)
     return out
-
 
 
 def preflight_device_app_gap(
@@ -327,7 +319,6 @@ def preflight_device_app_gap(
     sn: str,
     package_id: str,
 ) -> list[str]:
-    """对照登记簿返回未满足项（供日志 / 后续硬门槛）。"""
     if not claim or not sn or not package_id:
         return []
     da = claim.get("device_app") if isinstance(claim.get("device_app"), dict) else {}

@@ -1,4 +1,3 @@
-"""跑批结束后，把结果推回登记过订阅的 IM 会话。"""
 from __future__ import annotations
 
 
@@ -22,7 +21,6 @@ _RUN_STATUS = {"done": "完成", "failed": "失败", "cancelled": "已取消"}
 
 
 def _case_detail(case: dict[str, Any]) -> tuple[str, str]:
-    """只根据实际错误给建议；没有错误证据时不猜测根因。"""
     import re
     from mino_nexus.assistant.assistant_errors import explain
     text = str(case.get("summary") or case.get("error") or "").strip()
@@ -42,7 +40,6 @@ def _case_detail(case: dict[str, Any]) -> tuple[str, str]:
     if not text:
         text = "未记录具体原因，当前无法判断问题发生在哪一步。"
     text = re.sub(r'步骤\s*(\d+)\s*操作', r'操作步骤 \1', text)
-    # 原始执行摘要可能包含账号字段，通知不展示凭据。
     text = re.sub(r'(?i)(password|passwd|token|otp|验证码|密码)\s*[:=：]\s*[^\s,，;；]+', r'\1：[已隐藏]', text)
     text = re.sub(r'(?<!\d)1[3-9]\d{9}(?!\d)', '[手机号已隐藏]', text)
     return text, advice
@@ -109,7 +106,6 @@ def _notification_payloads(doc: dict[str, Any], task_id: str, *, base_url: str =
         overview += f"\n下方最多展示 5 条未通过执行，共 {len(abnormal)} 条；完整结果见测试报告。"
         selected = abnormal[:5]
     else:
-        # 失败摘要前置，同时保留每条用例结果；通过项不附冗长摘要。
         selected = abnormal + [(i, case) for i, case in enumerate(cases, 1) if case.get("status") in normal]
     actions = [{"id": "test_report", "label": "查看测试报告", "url": url}] if url else []
 
@@ -130,7 +126,6 @@ def _notification_payloads(doc: dict[str, Any], task_id: str, *, base_url: str =
         return _measure(render_text(card_for(items, summary)), length_unit) <= limit - 20
 
     if not fits([]):
-        # 优先保留完整 URL，不按字符切断报告链接。
         overhead = _measure(render_text(card_for([], "")), length_unit)
         overview = _clip(overview, max(0, limit - 24 - overhead), length_unit)
     pages, current = [], []
@@ -152,7 +147,6 @@ def _notification_payloads(doc: dict[str, Any], task_id: str, *, base_url: str =
             available = limit - 24 - _measure(render_text(card_for([{**row, "summary": ""}])), length_unit)
             row["summary"] = _clip(summary, max(0, available), length_unit) if summary and available > 0 else ""
         if not fits([row]):
-            # 极短渠道只发送计数和详情入口，不能伪造已展示全部结果。
             brief = card_for([], f"正式 {formal['total']} 次：通过 {formal['passed']}，失败 {failed}，受阻 {blocked}。编写调试 {statistics['authoring']['total']}，数据准备 {statistics['preparation']['total']}。任务 {task_id}，详情见报告。")
             if _measure(render_text(brief), length_unit) > limit:
                 brief['actions'] = []
@@ -402,7 +396,6 @@ def _deliver_one(sub, token, index, stop=None):
                 or receipt.get("delivery_state") in ("pending", "unknown", "uncertain", "failed")):
             raise ValueError("delivery_receipt_missing")
     except Exception:
-        # Provider errors without an affirmative never-started receipt are ambiguous.
         _state(sub, token, old="submitting", state="uncertain", index=index, reason="delivery_outcome_unknown")
         return
     _state(sub, token, old="submitting", state="done" if index + 1 == len(plan) else "pending", index=index)

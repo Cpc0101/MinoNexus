@@ -1,4 +1,3 @@
-"""Nexus 本地 executor：问人 / 等待 / 视觉断言，不出网。"""
 from __future__ import annotations
 
 import time
@@ -13,12 +12,6 @@ from mino_nexus.core.schemas import EventResult, PlanEvent
 
 
 def _intent_failure_text(intent_id: str, out: dict[str, Any]) -> tuple[str, str]:
-    """意图执行失败时给模型一个能继续的说法。
-
-    锚点没命中不是用例失败：Scout 按合同拒绝坐标兜底，这一步就该回到模型手上，
-    模型看到「改自己定位」才会继续，而不是直接 give_up
-    （cr-318e39386a3b 的 api-1-228：意图失败 → 模型 status=fail → 整条用例判失败）。
-    """
     detail = str(out.get("summary") or out.get("error") or "")
     summary = f"意图 {intent_id}：" + detail
     if "未命中" in detail or "unresolved" in detail.lower():
@@ -81,7 +74,6 @@ def _visible_bottom_tab_slots(ctx: Any) -> list[dict[str, Any]]:
 
 
 def _skip_tab_fallback(_localized: dict[str, Any], ctx: Any = None) -> bool:
-    """当前屏看不见底栏时，直点 Tab 必败 —— 与 localize 是否已认出页面无关。"""
     return len(_visible_bottom_tab_slots(ctx)) < 2
 
 
@@ -149,12 +141,6 @@ _DEGRADE_MARKERS = ("缺少完整坐标", "未派发到节点", "锚点未命中
 def degrade_program_block_to_visual(
     ctx: Any, *, key: str, summary: str, writer: Any = None,
 ) -> bool:
-    """程序块拿不到锚点/坐标时，把这一步交给模型看图，而不是把它记成失败。
-
-    以前这种「参数退化」会回 FAIL，里程碑记 failed，然后下一回合重新观察、
-    重新生成同一个决策 —— 一条用例白烧两轮 LLM 和两轮设备观察
-    （cr-9f7f478af02c 的 api-1-211 第 37/38 回合）。
-    """
     text = str(summary or "")
     if not any(marker in text for marker in _DEGRADE_MARKERS):
         return False
@@ -210,7 +196,6 @@ def _evidence_text(cap: str, params: dict[str, Any]) -> str:
 
 
 def _record_case_evidence(event: PlanEvent, *, t0: float) -> EventResult:
-    """Append free text to the session stream. Does not touch the device."""
     cap = event.capability_id
     params = dict(event.params or {})
     text = _evidence_text(cap, params)
@@ -314,7 +299,6 @@ def dispatch_local(
         intent_id = str(params.get("intent_id") or "").strip()
         app_id = str(getattr(ctx, "app_id", "") or "")
         if intent_id:
-            # 意图入口：与 prep/recover 共用同一个解释器（规划 §3）。
             from mino_nexus.loop.event_interpreter import run_intent
 
             out = run_intent(intent_id, ctx=ctx, router=router, params=params,
@@ -323,9 +307,6 @@ def dispatch_local(
                              target_package=str(params.get("package") or ""))
             _summary, _error = _intent_failure_text(intent_id, out)
             if not out.get("ok"):
-                # 意图没落成动作（结构锚点未命中 / 缺坐标 / 只含观察动作）不是用例失败，
-                # 是「程序不该继续猜」：交回模型看图，并把里程碑改成看图步骤，
-                # 否则下一回合还会选同一个意图（cr-9f7f478af02c 的 api-1-211 37/38 回合）。
                 from mino_nexus.records.eventlog.writer import active_writer
 
                 degrade_program_block_to_visual(ctx, key=intent_id, summary=_summary,
@@ -351,8 +332,6 @@ def dispatch_local(
             from mino_nexus.action_space.scheme import action_scheme
 
             if action_scheme(ctx) != "dom_preferred":
-                # 意图按结构锚点展开，视觉模式下没有锚点可依；再猜就是浪费回合。
-                # 直接告诉模型该怎么做（cr-c950174d1217 的 api-1-213 在这里空转两次后判失败）。
                 return _result(
                     event,
                     status=EventStatus.SKIPPED,
@@ -401,7 +380,6 @@ def dispatch_local(
                 executor="internal",
                 raw_response=out,
             )
-        # 不再限定 recovery 白名单：登录/协议/私有块都可由意图图调度（规划 §4/§6）。
         if not is_block_dispatchable(block_id, app_id=app_id):
             return _result(event, status=EventStatus.FAIL,
                            summary=f"块 {block_id} 未登记、未启用或没有可执行步骤",
@@ -529,8 +507,6 @@ def dispatch_local(
         cleared = bool(getattr(ctx, "prep_clear_done", False))
         session, reason = observe_login_state(ctx, router, shot)
         if cleared and req in {"guest", "logged_out"} and session not in {"logged_out", "guest"}:
-            # 前置已用 clear_app_cache（pm clear）重置过应用数据：本地凭据已被删除，
-            # 未登录是重置事实，不要求页面必须长成登录页。
             session, reason = "logged_out", "应用数据已重置（pm clear），未登录由重置事实保证"
         summary = reason or f"session={session}"
         from mino_nexus.loop.step_flow_scope import prep_initial_session_block_reason
@@ -553,11 +529,6 @@ def dispatch_local(
         known = session in {"logged_in", "logged_out", "guest"}
         mismatch = req == "guest" and session == "logged_in"
         if not known and not preserve_initial:
-            # 这个能力只回答「当前是不是登录页」，不承担账号身份举证。
-            # 2026-10-23：之前对 guest/logged_out 用例在这里判 FAIL，要求「先按配置导航取证」，
-            # 结果是 clear_app_cache 已经 pm clear 过、应用就是未登录初态，却因为页面不是登录页
-            # 被整体 blocked（cr-d9c1b4ce4799 api-1-227 / api-1-218）。未登录已由上方的重置事实
-            # 保证，这里只报告页面性质，不再制造额外的取证要求。
             from mino_nexus.loop.login_account_lease import login_surface_detected
 
             on_login_page = login_surface_detected(ctx)
@@ -687,11 +658,8 @@ def _exec_ok(result: Any) -> bool:
     return st in ("pass", "done")
 
 
-
-
-
 class GmailOtpError(Exception):
-    """本地取码失败。取码实现只在 Scout，这里只用于已废弃的本地执行器兼容引用。"""
+    pass
 
 
 def _fetch_gmail_otp(ctx: Any, router: Any) -> str:
@@ -858,7 +826,6 @@ def _dismiss_ime(
         executor="internal",
         elapsed_ms=int((time.time() - t0) * 1000),
     )
-
 
 
 def _wait_screen_ready(

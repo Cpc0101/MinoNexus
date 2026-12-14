@@ -1,4 +1,3 @@
-"""未登录 + 点 Tab 触发登录页：导航分叉（图上 Tab 终态 vs 本步 expected 登录页）。"""
 from __future__ import annotations
 
 import re
@@ -20,7 +19,6 @@ _LOGIN_SCREEN_LOCALIZED_RE = re.compile(r"登录", re.I)
 
 @dataclass(frozen=True)
 class GuestTabLoginFork:
-    """本步：点 Tab 后应落到登录页，而非已登录 Tab 终态。"""
 
     tab_label: str
     expected_ref: str
@@ -46,7 +44,6 @@ def detect_guest_tab_login_fork(
     expected: str,
     required_session: str = "any",
 ) -> Optional[GuestTabLoginFork]:
-    """未登录点 Tab、本步验收登录页（非个人页）。"""
     if not _session_is_guest(required_session):
         return None
     if instruction_allows_login_flow(instruction, login_module_case=False):
@@ -155,7 +152,6 @@ def login_flow_interrupt_allowed_for_step(
     expected: str,
     required_session: str = "any",
 ) -> bool:
-    """登录页本身是本步预期时，交给回看/核验，不擅自开始认证。"""
     if (expected_indicates_login_destination(expected)
             and not instruction_allows_login_flow(instruction, login_module_case=False)):
         return False
@@ -177,7 +173,6 @@ def fsm_goal_conflicts_with_guest_fork(
     hierarchy_nodes: list[dict[str, Any]] | None,
     localized: dict[str, Any] | None,
 ) -> tuple[bool, str]:
-    """已在登录页却仍以 Tab/个人页为 fsm 目标 → 应拒绝规划。"""
     if not on_login_destination_screen(hierarchy_nodes=hierarchy_nodes, localized=localized):
         return False, ""
     want = _fold_label(to_raw)
@@ -190,7 +185,6 @@ def fsm_goal_conflicts_with_guest_fork(
     if "个人" in to_raw or "我的页" in to_raw:
         return True, format_guest_tab_fork_hint(fork)
     if exp and want not in exp and "登录" not in to_raw:
-        # 口语目标仍是 Tab 名或个人页类
         from mino_nexus.navigation.atlas.nav_route import click_label_from_nav_ref
 
         oral = _fold_label(click_label_from_nav_ref(to_raw) or to_raw)
@@ -208,7 +202,6 @@ def fsm_blocked_logged_in_session_drift(
     hierarchy_nodes: list[dict[str, Any]] | None,
     localized: dict[str, Any] | None,
 ) -> tuple[bool, str]:
-    """前置已登录、本步验收个人页，却在登录屏 — 禁止 fsm 回 Tab/我的（防 fuse 连坐）。"""
     rs = str(required_session or "").strip().lower()
     if rs != "logged_in":
         return False, ""

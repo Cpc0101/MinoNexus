@@ -1,8 +1,3 @@
-"""只读 catalog_entries。
-
-kind∈{generic,check} → 可调用技能。kind=base → 平台基座，不进模型菜单。
-kind=recovery → 按 payload 形状同时支持 L0 规则与可派单原子能力（wake_screen 等）。
-"""
 from __future__ import annotations
 
 import threading
@@ -188,7 +183,6 @@ class PluginLoader:
             db.close()
 
     def _hydrate_row(self, row) -> None:
-        # Soft-deleted records remain auditable but cannot enter runtime catalogs.
         if row.enabled is False and row.lifecycle == "deprecated":
             return
         payload = dict(row.payload_json or {})

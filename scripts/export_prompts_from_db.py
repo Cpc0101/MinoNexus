@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""把库里的 prompt 只读导出成 mino_nexus/prompts/。
-
-不调用 ensure_db / bootstrap，因此不会跑 job_upgrades。
-库只以 mode=ro 打开。备份写到数据目录，不写回 mino.db。
-"""
 from __future__ import annotations
 
 import json
@@ -117,7 +112,7 @@ def _catalog_snapshot() -> dict[str, Any]:
     )
     from mino_nexus.services.skill_store import ALIASES, enums
 
-    roles_catalog._job_prompt = lambda *_a, **_k: ""  # 目录正文在 job 里，这里只取写死字段
+    roles_catalog._job_prompt = lambda *_a, **_k: ""
     product = [_strip_prompt(row) for row in roles_catalog._product_roles()]
     runtime = [_strip_prompt(row) for row in roles_catalog._runtime_roles()]
     return {
@@ -205,7 +200,6 @@ def _role_jobs(role_id: str, mapped: str, job_field: str, jobs: list[dict[str, A
 
 def write_prompts(jobs: list[dict[str, Any]], skills: list[dict[str, Any]], extra: dict[str, Any]) -> dict[str, Any]:
     if PROMPTS.exists():
-        # 只清本脚本拥有的三类目录，避免误删后来手写的 assistant。
         for sub in ("jobs", "skills", "roles", "stack"):
             target = PROMPTS / sub
             if target.exists():
@@ -299,7 +293,6 @@ def write_prompts(jobs: list[dict[str, Any]], skills: list[dict[str, Any]], extr
     stack_path.write_text(dump_yaml(stack), encoding="utf-8")
     lock["stack/stack"] = {"version": 1, "sha256": content_sha256([stack_path], root=stack_dir)}
 
-    # assistant 目录先占位。社交助手的正文不在这次迁移里生成。
     for rel in ("assistant/jobs", "assistant/tools", "assistant/cards", "assistant/persona"):
         (PROMPTS / rel).mkdir(parents=True, exist_ok=True)
         keep = PROMPTS / rel / ".gitkeep"
@@ -328,9 +321,8 @@ def report(jobs: list[dict[str, Any]], skills: list[dict[str, Any]], written: di
     if len(skills) != len(raw_skills) or len(skills) != len(skill_files):
         bad.append("skill 数量不一致")
     if len(role_files) != len(written["lock"]) - len(jobs) - len(skills) - 1:
-        # lock = jobs + skills + roles + stack
         pass
-    expected_roles = len(jobs) * 0  # 占位，下面按 catalog 数核对
+    expected_roles = len(jobs) * 0
     catalog_roles = len(list((RAW_DIR / "catalog").glob("roles_catalog.json")))
     if catalog_roles != 1:
         bad.append("roles_catalog 原始导出缺失")

@@ -1,4 +1,3 @@
-"""当前 SOP 的阶段职责判定；不是算法版本或实验开关。"""
 from __future__ import annotations
 
 from contextvars import ContextVar, Token

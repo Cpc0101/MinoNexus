@@ -1,4 +1,3 @@
-"""Bounded execution metadata for Session Log, excluding input and image bodies."""
 from __future__ import annotations
 
 import math
@@ -77,7 +76,6 @@ def execution_result_metadata(result: Any) -> dict[str, Any]:
             out["scout"]["execution_identity"] = safe
     fd = raw.get("focus_diag")
     if fd is True:
-        # Scout 焦点引用失配诊断：只含 bounds/hint/包名，无输入正文。
         edits = raw.get("edit_texts")
         out["focus_diag"] = {
             "ref_sent": str(raw.get("ref_sent") or "")[:128],

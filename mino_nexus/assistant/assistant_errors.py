@@ -1,4 +1,3 @@
-"""将执行错误解释为用户能处理的问题，诊断原文仍留在执行日志。"""
 import re
 from typing import Any
 

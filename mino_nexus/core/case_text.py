@@ -1,4 +1,3 @@
-"""用例文本解析：编号列、引擎事件判别（纯函数，编译期与资源域都要用）。"""
 from __future__ import annotations
 
 import re
@@ -12,7 +11,6 @@ def _strip_number_prefix(text: str) -> str:
 
 
 def parse_numbered_items_rules(text: str) -> List[Dict[str, Any]]:
-    """规则解析带编号的单元格（步骤/预期列）。"""
     raw = (text or "").strip()
     if not raw:
         return []
@@ -39,7 +37,6 @@ def parse_numbered_items_rules(text: str) -> List[Dict[str, Any]]:
 
 
 def line_text(item: Any) -> str:
-    """用例步骤/预期必须是给人看的字符串。执行事件对象不能写进这里。"""
     if item is None:
         return ""
     if isinstance(item, str):

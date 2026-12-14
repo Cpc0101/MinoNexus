@@ -1,4 +1,3 @@
-"""项目号池配置：扩展字段、启用模板、本地模板（与 projects.env 运行时环境分离）。"""
 from __future__ import annotations
 
 from sqlalchemy import Column, String

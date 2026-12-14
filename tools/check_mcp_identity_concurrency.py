@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Parallel OAuth rotation and MCP write receipts on an isolated data directory."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -155,7 +154,6 @@ async def check_mcp():
         assert len({response.json()["refresh_token"] for response in requests}) == 1
         assert len({response.json()["access_token"] for response in requests}) == 1
 
-        # RFC 8707 §2.2: refresh_token without `resource` falls back to canonical resource; mismatched resource still rejected.
         rotated_token = requests[0].json()["refresh_token"]
         bad_refresh = await client.post("/oauth/token", data={
             "grant_type": "refresh_token", "client_id": CLIENT["client_id"],

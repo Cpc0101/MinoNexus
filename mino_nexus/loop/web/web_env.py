@@ -1,10 +1,3 @@
-"""Web 槽环境清理：由 Nexus 决定何时关页面 / 关 Chromium，Scout 只执行 close_app。
-
-批内默认仍「每条用例可独立环境」；若**下一条/本条**前置要求已登录会话（logged_in + 非登录模块），
-则跨用例保留 Chromium/Cookie。guest / 登录模块 / 清缓存等仍强制关浏览器再起。
-
-不改 agent 决策与步骤执行逻辑。
-"""
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
@@ -27,11 +20,6 @@ from mino_nexus.core.wire_step import (  # noqa: E402,F401
 
 
 def recovery_operation_step_idx() -> int:
-    """每次新的恢复/取证操作独占幂等键；同次传输重发由 RouterProxy 保留此键。
-
-    不按 case/turn/action 推导：轮询、规则重试和守护线程会重复这些值。
-    高位隔离框架/agent 编号，随机位避免重启后碰到旧缓存；保持 JS 安全整数。
-    """
     from uuid import uuid4
 
     return (1 << 52) | (uuid4().int & ((1 << 52) - 1))
@@ -45,7 +33,6 @@ def is_web_context(ctx: Any) -> bool:
 
 
 def case_keep_browser(case: dict[str, Any] | None) -> bool:
-    """用例级开关：为 True 时 case 结束后不关 Chromium（只关 Context）。"""
     if not isinstance(case, dict):
         return False
     for key in ("web_keep_browser", "keep_browser"):
@@ -55,11 +42,6 @@ def case_keep_browser(case: dict[str, Any] | None) -> bool:
 
 
 def web_case_browser_policy(case: dict[str, Any] | None) -> WebBrowserPolicy:
-    """本条用例开跑时是否应保留已有 Chromium（批内上一条留下的 Cookie/页面）。
-
-    preserve：前置要求已登录且非登录模块，且未要求清缓存/登出 prep。
-    reset：guest、登录模块、logout/relogin、清缓存、required_session=any 等。
-    """
     if not isinstance(case, dict):
         return "reset"
     if case_keep_browser(case):
@@ -82,7 +64,6 @@ def web_case_browser_policy(case: dict[str, Any] | None) -> WebBrowserPolicy:
         return "reset"
     prep = str(scene.get("session_prep") or "skip").strip().lower()
     req = str(scene.get("required_session") or "any").strip().lower()
-    # CaseScene 已声明「已登录、不跑登录流」时优先保留浏览器（勿被前置里的「登录」字样误判为登录模块）。
     if req == "logged_in" and prep == "skip":
         return "preserve"
     if prep in ("logout", "relogin"):
@@ -117,7 +98,6 @@ def should_shutdown_browser_after_case(
     *,
     next_case: dict[str, Any] | None = None,
 ) -> bool:
-    """用例结束是否关 Chromium。下一条 preserve 时保留给后续已登录用例。"""
     if not isinstance(case, dict):
         return True
     if case_keep_browser(case):
@@ -159,7 +139,6 @@ def reset_before_case(
     case_seq: int,
     case: dict[str, Any] | None = None,
 ) -> None:
-    """Web 批内：guest/登录模块等关 Chromium；已登录前置则保留上条 Cookie。"""
     if not is_web_context(ctx):
         return
     if not should_shutdown_browser_before_case(case):
@@ -183,7 +162,6 @@ def cleanup_after_case(
     case: dict[str, Any] | None = None,
     next_case: dict[str, Any] | None = None,
 ) -> None:
-    """Case 结束：下一条已登录则保留 Chromium；guest 或末条则关。"""
     if not is_web_context(ctx):
         return
     if case_keep_browser(case):
@@ -208,7 +186,6 @@ def cleanup_after_case(
 
 
 def release_run(proxy: RouterProxy, *, run_id: str) -> None:
-    """Run 结束或取消：Nexus 显式关 Chromium + 通知 Scout 清幂等缓存。"""
     _dispatch_close(
         proxy,
         run_id=run_id,
@@ -228,7 +205,6 @@ def release_web_for_run(
     sns: Optional[list[str]] = None,
     platforms_by_sn: Optional[dict[str, str]] = None,
 ) -> None:
-    """对任务里所有 Web 槽 best-effort 释放环境。"""
     seen: set[str] = set()
     for sn in sns or []:
         sn = str(sn or "").strip()
@@ -248,7 +224,6 @@ def release_devices_for_run(
     platforms_by_sn: Optional[dict[str, str]] = None,
     allow_unbound_cleanup: bool = True,
 ) -> None:
-    """任务结束/取消：Web 关页 + 各平台通知 Scout cancel_run。"""
     from mino_nexus.casework.run_write_safety import protected
     if protected(run_id):
         SLog.w(TAG, f"run={run_id} 存在未知写，保留隔离；不能用任务终态证明资源已释放")

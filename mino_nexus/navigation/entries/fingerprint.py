@@ -1,14 +1,3 @@
-"""DOM 结构指纹 v2：用层级/节点几何/控件角色判页，而不是只看截图。
-
-为什么不用纯图片
-----------------
-- 同一页换一张商品图，pHash 会漂；同一套页面骨架换文案，结构不漂。
-- 采集链路本来就有 accessibility hierarchy，不需要把图像算法搬回 Nexus。
-- 指纹可以解释：匹配不上时能指出是“少了一层容器”还是“入口锚点变了”。
-
-指纹只编码结构（class、角色、可点击、子节点数、相对位置），正文/商品标题
-只进 `anchors` 作为辅助证据。这样列表页滚动、文案变化不会把整页判成新页。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -103,7 +92,6 @@ def _node_items(nodes: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int,
             "role": str(node.get("role") or "").strip()[:30],
         })
     if len(items) > _MAX_NODES:
-        # 保留面积大的容器 + 可点击/有标签的节点，避免超大层级撑爆指纹。
         items.sort(key=lambda row: (row["area"], row["clickable"], bool(row["label"])), reverse=True)
         items = items[:_MAX_NODES]
         items.sort(key=lambda row: row["index"])
@@ -120,7 +108,6 @@ def _contains(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int]
 
 
 def _build_tree(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """按包含关系建树。层级是扁平数组，没有 parent 字段，只能由几何反推。"""
     ordered = sorted(items, key=lambda row: (row["area"], row["index"]), reverse=True)
     roots: list[dict[str, Any]] = []
     for item in ordered:
@@ -163,7 +150,6 @@ def _walk(roots: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def page_fingerprint(nodes: list[dict[str, Any]], *, platform: str = "") -> dict[str, Any]:
-    """返回可持久化的结构指纹。空层级返回空指纹，调用方不得据此判同页。"""
     items, max_x, max_y = _node_items(list(nodes or []))
     if not items:
         return {}
@@ -236,7 +222,6 @@ def _anchor_score(left: list[dict[str, Any]], right: list[dict[str, Any]]) -> fl
 
 
 def compare_fingerprints(stored: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
-    """返回 0..1 相似度和可解释分解；两边任一为空则 0。"""
     if not isinstance(stored, dict) or not isinstance(current, dict):
         return {"score": 0.0, "reason": "missing"}
     if str(stored.get("hash") or "") and stored.get("hash") == current.get("hash"):
@@ -268,7 +253,6 @@ def matches(stored: dict[str, Any], nodes: list[dict[str, Any]], *, threshold: f
 
 
 def label_visible(nodes: list[dict[str, Any]], labels: list[str]) -> bool:
-    """目标页名是否作为可见文本/描述出现。只用于辅助到达判定。"""
     wanted = [
         re.sub(r"\s+", "", str(label or "")).lower()
         for label in labels or []

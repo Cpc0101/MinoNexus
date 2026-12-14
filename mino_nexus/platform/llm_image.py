@@ -1,4 +1,3 @@
-"""喂给大模型的图片编码：JPEG 压缩，纯本地处理。"""
 from __future__ import annotations
 TAG = "LLMImage"
 
@@ -16,11 +15,6 @@ def make_llm_jpeg(
     compress_ratio: float | None = None,
     quality: int = _LLM_JPEG_QUALITY,
 ) -> tuple[str, str]:
-    """喂给大模型的图：转 JPEG。采集端已经按渠道压缩比缩过的图不再套 plan_compress_ratio。
-
-    1.0 不缩小。点按仍用千分比，不依赖像素。
-    返回 ``(jpeg_b64, image/jpeg)``；失败则 ``("", "")``，调用方回落原图。
-    """
     if not raw_b64:
         return "", ""
     try:

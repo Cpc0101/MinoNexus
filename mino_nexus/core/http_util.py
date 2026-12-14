@@ -1,4 +1,3 @@
-"""UI 契约：axios 拦截器直接吃 `response.data`，业务成功一律 `{code: 200, data}`。"""
 from __future__ import annotations
 
 from typing import Any, NoReturn, Optional

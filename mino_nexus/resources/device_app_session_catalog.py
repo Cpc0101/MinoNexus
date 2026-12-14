@@ -1,4 +1,3 @@
-"""项目视角：设备 × 被测包 机态矩阵（含未登记占位行）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -81,7 +80,6 @@ def list_project_device_app_matrix(
     limit: int = 500,
     include_offline_devices: bool = True,
 ) -> dict[str, Any]:
-    """合并 DB 登记 + 项目包名 × 在线设备 占位行（仅当前项目配置的包名）。"""
     pid = str(project_id or "").strip()
     pkgs = project_package_ids(pid, app_id=app_id) if pid else []
     p_filter = str(package_id or "").strip()

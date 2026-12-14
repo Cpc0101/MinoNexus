@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Validate English tool metadata through the real loader and MCP projections."""
 import json
 import os
 from pathlib import Path

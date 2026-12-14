@@ -1,8 +1,3 @@
-"""Pure V5 execution binding resolution. No catalog, storage or device access.
-
-Snapshots are supplied by authenticated callers. Compilation produces requirements
-only; execution must resolve again against the current target and registration.
-"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -36,7 +31,6 @@ class BindingResolution:
 
 
 def effect_class(event_id: str) -> str:
-    """Unknown UI events remain writes; registration cannot weaken this default."""
     return "read" if event_id in READ_EVENTS else "write"
 
 
@@ -98,7 +92,6 @@ def _dependency_checks(dependencies, facts, operation):
 
 
 def _platform_matches(platforms, platform):
-    """Accept the retired `desktop` platform value for a mac/win target."""
     values = list(platforms or [])
     if platform in values:
         return True
@@ -106,7 +99,6 @@ def _platform_matches(platforms, platform):
 
 
 def _supports_combination(rows, executor, platform, combination):
-    # Exact supported combinations, never a product of independent advertised sets.
     if type(combination.get("contract_version")) is not int or combination["contract_version"] != 2:
         return False
     for row in rows:
@@ -123,12 +115,6 @@ def _supports_combination(rows, executor, platform, combination):
 
 
 def _resolve_execution_binding(requirements, target, capability_snapshot, policy_snapshot, execution_contract):
-    """Resolve a complete v1 binding or diagnostics, without side effects.
-
-    ``events`` maps event IDs to catalog snapshots; ``executors`` is the current
-    full manifest. Each operation references its compiled event and exact static
-    input combination. No dynamic action parameters belong in this input.
-    """
     if not all(isinstance(value, dict) for value in (requirements, target, capability_snapshot, policy_snapshot)):
         return BindingResolution("blocked", diagnostics=[_diagnostic("binding_input_invalid", recheck=False)])
     if execution_contract != CONTRACT:
@@ -200,7 +186,6 @@ def _resolve_execution_binding(requirements, target, capability_snapshot, policy
         if cap.get("enabled") is not True or cap.get("lifecycle") != "active":
             diagnostics.append(_diagnostic("event_disabled", operation=operation)); continue
         caller = (policy_snapshot.get("operation_callers") or {}).get(ref, policy_snapshot["caller"])
-        # 阶段只缩 prompt，不作为派发准入门（规划 §3）。caller 仍是契约字段。
         if cap.get("caller") != caller:
             diagnostics.append(_diagnostic("event_call_not_allowed", category="authorization", operation=operation)); continue
         if not _platform_matches(cap.get("platforms"), target["platform"]):
@@ -220,7 +205,6 @@ def _resolve_execution_binding(requirements, target, capability_snapshot, policy
             manifests = policy_snapshot.get("local_executors", {}) if local else available
             manifest = manifests.get(executor)
             if manifest is None and executor in {"mac", "win"} and "desktop" in manifests:
-                # Transition: old Scout manifests only the retired native id.
                 executor = "desktop"
                 manifest = manifests.get(executor)
             if (not implementation.get("id") or not isinstance(manifest, dict)
@@ -273,8 +257,6 @@ def _resolve_execution_binding(requirements, target, capability_snapshot, policy
             "requirement": operation.get("requirement", "required"),
             "requirement_clauses": deepcopy(operation.get("requirement_clauses") or []),
             "selected_ref": candidate_refs[0], "approved_candidate_refs": candidate_refs})
-    # Optional observation/recovery alternatives never widen the binding. An
-    # unavailable alternative is omitted, and therefore cannot be dispatched.
     conditional = {op["operation_ref"] for op in operations if isinstance(op, dict) and op.get("requirement") == "conditional"}
     optional = {op["operation_ref"] for op in operations if isinstance(op, dict) and op.get("optional") is True and op.get("requirement") != "required"} | conditional
     omitted = {row["operation_ref"] for row in diagnostics if row["operation_ref"] in optional}
@@ -323,7 +305,6 @@ def _resolve_execution_binding(requirements, target, capability_snapshot, policy
 
 
 def validate_binding(binding):
-    """Validate persisted v1 identity and prohibit live observation/input data."""
     if not isinstance(binding, dict) or type(binding.get("schema_version")) is not int or binding["schema_version"] != SCHEMA_VERSION:
         raise ValueError("binding_schema_unsupported")
     required = {"binding_id", "binding_revision", "target", "operations", "implementations", "created_at", "action_scheme",
@@ -383,7 +364,6 @@ def validate_binding(binding):
             if forbidden & value.keys():
                 raise ValueError("binding_contains_runtime_or_secret")
             for key, child in value.items():
-                # Descriptive schemas contain field names, never action data or defaults.
                 if key not in {"params_contract", "result_contract"}:
                     check(child)
         elif isinstance(value, list):
@@ -398,7 +378,6 @@ def validate_binding(binding):
 
 
 def resolve_execution_binding(requirements, target, capability_snapshot, policy_snapshot, execution_contract):
-    """Malformed snapshots are diagnostics, not exceptions or partial bindings."""
     try:
         result = _resolve_execution_binding(requirements, target, capability_snapshot, policy_snapshot, execution_contract)
         if result.binding is not None:
@@ -409,7 +388,6 @@ def resolve_execution_binding(requirements, target, capability_snapshot, policy_
 
 
 def dispatch_projection(binding, operation_ref):
-    """Static dispatch projection; dynamic params and wire IDs stay with RouterProxy."""
     value = validate_binding(binding)
     operation = next((row for row in value["operations"] if row["operation_ref"] == operation_ref), None)
     if operation is None:

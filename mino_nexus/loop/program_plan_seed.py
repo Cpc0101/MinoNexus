@@ -1,4 +1,3 @@
-"""进 phase / vision 编排前：程序种子里程碑（与 vision-plan 门控解耦）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -23,7 +22,6 @@ def ensure_program_milestone_seeds(
     app_id: str = "",
     include_prep: bool = False,
 ) -> None:
-    """有 do/check_program_plan 时写入里程碑骨架；不依赖 vision_plan 开关。"""
     _, phase = step_scope_key(cursor)
     ph = str(phase or getattr(cursor, "phase", "") or "").strip().lower()
     run_case = _run_case(case, ctx)

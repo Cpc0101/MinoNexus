@@ -1,4 +1,3 @@
-"""v2.5 从被动采集样本生成 NavFSM 字段候选（人工审核后合并进 draft）。"""
 from __future__ import annotations
 
 import hashlib
@@ -12,7 +11,6 @@ from mino_nexus.navigation.atlas.nav_fsm_humanize import humanize_pending_list
 from mino_nexus.navigation.atlas.nav_fsm_store import CALIBRATE_MARK
 
 _MIN_EVIDENCE = 1
-# 候选不做「概率置信」自动接受；只按证据次数排序，人工或显式批量接受。
 _AUTO_ACCEPT_MIN = 2.0
 _NOISE_RESOURCES = frozenset(
     {
@@ -160,7 +158,6 @@ def publish_pages_from_captures(
     project_id: str = "",
     updated_by: str = "",
 ) -> dict[str, Any]:
-    """把被动采集合成导航页并写入 nav_fsm。应用逻辑页与候选编译共用这一份页面。"""
     from mino_nexus.navigation.atlas import nav_fsm_store as fsm_store
     from mino_nexus.navigation.atlas import nav_screen_registry as atlas_reg
 
@@ -196,7 +193,6 @@ def publish_pages_from_captures(
 
 
 def _dedupe_for_human_review(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """去掉占位符填充类候选（发布时自动处理），同类同值只留一条。"""
     seen: set[tuple[str, str]] = set()
     out: list[dict[str, Any]] = []
     for row in rows:
@@ -223,7 +219,6 @@ def compile_from_feedback(
     kind: str,
     note: str = "",
 ) -> dict[str, Any]:
-    """失败点反馈 → 定点候选（只写候选包，不进正式库）。"""
     turn = capture.read_turn(app_id, session_id, int(turn_id))
     if not turn:
         raise ValueError("找不到该 turn 的采集样本")
@@ -283,7 +278,6 @@ def compile_from_feedback(
 
 
 def apply_accepted_to_draft(app_id: str) -> dict[str, Any]:
-    """把已 accept 的候选合并进 draft（仍可能含未审字段；不进正式库）。"""
     from mino_nexus.navigation.atlas import nav_fsm_template as tpl
     accepted = cand_store.accepted_candidates(app_id)
     if not accepted:
@@ -315,7 +309,6 @@ def apply_accepted_to_draft(app_id: str) -> dict[str, Any]:
 
 
 def _set_at_path(doc: dict[str, Any], path: str, value: Any) -> bool:
-    """按 `states[0].identify...` 路径写入；目标含 `__CALIBRATE__` 才替换。"""
     cur: Any = doc
     tokens = _path_tokens(path)
     if not tokens:
@@ -432,7 +425,6 @@ def _all_landmarks(sample: dict[str, Any]) -> list[str]:
 
 
 def _chrome_texts(samples: list[dict[str, Any]], *, min_ratio: float = 0.55) -> set[str]:
-    """在多屏反复出现的底栏/顶栏文案，不能用来区分页面。"""
     counts: dict[str, int] = {}
     total = max(1, len(samples))
     for sample in samples:
@@ -484,7 +476,6 @@ def _cluster_non_chrome(landmarks: list[str], chrome: set[str]) -> list[str]:
 
 
 def _is_weak_main_cluster(data: dict[str, Any], chrome: set[str]) -> bool:
-    """底栏 Tab / 全局 chrome 不能单独成页。"""
     primary = str(data.get("primary") or "")
     non_chrome = _cluster_non_chrome(list(data.get("landmarks") or []), chrome)
     if primary in chrome:
@@ -505,7 +496,6 @@ def _safe_state_id(primary: str, used: set[str]) -> str:
 
 
 def build_fsm_from_captures(app_id: str, *, project_id: str = "") -> dict[str, Any] | None:
-    """从采集轨迹归纳「真实页面」；不把每次滑动都连成导航边，登录页单独隔离。"""
     from mino_nexus.navigation.atlas import nav_fsm_template as tpl
 
     from mino_nexus.navigation.atlas.nav_target_scope import resolve_app_target_scope
@@ -728,7 +718,6 @@ def scrub_calibrate_marks(
     resource_re: str = "",
     path: str = "",
 ) -> Any:
-    """递归清除残留 `__CALIBRATE__`（含子串），发布前最后一道门禁。"""
     if isinstance(node, str):
         if CALIBRATE_MARK not in node:
             return node
@@ -764,7 +753,6 @@ def scrub_calibrate_marks(
 
 
 def finalize_for_publish(app_id: str, draft: dict[str, Any]) -> dict[str, Any]:
-    """发布前终态：采集填平 + 强制写入 hierarchy_calibration + 去掉 recover 边占位符。"""
     doc = autofill_draft_from_captures(app_id, draft)
     _, cap_meta = capture.iter_cumulative_turns(app_id, limit_sessions=40, limit_turns=80)
     samples = list(capture.iter_samples(app_id, limit_sessions=5, limit_turns=40))
@@ -818,7 +806,6 @@ def finalize_for_publish(app_id: str, draft: dict[str, Any]) -> dict[str, Any]:
 
 
 def autofill_draft_from_captures(app_id: str, draft: dict[str, Any]) -> dict[str, Any]:
-    """用被动采集样本自动填平草稿里的 `__CALIBRATE__`（v2.5 不再依赖 walkthrough 批次）。"""
     out = dict(draft or {})
     _, cap_meta = capture.iter_cumulative_turns(app_id, limit_sessions=40, limit_turns=800)
     samples = list(capture.iter_samples(app_id, limit_sessions=5, limit_turns=80))
@@ -884,7 +871,6 @@ def autofill_draft_from_captures(app_id: str, draft: dict[str, Any]) -> dict[str
 
 
 def _assign_per_state_landmarks(doc: dict[str, Any], landmarks: list[tuple[str, int]]) -> dict[str, Any]:
-    """模板多屏时按序分配不同界面文字，避免每个节点都是同一条协议文案。"""
     texts: list[str] = []
     for text, _ in landmarks:
         val = str(text or "").strip()
@@ -988,7 +974,6 @@ def _framework_kind_from_state(st: dict[str, Any]) -> str:
 
 
 def ensure_unique_state_ids(doc: dict[str, Any]) -> dict[str, Any]:
-    """保证 states.id 全局唯一；冲突时按 Tab/结构重新分配，并同步边的 from/to。"""
     from mino_nexus.navigation.geometry.nav_layout import sub_page_identity_from_state
     from mino_nexus.navigation.geometry.nav_layout import semantic_page_role
     from mino_nexus.navigation.atlas.nav_synthesis import _slug_semantic_sub, _slug_tab
@@ -1117,7 +1102,6 @@ def merge_synthesized_doc(
     existing: dict[str, Any] | None,
     synthesized: dict[str, Any],
 ) -> dict[str, Any]:
-    """累积合并：新采集追加节点/边；Tab 入口可被新证据整体替换（无页数上限）。"""
     from mino_nexus.navigation.geometry.nav_layout import sub_page_identity_from_state
 
     if not synthesized:
@@ -1143,7 +1127,6 @@ def merge_synthesized_doc(
         out = dict(synthesized)
         out["states"] = states
         out["edges"] = _union_graph_edges(synthesized, existing)
-        # 骨骼合成时把上一代 page.tab_* 一并带过来，会让发布件里存在两个不连通分量。
         out = prune_superseded_tab_states(out) or out
         return ensure_unique_state_ids(out)
 
@@ -1267,7 +1250,6 @@ def prepare_publish(
     promote: bool = False,
     updated_by: str = "",
 ) -> dict[str, Any]:
-    """编译候选 → 自动接受高置信度 → 合并草稿 → 用采集填平 → 可选正式发布。"""
     from mino_nexus.navigation.atlas import nav_fsm_template as tpl
     from mino_nexus.resources import project_store as ps
 

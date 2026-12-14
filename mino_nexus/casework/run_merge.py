@@ -1,4 +1,3 @@
-"""运行快照合并规则。只修改传入文档，不查库、不发布状态。"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -34,12 +33,10 @@ def initial_checkpoint(doc):
                     and not case.get('attempt_id') and not case.get('started_at')
                     for case in doc['cases'])
             and not any(entry.get('mode') == 'bundle' for entry in (doc.get('resource_queue') or {}).values())):
-        # Created in the original request/admission transaction, before any job.
         doc[CHECKPOINT_KEY] = dict(contract=1, generation=0, phase='unstarted', token='', units=[])
 
 
 def merge_write_safety(old: dict | None, new: dict | None) -> dict:
-    # Settled receipts cannot be regressed by a stale run projection; isolation is sticky.
     rank = {"pending": 0, "settled": 1, "isolated": 2, "recovered": 3}
     values = dict((old or {}).get("write_safety") or {})
     for key, value in ((new or {}).get("write_safety") or {}).items():
@@ -48,10 +45,8 @@ def merge_write_safety(old: dict | None, new: dict | None) -> dict:
             identity_fields = ("action_ref", "sn", "node_id", "scout_process_generation", "capability_id", "record_ref", "attempt_id")
             if any(field in previous and field in value and previous[field] != value[field]
                    for field in identity_fields):
-                continue  # Never attach another action's proof to this ledger key.
+                continue
             merged = dict(value)
-            # Stop evidence binds the immutable action, not the age of a task snapshot.
-            # A stale isolated projection must not erase a persisted proof.
             if previous:
                 for field in identity_fields:
                     if field in previous:
@@ -66,7 +61,6 @@ def merge_write_safety(old: dict | None, new: dict | None) -> dict:
 
 
 def merge_receipts(old, new):
-    # Receipt identity is immutable; stale task projections cannot remove or replace it.
     return {**deepcopy((new or {}).get("write_reconciliation") or {}),
             **deepcopy((old or {}).get("write_reconciliation") or {})}
 
@@ -109,7 +103,6 @@ def _restore_frozen_fields(doc: dict, frozen: dict, status: str) -> None:
 
 
 def merge_committed_state(doc: dict, previous) -> None:
-    """终态以持久化版本为准，仍须吸收晚到的写保护和对账回执。"""
     if previous is not None and CHECKPOINT_KEY in previous.payload:
         doc[CHECKPOINT_KEY] = deepcopy(previous.payload[CHECKPOINT_KEY])
     elif previous is not None:

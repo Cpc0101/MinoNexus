@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline check of block menus, scope guards and metrics; compare digest with --legacy-root."""
 from __future__ import annotations
 
 import argparse
@@ -20,7 +19,6 @@ def seed():
     from mino_nexus.models.nav_fsm import NavFsm, NavFsmState
 
     with session_scope() as db:
-        # Replace bootstrap rows only in the verified disposable database.
         db.query(NavFlowBlockCatalog).delete()
         for app, bid, enabled, steps in (
             (GLOBAL_APP_ID, "fb.global.login", 1, ["base"]),

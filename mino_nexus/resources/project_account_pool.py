@@ -1,4 +1,3 @@
-"""项目级号池模板：在 Console 全局模板之上追加本项目模板与字段。"""
 from __future__ import annotations
 
 from typing import Any
@@ -138,7 +137,6 @@ def delete_project_local_template(env_doc: dict, template_id: str) -> dict:
 
 
 def list_templates_for_project(env_doc: dict | None) -> list[dict[str, Any]]:
-    """全局启用模板 + 项目追加字段 + 项目本地模板。"""
     doc = env_doc if isinstance(env_doc, dict) else {}
     local = get_project_pool_local(doc)
     enabled = set(project_enabled_templates(doc))

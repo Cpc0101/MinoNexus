@@ -1,4 +1,3 @@
-"""号池模板状态（facets + 账号参数字段）写回与资源日志审计。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -31,7 +30,6 @@ _WRITABLE_SCALAR_FIELDS = (
     "note",
 )
 
-# 日志和可恢复快照永远不包含凭据值。
 _SNAPSHOT_SCALAR_FIELDS = (
     "env",
     "display_name",
@@ -76,7 +74,6 @@ def log_context_from_run_ctx(ctx: Any, *, source: str, case_id: str = "") -> Fac
 
 
 def _scalar_snapshot(row: dict[str, Any]) -> dict[str, Any]:
-    """返回可审计、可恢复的非凭据快照。"""
     out: dict[str, Any] = {}
     for key in (*_SNAPSHOT_SCALAR_FIELDS, "app_ids", "envs"):
         if key not in row:
@@ -144,7 +141,6 @@ def apply_account_template_state(
     row_patch: dict[str, Any] | None = None,
     log_ctx: FacetLogContext | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """写回号池账号模板状态；有变更时追加 resource_allocation_logs。"""
     pid = str(project_id or "").strip()
     aid = str(account_id or "").strip()
     if not pid or not aid:
@@ -317,7 +313,6 @@ def restore_account_from_allocation_log(project_id: str, log_id: int) -> tuple[d
 
 
 def resolve_task_project_id(task_id: str) -> tuple[str, str, str]:
-    """返回 (project_id, app_id, error)。"""
     from mino_nexus.contract import runs as run_store
 
     tid = str(task_id or "").strip()

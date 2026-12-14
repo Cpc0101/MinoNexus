@@ -1,4 +1,3 @@
-"""Source-order attention windows; blocked cases never disappear from coverage."""
 from copy import deepcopy
 
 

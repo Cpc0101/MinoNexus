@@ -1,4 +1,3 @@
-"""Local-only HTTP, SQL persistence and MCP catalog smoke checks."""
 import os
 from pathlib import Path
 import sys

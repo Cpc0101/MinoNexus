@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Pass authenticated synthetic Scout receipts through the real Nexus reconciliation loop."""
 import os
 import json
 from pathlib import Path

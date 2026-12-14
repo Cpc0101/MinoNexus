@@ -183,7 +183,6 @@ def history(project_id, source_id, *, limit=50, offset=0):
 
 
 def _canonical_source(source):
-    """Derive the Agent-visible source identity without trusting Agent input."""
     config = source.configuration or {}
     if source.kind == "file":
         reference = str(config.get("path") or "")
@@ -212,7 +211,6 @@ def _canonical_source(source):
 
 
 def _resolve_successful_read(db, read_id, owner_user_id):
-    """Resolve a successful read against one caller-owned transaction."""
     read_id = str(read_id or "").strip()
     owner = str(owner_user_id or "").strip()
     if not read_id or not owner:
@@ -283,11 +281,6 @@ def _resolve_successful_read(db, read_id, owner_user_id):
 
 
 def resolve_successful_read(read_id, owner_user_id, *, db=None):
-    """Return the authoritative source snapshot bound to one successful read.
-
-    Callers that already hold a write transaction pass ``db`` so source
-    validation and workflow creation observe the same generation.
-    """
     if db is not None:
         return _resolve_successful_read(db, read_id, owner_user_id)
     with session_scope() as own_db:

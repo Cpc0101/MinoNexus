@@ -1,4 +1,3 @@
-"""Agent execution state and ordered, append-only activity references."""
 from sqlalchemy import Column, Integer, String, UniqueConstraint
 from sqlalchemy.types import JSON
 from mino_nexus.core.database import Base

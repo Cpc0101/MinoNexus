@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Execution hardening smoke: disposable Nexus database, no device dispatch."""
 from copy import deepcopy
 import ast
 import json
@@ -93,7 +92,6 @@ def main():
         statistics=task_report(partial_doc)['formal']
         check('partial failures never inflate pass rate to 100 percent',lambda:assert_true(statistics['pass_rate']==50
             and statistics['fully_judged']==1 and statistics['judged']==2))
-        # Approved corrections are never top-k filtered; pending revisions are not authority.
         from mino_nexus.models.knowledge_revision import KnowledgeRevision
         from mino_nexus.casework.execution_contracts import freeze_contracts
         with session_scope() as db:
@@ -118,12 +116,10 @@ def main():
         check('latest approved correction frozen; pending memory excluded',lambda:assert_true(refs==['approved-correction']))
         forged=deepcopy(frozen['cases'][0]['execution_contract']);forged['knowledge']['items'][0]['content']='fabricated'
         check('knowledge content hash rejects mutation',lambda:reject(lambda:P.validate_case_execution_contract(forged),'knowledge_hash_mismatch'))
-        # A future admission reopens a previous passing target before an outcome exists.
         retry=attach_plan(task('retry',sn='offline-phone'), plan);retry['cases'][0]['status']='pending'
         register_task('fixture-owner',retry)
         with session_scope() as db: pending=deepcopy(db.get(AgentWorkflow,('fixture-owner','fixture-workflow')).state)
         check('new admission immediately reopens completion',lambda: assert_true(not coverage(pending)['testing_closed']))
-        # Deferral cannot close 80 unexecuted cases and retains the entire batch queue.
         large=transition(None,'init','large',{'target_matrix': [{'case_ids': [f'C{i:02}' for i in range(80)], 'app_id':'fixture-app', 'platform':'android', 'environment':'test', 'surface':'', 'build':''}], 'scope':'80 synthetic cases','source_read_id':'fixture-read','source':{'kind':'file','reference':'offline'},'expected_units':[f'C{i:02}' for i in range(80)]},AT)[0]
         large,_=transition(large,'start','large',{'attempt_id':'defer','unit':'C00','stage':'analysis','action':'Investigate'},AT)
         reject(lambda:transition(large,'finish','large',{'attempt_id':'defer','outcome':'deferred'},AT))
@@ -134,7 +130,6 @@ def main():
             check(kind+' remains actionable',lambda sample=sample,action=action: assert_true(coverage(sample)['next_actions'][0]['action']==action))
         matrix=[{'case_ids':['C1'],'app_id':'fixture-app','platform':'android','environment':'test','surface':'','build':''}]
         check('invalid matrix shape',lambda:reject(lambda:transition(None,'init','invalid',{'scope':'invalid','source_read_id':'x','source':{'kind':'file','reference':'x'},'expected_units':['C1'],'target_matrix':[{'case_ids':[{}]}]},AT)))
-        # Source reads must bind an immutable original, not the mutable ProjectCase.
         from mino_nexus.models.case_source import CaseSource,CaseSourceRead,CaseSourceRow
         from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
         with session_scope() as db:
@@ -162,18 +157,15 @@ def main():
                     assert exc.reason_code=='case_not_in_selection_scope',exc.reason_code
                 else: raise AssertionError('missing rejection: case_not_in_selection_scope')
             check('expanded scope rejects out-of-range B',out_of_selection)
-        # Atomic persistence: a rejected target may not leave a live run awaiting recovery.
         invalid=task('invalid-admission');invalid['cases'][0]['execution_contract']['target']['environment']='other'
         invalid['cases'][0]['execution_contract']['verification_plan'] = state['verification_plans']['C1']
         with patch('mino_nexus.resources.device_admission.admit_in_transaction',return_value=None):
             reject(lambda:run_store._upsert_run(invalid),'workflow_target_scope_mismatch')
             with execution_user('fixture-owner'): assert run_store.get('invalid-admission') is None
         checks.append({'scenario':'atomic run/workflow admission rollback','status':'passed'})
-        # Real service projection uses identical reduction for get and finish.
         with patch('mino_nexus.casework.run_store.get',side_effect=lambda tid:{'pass-task':pass_task,'fail-task':fail_task,'retry':retry}.get(tid)):
             view=agent_workflow.operate('fixture-owner','fixture-workflow','get',{})
             check('workflow service cannot project mixed outcomes as complete',lambda: assert_true(not view['coverage']['all_verified']))
-        # Dispatch fields and scope second pass are wired through production AST, not just helper APIs.
         from mino_nexus.api.rCaseRunner import RunRequest
         assert RunRequest(app_id='fixture-app',expected_build='2.0').expected_build=='2.0'
         for file in ('loop/scout_record_tasks.py','loop/script_dispatch.py'):
@@ -186,7 +178,6 @@ def main():
         expansion=[n.lineno for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='expand_script_targets']
         assert scopes and max(scopes)>max(expansion)
         checks.append({'scenario':'runner rechecks scope after script expansion (AST wiring)','status':'passed'})
-        # malformed containers must fail deterministically, never incidental TypeError.
         malformed=deepcopy(pass_task['cases'][0]['execution_contract']);malformed['knowledge']['required_refs']=[{}]
         check('protocol rejects malformed knowledge',lambda:reject(lambda:P.validate_case_execution_contract(malformed),'knowledge_invalid'))
         if '--scout-fixtures' in sys.argv:

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Isolated scheduler checks: cross-device FIFO and all-or-nothing account slots."""
 import os
 from pathlib import Path
 import sys
@@ -71,7 +70,6 @@ def main():
                                 rid, slot, request["attempt_id"])
                     seen.append((rid, case["execution_unit_id"]))
                     if rid == "old":
-                        # Losing the Nexus worker after commit must resume the exact allocation.
                         with run_store._LOCK:
                             run_store._LIVE.pop(rid, None)
                         with execution_resources.admission(doc, case, project_id=project,
@@ -104,7 +102,6 @@ def main():
             old = run_store.put(make_doc("old", "A", {"buyer": "buyer", "seller": "seller"}))
             newer = run_store.put(make_doc("new", "B", {"buyer": "buyer"}))
             newest = run_store.put(make_doc("newest", "C", {"buyer": "buyer"}))
-            # Rebuild the scheduler view from durable rows, not admission's in-memory docs.
             with run_store._LOCK:
                 for item in (old, newer, newest):
                     run_store._LIVE.pop(item["run_id"], None)
@@ -292,7 +289,6 @@ def main():
                 assert waiting["blockers"] == [{"kind": "account_slot", "slot": "seller", "reason_code": "account_occupied"}]
                 with session_scope() as db:
                     assert db.get(DeviceReservation, "device:A") is None and not db.get(PoolAccount, "buyer").lease
-                # One free identity satisfies both filters, but cannot fill both slots.
                 with session_scope() as db:
                     db.get(PoolAccount, "buyer").locked = 1
                 assert pool_account_store.clear_leases_for_run(project, "seller-stays-busy") == 1
@@ -306,8 +302,6 @@ def main():
                 waiter.join(8)
             assert not failures and not waiter.is_alive(), failures
             print("PASS: facet-only buyer/seller wait without partial holds, never share one identity, and recover one complete matching")
-
-
 
 
 if __name__ == "__main__":

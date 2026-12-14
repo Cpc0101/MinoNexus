@@ -1,4 +1,3 @@
-"""Login business steps, invoked by the login flow; never registered as capabilities."""
 from typing import Any
 import time
 from mino_nexus.core.schemas import PlanEvent, EventResult

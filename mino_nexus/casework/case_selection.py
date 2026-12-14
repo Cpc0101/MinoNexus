@@ -1,4 +1,3 @@
-"""Pure execution selection for case-library tag filters."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -15,7 +14,6 @@ def select_cases_by_tags(
     start_index: int = 0,
     source_revision: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Apply include-any/exclude-any filters, then freeze the resulting plan."""
     candidates = [case for case in cases if isinstance(case, dict)]
     includes = normalize_case_tags(include_tags)
     excludes = normalize_case_tags(exclude_tags)

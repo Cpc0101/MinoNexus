@@ -1,4 +1,3 @@
-"""从真实发布清单生成跨机器安装命令。"""
 from __future__ import annotations
 
 import shlex
@@ -60,7 +59,6 @@ def install_commands(release: dict, *, token: str, nexus_url: str) -> dict[str, 
 
 
 def uninstall_commands() -> dict[str, str]:
-    """返回各系统本机卸载命令；服务端只解绑，不执行客户端命令。"""
     return {
         "darwin": (
             'uid=$(id -u); launchctl bootout "gui/${uid}/com.mino.scout" >/dev/null 2>&1 || true; '
@@ -84,7 +82,6 @@ def uninstall_commands() -> dict[str, str]:
 
 
 def development_installation(token: str) -> dict:
-    """Source development pairs locally; never invokes a production installer."""
     from pathlib import Path
     import platform
     import sys

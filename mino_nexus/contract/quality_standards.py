@@ -1,4 +1,3 @@
-"""Executable, user-editable tailoring profiles; not a claim of standards conformance."""
 from copy import deepcopy
 import json
 from mino_nexus.core.stable_digest import digest

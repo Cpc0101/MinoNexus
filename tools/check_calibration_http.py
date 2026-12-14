@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable HTTP/SQL calibration wiring with synthetic Scout evidence."""
 from pathlib import Path
 import os
 import sys
@@ -97,8 +96,6 @@ def main():
                     execution_receipts={}, observed_dispositions={}, calibration_dependencies={})
                 destination, _ = transition(destination, 'start', 'destination', dict(
                     unit='C1', attempt_id='active-fixture', stage='authoring', action='inspect', evidence=['obs-fixture']), AT)
-                # Several rows plus a running attempt exercise stable section cursors:
-                # elapsed metrics change between reads but calibration rows do not.
                 from mino_nexus.contract.workflow_calibration import update
                 for index in range(3):
                     update(destination, dict(raw, calibration_id='local-' + str(index), request_id='local-' + str(index)), AT)
@@ -126,7 +123,6 @@ def main():
             assert adopted['reuse_origin']['workflow_id'] == 'fixture-workflow'
             assert client.post(destination_path + '/calibration-reuse',json={'reuse':reuse}).status_code == 200
             assert client.post(destination_path + '/calibration-reuse',json={'reuse':dict(reuse,source_ref='wrong')}).status_code == 422
-            # A source receipt cannot verify the imported record in another workflow.
             assert client.post(destination_path + '/calibration',json={'calibration':dict(raw,
                 calibration_id='imported',request_id='verify-imported',expected_revision=1,status='verified',
                 receipt_id=receipt,evidence=[receipt])}).status_code == 422
@@ -156,8 +152,6 @@ def main():
             locals = client.get(destination_path,params={'section':'calibrations','limit':100}).json()['data']['items']
             assert all(c['revalidation_reason'] == 'dependency_changed' for c in locals)
             assert client.post(path+'/calibration-change',json={'change':dict(dependency_change,request_id='stale')}).status_code == 422
-            # Approved exceptions have an authenticated human review and expiry,
-            # but do not modify the current source or formal test verdict.
             exception = dict(raw,calibration_id='exception',request_id='exception-1',kind='approved_exception',mapping={},dependencies=[])
             assert client.post(path+'/calibration',json={'calibration':exception}).status_code == 200
             approval = dict(calibration_id='exception',request_id='approval-1',expected_revision=1,decision='approve_exception',
@@ -188,8 +182,6 @@ def main():
             rows=client.get(path,params={'section':'calibrations','limit':100}).json()['data']['items']
             assert rows[-1]['revalidation_reason']=='dependency_changed' and not rows[-1]['applicable']
             assert client.post(path+'/calibration',json={'calibration':dict(verified_design,request_id='design-3',expected_revision=2)}).status_code==422
-            # An expired approval is never reusable, and retained sample history
-            # cannot mutate the formal source or verdict.
             from mino_nexus.contract.workflow_calibration import project
             with session_scope() as db:
                 saved = deepcopy(db.get(AgentWorkflow,('fixture-owner','fixture-workflow')).state)

@@ -1,4 +1,3 @@
-"""User-owned Agent progress, independent of Scout execution verdicts."""
 from sqlalchemy import Column, Integer, String
 from sqlalchemy.types import JSON
 from mino_nexus.core.database import Base

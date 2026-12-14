@@ -1,8 +1,3 @@
-"""短信验证码请求按钮：只认布局，不猜 App 固定文案。
-
-安卓：宽 EditText + 同行发送钮（`android.widget.*`）。
-Web：走 `ui_dom` 的 DOM 输入框 + 同一套几何；禁止用 EditText 规则匹配 DOM。
-"""
 from __future__ import annotations
 
 import re
@@ -39,7 +34,6 @@ def _phone_digits_in_node(node: dict[str, Any]) -> bool:
 
 
 def find_phone_field(nodes: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """当前屏最像手机号输入框的 EditText（宽、可含 11 位数字）。"""
     pool = [n for n in (nodes or []) if isinstance(n, dict)]
     if not pool:
         return None
@@ -101,7 +95,6 @@ def _action_right_of_phone(action: dict[str, Any], phone: dict[str, Any]) -> boo
 
 
 def find_android_email_field(nodes: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """安卓：最像邮箱输入框的 EditText（含 @ 或 email/邮箱 提示）。"""
     pool = [n for n in (nodes or []) if isinstance(n, dict)]
     if not pool:
         return None
@@ -147,7 +140,6 @@ def android_email_field_filled(nodes: list[dict[str, Any]]) -> bool:
 
 
 def find_email_field(nodes: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """兼容旧调用：默认安卓 EditText 规则。"""
     return find_android_email_field(nodes)
 
 
@@ -159,7 +151,6 @@ def find_send_code_button(
     nodes: list[dict[str, Any]],
     phone: dict[str, Any],
 ) -> Optional[dict[str, Any]]:
-    """输入框同行、偏右的可点短文案控件（手机号或邮箱框作锚点）。"""
     pool = [n for n in (nodes or []) if isinstance(n, dict)]
     if not pool or phone is None:
         return None
@@ -192,7 +183,6 @@ def _find_send_button_below_or_inline(
     sw: int,
     sh: int,
 ) -> Optional[dict[str, Any]]:
-    """同行几何未命中：发送钮在输入框下方一行或嵌在同一容器右侧。"""
     pb = _bounds(phone)
     pcx, pcy = _center(pb)
     best: tuple[int, dict[str, Any]] | None = None

@@ -1,4 +1,3 @@
-"""Explicit partial formal reruns preserve a frozen full-run lineage."""
 from copy import deepcopy
 from mino_nexus.contract.quality import digest
 from mino_nexus.contract.workflow_results import terminal_decision, target_matches

@@ -1,4 +1,3 @@
-"""助手工具：从 prompts/assistant/tools 读取，进程内调用现有路由。"""
 from __future__ import annotations
 
 import json
@@ -33,18 +32,12 @@ def assert_no_delete(spec: dict[str, Any]) -> None:
     method, _, path = route.partition(" ")
     if method.upper() != "DELETE" and "/delete" not in path.lower():
         return
-    # 对话助手不暴露删除。仅 MCP 的删除工具留给外部 agent，并要求调用前向用户确认。
     if list(spec.get("surfaces") or []) == ["mcp"]:
         return
     raise ValueError(f"删除类接口不能进助手工具表：{route}")
 
 
 def _tool_routes(spec: dict[str, Any]) -> list[tuple[str, str]]:
-    """工具可以实际访问的全部路由。
-
-    少量工具会根据参数选择后端路由；授权与写白名单必须按同一份路由表判断，
-    不能只登记默认路由，否则合法调用会被助手 token 拦截。
-    """
     route = str(spec.get("route") or "")
     method, _, path = route.partition(" ")
     routes = [(method.upper(), path)]
@@ -134,12 +127,6 @@ def tool_by_function_name(name: str) -> dict[str, Any] | None:
 
 
 def route_allowed(method: str, path: str) -> bool:
-    """助手 token 和 MCP token 只能打工具表里的路由，以及 MCP 端点本身。
-
-    转给 Scout 的统一入口 `/forward/*` 也放行：它不新增能力，只是把
-    `capability_id` 原样交给节点，能力判定在 Scout 侧。删除路由同样必须
-    在工具表中精确登记；业务路由继续按当前登录用户做资源权限校验。
-    """
     method = method.upper()
     path = path.split("?", 1)[0]
     if method == "POST" and path == "/mcp":
@@ -230,14 +217,12 @@ def _visible_devices(user_id: str) -> list[dict[str, Any]]:
         node_id = str(device.get("node_id") or device.get("current_scout_id") or "")
         node = get_registry().get_node(node_id)
         snapshot = node.brief() if node else (get_node(node_id) or {})
-        # 实体手机不归节点账号所有：插在哪台 Scout 上就对该用户可见。
         if is_physical_platform(device.get("platform"), device.get("device_kind")) or node_visible(snapshot, sess):
             rows.append(device)
     return rows
 
 
 def _resolve_one(resolver: str, value: str, *, user_id: str = "", scope: dict[str, Any] | None = None) -> tuple[str, str, list[str], bool]:
-    """返回 (id, label, 候选名)。多个候选时 id 为空。"""
     text = str(value or "").strip()
     scope = scope or {}
     if not text or resolver == "":
@@ -268,9 +253,6 @@ def _resolve_one(resolver: str, value: str, *, user_id: str = "", scope: dict[st
                         "alias": channel.get("alias"), "label": channel.get("label"), "app_identifier": channel.get("app_identifier")}
                        for channel in ps.project_env(pid).get("channels") or []]
         if scope.get("app_id"):
-            # 应用上下文下先限定到该应用自己的渠道，再匹配名称。
-            # 否则通用名称 web 会先命中项目全局 channel，但它不是可执行的
-            # web.app_<APP> 渠道，后续 device_list/debug_case 会把设备全部过滤掉。
             valid = {row["id"] for row in channel_candidates(scope, user_id, require_available=False)["items"]}
             definitions = [row for row in definitions if row["id"] in valid]
         explicit = _match_name(definitions, text, "id", "name", "alias", "label", "app_identifier")
@@ -325,7 +307,6 @@ _GENERIC_DEVICE = frozenset({"默认设备", "默认", "设备", "那台", "这�
 
 
 def resolve_args(spec: dict[str, Any], args: dict[str, Any], *, user_id: str = "") -> tuple[dict[str, Any], str, list[str], list[str]]:
-    """解析本次调用参数。返回 args, ask, options, 名称解析说明。"""
     notes: list[str] = []
     out = dict(args or {})
     pooled = spec.get("id") == "case.run" and bool(out.get("pool_tags"))
@@ -334,7 +315,6 @@ def resolve_args(spec: dict[str, Any], args: dict[str, Any], *, user_id: str = "
     from mino_nexus.resources.project_store import list_projects
     projects = list_projects() if out.get("project_id") or out.get("app_id") else []
     apps = [(p, a) for p in projects for a in p.get("apps") or []]
-    # Exact typed references are repaired before name matching, never fuzzy-selected.
     raw_project = str(out.get("project_id") or "")
     misplaced = [(p, a) for p, a in apps if str(a.get("id")) == raw_project]
     if len(misplaced) == 1 and not any(str(p.get("id")) == raw_project for p in projects):
@@ -438,7 +418,6 @@ async def _asgi_request_async(method: str, url: str, rest: dict[str, Any], heade
 
 
 def _asgi_request(method: str, url: str, rest: dict[str, Any], headers: dict[str, str], timeout: float = 60) -> "httpx.Response":
-    """In-process transport always uses Nexus's event loop, including for Scout sockets."""
     from mino_nexus.core.async_util import run_sync
 
     return run_sync(_asgi_request_async(method, url, rest, headers, timeout), timeout=timeout)
@@ -461,12 +440,8 @@ def run_tool(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, profil
 
     if (spec.get("id") == "agent.workflow.execution" and isinstance(args, dict)
             and isinstance(args.get("execution"), dict) and args["execution"].get("action") == "query"):
-        # Queries always return a fresh snapshot, including on paused boards;
-        # they must not consume or replay a mutation receipt.
         spec = {**spec, "risk": "read"}
     if isinstance(args, dict) and "agent_task_id" in args:
-        # The binding is a Nexus-side context flag. Never forward it to Scout or
-        # to tool routes that declare extra="forbid".
         args = {key: value for key, value in args.items() if key != "agent_task_id"}
     with execution_user(user_id):
         from mino_nexus.assistant.agent_task_runtime import tracked_tool
@@ -497,8 +472,6 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
     exchange = _tool_exchange(spec, args, user_id=user_id, profile=profile, surface=surface, target=target)
     prepared = _begin_tool(exchange)
     if isinstance(prepared, ToolOutcome):
-        # A previous uncertain mutation is deliberately surfaced as 503, never
-        # certify it as unstarted simply because this invocation did not send.
         if not prepared.ok and prepared.status < 500:
             prepared.operation_started = False
         return prepared
@@ -510,7 +483,6 @@ def _run_tool_owned(spec: dict[str, Any], args: dict[str, Any], *, user_id: str,
 
 
 async def run_wait_tool(spec, args, *, user_id):
-    """Suspend only the read transport; reuse the ordinary tool preparation and result."""
     import asyncio
     from mino_nexus.assistant.agent_task_runtime import tracked_tool_async
     from mino_nexus.platform.identity import execution_user
@@ -574,12 +546,10 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
     if spec.get("id") == "plugin.install" and surface != "mcp":
         return ToolOutcome(ok=False, summary="插件安装/更新仅支持 MCP 入口；请在 Workbench 下载中心操作。", tool_id=str(spec.get("id") or ""))
     if spec.get("id") == "im.send" and surface == "mcp" and not args.get("client_request_id"):
-        # Carry the same MCP request namespace into the delivery ledger.
         scope = str(context.get("assistant_mutation_scope") or "")
         if scope:
             args["client_request_id"] = scope[:160]
     if spec.get("id") == "plugin.install" and surface == "mcp" and not args.get("operation_id"):
-        # 安装任务在 Scout 侧也按 operation_id 幂等；用稳定 scope 派生，避免超时重试重复安装。
         import hashlib
         scope = str(context.get("assistant_mutation_scope") or "")
         if scope:
@@ -609,7 +579,7 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
             if not target_problem:
                 target = canonical_target
         except (KeyError, ValueError):
-            pass  # Normal argument resolution returns the concrete target failure.
+            pass
     for key in ("project_id", "app_id", "env_surface", "env_profile", "module", "modules", "ordinal", "topic_id"):
         if key in props and target and target.get(key):
             args[key] = target[key]
@@ -617,7 +587,6 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
         args, ask, options, notes = resolve_args(spec, args, user_id=user_id)
     except (ValueError, KeyError) as exc:
         return ToolOutcome(ok=False, summary=str(exc) if isinstance(exc, ValueError) else "目标不存在或已经变化，请重新选择。", tool_id=str(spec.get("id") or ""), args=args)
-    # CLI 属于本人节点的外部服务，不引入不相关的 Mino 项目选择；群启用/写权限已在上方检查。
     if isinstance(group, dict) and spec.get('id') not in {'cli.query', 'cli.execute'}:
         pid = args.get("project_id")
         if args.get("app_id"):
@@ -722,12 +691,10 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
         url = url.replace("{" + name + "}", str(args.get(name)))
     rest = {k: v for k, v in args.items() if k not in names and k not in ("project_id", "module", "modules", "ordinal", "scope", "scope_revision", "all_cases", "intent") and v not in (None, "")}
     if str(spec.get("id") or "").startswith(("agent.workflow.", "agent.task.")):
-        # These schemas own project/scope fields; legacy case selection must not remove them.
         rest = {key: value for key, value in args.items() if key in props and key not in names and value not in (None, "")}
     if spec.get('id') in {'cli.query', 'cli.execute'}:
         rest = {key: value for key, value in rest.items() if key in props}
     if spec.get('id') == 'case.api':
-        # 这个工具把 project_id 放在 body 里，而不是路径参数。
         rest = {key: value for key, value in args.items() if key in props and value not in (None, '')}
     if str(spec.get("id") or "").startswith("fabric."):
         rest = {key: value for key, value in args.items() if key in props and key not in names and value not in (None, "")}
@@ -764,7 +731,7 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
             request_digest = invocation_digest
             digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         else:
-            digest = invocation_digest  # Preserve receipts created by legacy/stateless clients.
+            digest = invocation_digest
         receipt_key = "tool:" + digest
         receipt_token = receipts.acquire(receipt_key, kind="tool", lease_seconds=3600, request_digest=request_digest)
         if not receipt_token:
@@ -893,15 +860,6 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
     )
 
 
-# ---------------- 转给 Scout 的统一入口 ----------------
-# 这一节只管「把一次 capability 调用交给节点执行」。它不替代工具表：
-# 工具表里那些 Nexus 自己的业务能力（case./task./project./session./resource./
-# logic./scout./app./repo.）仍然照原样走 run_tool。
-#
-# 为什么单独一处：这些调用 Nexus 不解释参数、不做能力白名单——Scout 不认识
-# 就自己回 FAIL，Nexus 原样透出。以前散在 node_plugin_call / rRuntime /
-# 各个调用方里，每个地方各自维护一份允许列表，加一条 Scout 能力要改三处。
-
 _FORWARD_PATH_CALL = "/forward/call"
 _FORWARD_PATH_RESOLVE = "/forward/resolve"
 _FORWARD_PATHS = frozenset({_FORWARD_PATH_CALL, _FORWARD_PATH_RESOLVE})
@@ -919,10 +877,6 @@ def forward_call(
     selected_impl: dict[str, Any] | None = None,
     user_id: str = "",
 ) -> ToolOutcome:
-    """把一次 capability 调用交给节点执行，取回 Scout 的原始结果。
-
-    不校验 `capability_id`：Scout 不认识就自己回 FAIL，这里原样透出它的 error。
-    """
     from mino_nexus.resources import node_forward
 
     cap = str(capability_id or "").strip()
@@ -940,9 +894,6 @@ def forward_call(
         "selected_impl": dict(selected_impl or {}),
     }
     try:
-        # 直接走转发核心，不再进程内互调 `/forward/call`：
-        # Nest 一个 ASGI 请求会在新的事件循环里等 Scout 回执，而回执只唤醒主循环，
-        # 于是每次都要空等到 timeout 才拿到（实测 5ms 的结果等 50s~150s）。
         data = node_forward.forward_sync(
             capability_id=cap,
             params=dict(params or {}),
@@ -968,7 +919,6 @@ def forward_call(
 
 
 def forward_resolve(*, sn: str = "", node_id: str = "", user_id: str = "") -> ToolOutcome:
-    """只查目标落在哪个节点、是否在线，不执行。"""
     from mino_nexus.resources import node_forward
 
     started = time.time()
@@ -983,7 +933,6 @@ def forward_resolve(*, sn: str = "", node_id: str = "", user_id: str = "") -> To
 
 
 def forward_tool_specs() -> list[dict[str, Any]]:
-    """两个转发工具的 MCP 规格。与工具表合并后一起出现在 tools/list。"""
     return [
         {
             "name": "nexus_forward",
@@ -1038,7 +987,6 @@ def forward_tool_specs() -> list[dict[str, Any]]:
 
 
 def call_forward_tool(name: str, args: dict[str, Any], *, user_id: str) -> ToolOutcome:
-    """MCP tools/call 落到转发工具时的执行入口。"""
     if name == "nexus_resolve":
         return forward_resolve(sn=str(args.get("sn") or ""), node_id=str(args.get("node_id") or ""),
                                user_id=user_id)

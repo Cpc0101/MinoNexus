@@ -1,4 +1,3 @@
-"""Locator-chain strategies. One interface; android / web / mac / win each implement it."""
 from __future__ import annotations
 
 from typing import Any, Protocol
@@ -48,7 +47,6 @@ def _usable(nodes: list[dict[str, Any]] | None, capability_id: str) -> list[dict
         if not isinstance(node, dict):
             continue
         if node.get("cross_origin") and not node.get("frame_selectors"):
-            # 跨源 iframe 节点必须带 frame 链，否则坐标/选择器会落到错误的文档树
             continue
         if node.get("enabled") is False:
             continue
@@ -377,7 +375,6 @@ class WebLocator:
 
 
 class _TreeLocator:
-    """AX / UIA 结构链：稳定 id → 标题/名称 → 角色。空树 miss，不跳过成看图平台。"""
     structural = True
     id_key: str
     id_aliases: tuple[str, ...]
@@ -503,11 +500,6 @@ _NATIVE = (_ANDROID, _WEB, _MAC, _WIN)
 
 
 class SharedLocator:
-    """Compile-time / unspecified platform: keep structural keys of all four platforms.
-
-    Runtime always has ctx.platform. Shared only fills the chain when the row is
-    a cross-platform block (privacy, login) compiled before a device is bound.
-    """
     name = ""
     structural = True
     key_order = _ANDROID.key_order + tuple(
@@ -682,8 +674,6 @@ def _ingest_control(platform: LocatorPlatform, steps, seen, control):
         for step in platform.parse_value(raw, source="control"):
             _add(steps, seen, key=step.key, value=step.value, source=step.source, role=step.role,
                  allowed=platform.key_order)
-    # Visible copy is already a locator. resource_id / typed spec are higher-priority
-    # keys, not a prerequisite — Flutter / 自绘 / 未采集 id 时链上的文案和角色仍可用。
     label = str(control.get("target_desc") or (locator or {}).get("vlm_text") or "").strip()
     if label and not _coord_text(label):
         key = _label_key(platform)

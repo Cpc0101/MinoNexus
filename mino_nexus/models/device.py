@@ -6,7 +6,6 @@ from mino_nexus.core.database import Base
 
 
 class Device(Base):
-    """设备身份。连通性权威在 Scout 心跳，channels/status 只是缓存。"""
 
     __tablename__ = "m_device"
 

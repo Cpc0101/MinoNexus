@@ -1,4 +1,3 @@
-"""Session Event Log：append-only 会话轨迹 API。"""
 from __future__ import annotations
 
 import json
@@ -41,7 +40,6 @@ _screenshot_hash: contextvars.ContextVar[str] = contextvars.ContextVar(
 
 
 def set_screenshot_hash(value: str) -> None:
-    """本回合决策图的文件哈希。llm/request 只记这个，不重复存图。"""
     _screenshot_hash.set(str(value or ""))
 
 
@@ -129,7 +127,6 @@ class SessionWriter:
         self._latest_error: dict[str, Any] | None = None
 
     def require_persisted(self) -> None:
-        """同一 attempt 的持久化失败保持阻断，不能靠后续写成功自动解锁。"""
         if self._store_failure or not self._meta_persisted or self._last_persisted_seq < 1:
             raise SessionPersistenceError(self._store_failure or "session_start_missing")
 
@@ -163,7 +160,6 @@ class SessionWriter:
         body = _sanitize_payload(payload or {})
         event_turn = self._turn if turn is None else max(0, int(turn))
         event_phase = self._phase if phase is None else str(phase)
-        # 失败路径强制带 A/B/C：任何 blocked/skipped/fail 事件只补字段，不改业务状态。
         failure_like = evt_type in ("guard/block", "contract/blocked", "check/blocked",
                                    "orchestrator/blocked", "progress/stop") or str(
             body.get("status") or ""
@@ -183,9 +179,6 @@ class SessionWriter:
             self._tool_ms += int(body.get("elapsed_ms") or 0)
         elif evt_type == "guard/block":
             self._guard_blocks += 1
-        # 同一个动作会被写成多条事件（tool/call + device/action + tool/result +
-        # stream/emit + review/dispatched），Workbench 时间线上看起来像「同一步做了两次」。
-        # 真正的重复是逐字节相同的：同类型 + 同 payload 在 5 秒内只留第一条。
         dedupe_key = (evt_type, json.dumps(body, sort_keys=True, ensure_ascii=False))
         if getattr(self, "_last_event_key", None) == dedupe_key and (
                 time.time() - float(getattr(self, "_last_event_at", 0) or 0)) <= 5.0:
@@ -356,7 +349,6 @@ def force_close_session(
     summary: str = "",
     step_count: int = 0,
 ) -> bool:
-    """取消 / 断连 / 批次结束时关闭仍 running 的 session。"""
     sid = str(session_id or "").strip()
     if not sid:
         return False
@@ -426,7 +418,6 @@ def bind_writer(writer: SessionWriter) -> Iterator[SessionWriter]:
 
 
 def mirror_stream_event(data: dict[str, Any]) -> int:
-    """双写 Studio emit 载荷到 stream/emit。"""
     writer = active_writer()
     if writer is None:
         return 0
@@ -509,7 +500,6 @@ def summarize_messages(messages: list | None) -> list[dict[str, Any]]:
 def append_llm_request(*, job_id: str, messages: list | None,
                        prompt_version: int | None = None,
                        prompt_sha: str | None = None) -> int:
-    """事件只记调用方已知的事实；不反查 prompt 仓库（records 不依赖 ai）。"""
     writer = active_writer()
     if writer is None:
         return 0

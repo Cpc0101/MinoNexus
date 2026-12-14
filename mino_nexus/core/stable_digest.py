@@ -1,4 +1,3 @@
-"""稳定的时间戳与内容摘要：多处共用，不依赖业务。"""
 from __future__ import annotations
 
 import hashlib

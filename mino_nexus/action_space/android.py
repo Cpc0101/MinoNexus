@@ -1,4 +1,3 @@
-"""安卓载荷把 point_policy 交给 Scout。coordinate 禁止锚点和吸附，node 禁止坐标兜底。"""
 from __future__ import annotations
 
 from typing import Any

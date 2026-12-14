@@ -1,4 +1,3 @@
-"""V5 运行时模式：进入执行期后控件注册表只读，避免边跑边改配置。"""
 from __future__ import annotations
 
 from contextvars import ContextVar

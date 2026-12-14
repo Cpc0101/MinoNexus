@@ -1,4 +1,3 @@
-"""已落库程序图的预览行：纯格式化，不调模型。"""
 from __future__ import annotations
 
 from typing import Any
@@ -62,11 +61,7 @@ def _format_block_line(item: dict[str, Any], *, case_step: int) -> str:
     return f"{int(case_step)}. × {clause}（{reason}）"[:240]
 
 
-
-
-
 def preview_lines_from_plans(spk: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """只读已经落库的程序图，不调用模型。"""
     steps_parsed: list[str] = []
     expected_parsed: list[str] = []
 

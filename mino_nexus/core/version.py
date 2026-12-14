@@ -1,4 +1,3 @@
-"""仓库内 VERSION 文件：只读一次，供 HTTP 与 Scout 握手共用。"""
 from __future__ import annotations
 
 from pathlib import Path

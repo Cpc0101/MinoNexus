@@ -1,10 +1,8 @@
-"""各 job 运行时槽值组装（Python 生产者）。"""
 from __future__ import annotations
 
 import json
 from typing import Any
 
-# agent-decide 未租号时的缺省指引：避免模型直接 signal_ask_human 跳过 lease_account。
 _EMPTY_ACCOUNTS_JSON: dict[str, Any] = {
     "leased": False,
     "hint": "需要账号时先 lease_account；租号失败再 signal_ask_human",
@@ -39,7 +37,6 @@ def assemble_agent_decide_slots(
     image_mime: str = "image/png",
     phase: str = "do",
     case_scene: dict[str, Any] | None = None,
-    # 兼容 v18 及更早 job 模板（v19 起可省略）
     session_block: str = "",
     accounts_brief: str = "",
     device_brief: dict[str, Any] | None = None,
@@ -89,7 +86,6 @@ def assemble_agent_decide_slots(
         "image_base64": image_base64 or "",
         "image_mime": image_mime or "image/png",
     }
-    # v18 模板仍引用旧槽时保持可渲染
     sess_json_text = slots["session_json"]
     acc_json_text = slots["accounts_json"]
     slots["session_block"] = (session_block or "").strip() or sess_json_text or sess_default
@@ -117,7 +113,6 @@ def assemble_vision_plan_slots(
     image_mime: str = "image/png",
     **_: Any,
 ) -> dict[str, str]:
-    """agent-vision-plan：仅 success_criteria + 可选知识/导航/文档/截图。"""
     default_sc = {
         "schema": "mino.success_criteria.v1",
         "status": "pending",
@@ -159,7 +154,6 @@ def assemble_vision_exec_slots(
     image_mime: str = "image/png",
     **_: Any,
 ) -> dict[str, str]:
-    """agent-vision-exec：success_criteria（含每条里程碑 status）+ 截图 + 能力菜单。"""
     default_sc = {
         "schema": "mino.success_criteria.v1",
         "status": "pending",

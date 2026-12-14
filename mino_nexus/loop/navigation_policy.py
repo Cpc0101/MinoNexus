@@ -1,4 +1,3 @@
-"""Project FSM policy implementation, not a registered/model-callable event."""
 from typing import Any
 import time
 from mino_nexus.core.schemas import PlanEvent, EventResult
@@ -15,7 +14,6 @@ def plan_and_dispatch_next(
     t0: float,
     router: Any = None,
 ) -> EventResult:
-    """当前屏 → 目标屏：规划最短路并执行第一步 tap（非仅 advise）。"""
     from mino_nexus.navigation.atlas import nav_route
     from mino_nexus.navigation.atlas.nav_state_resolve import plan_route_resolved
 
@@ -97,8 +95,6 @@ def plan_and_dispatch_next(
     )
     fsm = fsm_doc or {}
     if not fsm:
-        # 没有已发布路线图时，不再转去开环乱点；先查页面入口档案。
-        # 入口也缺失就明确报缺口，由 dispatch_pending 阻断当前用例。
         return dispatch_entry(
             event=event,
             ctx=ctx,
@@ -207,7 +203,7 @@ def plan_and_dispatch_next(
             summary = str(plan.get("summary") or "")
             nav_attempt["plan_ok"] = True
             if hops == 0:
-                click_label = ""  # Reaching the observed target never clicks it again.
+                click_label = ""
                 if click_label:
                     plan_msg = (
                         f"图上已在 {plan.get('to_state')}，仍按目标文案点击「{click_label}」"
@@ -331,7 +327,6 @@ def plan_and_dispatch_next(
                     )
                     nav_attempt["fallback_tab"] = step_params.get("selector_text") or ""
                 else:
-                    # 图上没有路，也没有可直点的 Tab：查入口档案，不转开环乱点。
                     return dispatch_entry(
                         event=event,
                         ctx=ctx,
@@ -461,8 +456,6 @@ def plan_and_dispatch_next(
     )
 
 
-
-
 def dispatch_pending(proxy, ctx, cursor, *, turn_seq, writer=None):
     from mino_nexus.loop.milestones import read_state, write_state, first_pending_hook_milestone
     state = read_state(cursor)
@@ -507,7 +500,6 @@ def dispatch_pending(proxy, ctx, cursor, *, turn_seq, writer=None):
                 'error_kind': 'navigation_degraded', 'milestone_id': pending['id'],
                 'summary': degrade_summary}
     ok = result.status == EventStatus.PASS
-    # A planned edge reaching the destination is not observation of arrival.
     arrived = bool(ok and attempt.get('entry_arrived')) or bool(
         ok and attempt.get('resolved_to') and
         str(getattr(ctx, 'nav_localized_state', '') or '') == attempt['resolved_to'] and

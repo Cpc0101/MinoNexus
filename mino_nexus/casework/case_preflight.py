@@ -1,16 +1,9 @@
-"""开跑前的准入检查：只判"这份用例现在能不能派给 Scout"。
-
-用例正文由 Scout 按脚本执行，Nexus 不再编译出可序列化产物，因此这里不再有
-"编译是否就绪"这一档。保留的是：用例是否还在、平台是否声明、前置是否需要
-人工准备（资源域判定）。
-"""
 from __future__ import annotations
 
 from typing import Any
 
 
 def partition_cases(cases: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """把请求的用例分成"可以下发"和"要先补资源"，不拦整案。"""
     runnable: list[dict[str, Any]] = []
     needs_setup: list[dict[str, Any]] = []
     verdicts: dict[str, dict[str, Any]] = {}
@@ -40,7 +33,6 @@ def partition_cases(cases: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
         "needs_setup": needs_setup,
         "partial": [],
         "hard_blocked": [],
-        # Backward-compatible meaning: every case that must not enter this run.
         "blocked": needs_setup,
         "requested_total": len(cases),
         "buckets": {"runnable": len(runnable), "needs_setup": len(needs_setup),
@@ -61,7 +53,7 @@ def prepare_cases_for_execution(project_id: str, case_ids: list[str]) -> tuple[l
 
 
 def preflight(app: dict[str, Any], case_ids: list[str], *, recompile_stale: bool = False) -> dict[str, Any]:
-    del recompile_stale  # 编译层已移除；沿用签名避免旧调用方失败。
+    del recompile_stale
     return prepare_cases_for_execution(str(app.get("project_id") or ""), case_ids)[1]
 
 

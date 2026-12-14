@@ -1,4 +1,3 @@
-"""子里程碑（success_criteria.milestones）与 evaluate_milestones（P1+）。"""
 from __future__ import annotations
 
 import os
@@ -191,14 +190,12 @@ def milestones_from_flow_steps(
 
 
 def login_block_id_for_ctx(ctx: Any) -> str:
-    """登录只走一条链。凭证由 lease_account / get_otp 按用例区分。"""
     from mino_nexus.catalog.flow_block_seed import LOGIN_BLOCK_ID
 
     return LOGIN_BLOCK_ID
 
 
 def should_seed_login_block_milestones(ctx: Any, cursor: Any) -> bool:
-    """本步 instruction 含登录流且尚未 logged_in → 程序展开逻辑块里程碑（不依赖 LLM 排序）。"""
     cur = cursor.current() if cursor is not None else None
     if cur is None:
         return False
@@ -222,7 +219,6 @@ def _milestone_passed(row: dict[str, Any]) -> bool:
 
 
 def _prior_incomplete_required(state: dict[str, Any], before_id: str) -> list[str]:
-    """before_id 之前仍有未完成的必填里程碑时，返回其 title/id。"""
     pending: list[str] = []
     for row in state.get("milestones") or []:
         if not isinstance(row, dict):
@@ -238,11 +234,7 @@ def _prior_incomplete_required(state: dict[str, Any], before_id: str) -> list[st
 
 
 def first_pending_hook_milestone(state: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """返回当前该执行的那个 hook；没有焦点时才按列表顺序取第一个待执行。"""
     rows = state.get("milestones") or []
-    # 优先当前焦点：中断栈插入、回看推进、程序跳步都会让「列表第一个」不等于
-    # 「当前正在做的那一步」。只按顺序取会在旧里程碑上重复派发——api-1-227 里
-    # 焦点已经在 privacy_confirm，调度却回头又发了一次 prep_launch_app。
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -277,7 +269,6 @@ def first_pending_hook_milestone(state: dict[str, Any]) -> Optional[dict[str, An
 
 
 def login_flow_under_milestones(cursor: Any) -> bool:
-    """登录逻辑块已展开为 milestones 时，旧 email_login_ui_chain / post_sms 链由 runner+LLM 接管。"""
     state = read_state(cursor)
     ref = state.get("block_ref") if isinstance(state.get("block_ref"), dict) else {}
     if str(ref.get("block_id") or "").strip():
@@ -293,7 +284,6 @@ def login_flow_under_milestones(cursor: Any) -> bool:
 
 
 def rewind_otp_field_for_refocus(cursor: Any, *, writer: Any = None) -> bool:
-    """otp_fill 需焦点但 editable 未就绪：把焦点里程碑退回 otp_field，避免 otp_ready 空转。"""
     state = _sync_scope(cursor, read_state(cursor))
     ms = state.get("milestones") if isinstance(state.get("milestones"), list) else []
     fill_row = milestone_by_id(state, "otp_fill")
@@ -333,11 +323,6 @@ def rewind_otp_field_for_refocus(cursor: Any, *, writer: Any = None) -> bool:
 
 
 def _record_tap_milli(ctx: Any, params: dict[str, Any] | None, attr: str) -> None:
-    """记下最近一次点击的屏幕坐标。
-
-    `attr` 只可能是下面两个字段之一（由调用点固定），所以显式赋值，
-    不做 `setattr` —— 属性名写死才能被检索和类型检查看见。
-    """
     if ctx is None or not isinstance(params, dict):
         return
     if attr not in ("web_sms_code_tap_milli", "web_input_tap_milli"):
@@ -373,7 +358,6 @@ def milestone_by_id(state: dict[str, Any], milestone_id: str) -> Optional[dict[s
 
 
 def otp_fill_device_complete(cursor: Any, history: list[str] | None = None) -> bool:
-    """otp_fill 设备义务是否已准出（里程碑 pass + 证据），不单信 step_intents。"""
     state = read_state(cursor)
     row = milestone_by_id(state, "otp_fill")
     if not row:
@@ -392,7 +376,6 @@ def otp_fill_device_complete(cursor: Any, history: list[str] | None = None) -> b
 
 
 def exclusive_hook_caps_from_state(state: dict[str, Any]) -> set[str]:
-    """逻辑块 hook 独占能力：从 function tools 菜单剔除（§2.8）。"""
     if not state.get("block_ref"):
         return set()
     caps: set[str] = set()
@@ -487,7 +470,6 @@ def _mark_hook_ready_flag(state: dict[str, Any], milestone_id: str, flag: str) -
 
 
 def _tool_matches_declared(row: dict[str, Any], cap: str) -> bool:
-    """里程碑写了能力时，别的技能不能把它记成完成。"""
     declared = {
         str(row.get(key) or "").strip()
         for key in ("device_cap", "hook_cap", "cap")
@@ -514,7 +496,6 @@ def note_tool_pass_milestone(
     tool_summary: str = "",
     ctx: Any = None,
 ) -> bool:
-    """工具 pass 后推进对应子里程碑（优先 in_progress；hook_cap / id 匹配）。"""
     from mino_nexus.loop.login_verification import record_verification_send
     from mino_nexus.loop.intent_tap import tap_surface_blocks_pass
     cap = str(capability_id or "").strip()
@@ -550,7 +531,6 @@ def note_tool_pass_milestone(
         if focus_id and rid != focus_id:
             continue
         if row.get("nav_target") and cap in {"tap_element", "tap_xy", "press_key", "swipe_direction"}:
-            # Only a matching current target observation can complete navigation.
             continue
         hook = str(row.get("hook_cap") or row.get("cap") or "")
         if mid and rid == mid:
@@ -871,17 +851,10 @@ def note_tool_pass_milestone(
         from mino_nexus.casework.resource_transition import emit_clear_app_cache
 
         emit_clear_app_cache(ctx)
-        # pm clear 是确定性重置事实，凡是程序派发的清理都要落标记，
-        # 否则 confirm_login_state 会以为「还没重置过」，在非登录页上要求继续取证
-        # （cr-d9c1b4ce4799 api-1-227 实测：clear 已 pass，prep_clear_done 仍为 False）。
         ctx.prep_clear_done = True
     if ctx is not None and cap in ("launch_app", "open_app"):
-        # 程序派发的启动（prep 里程碑）也要算「已确认启动」，
-        # 否则 prep_launch_app 仍 pending，逻辑块会再启动一次（api-1-218 实测两次）。
         ctx.app_launch_confirmed = True
     if ctx is not None and cap in ("close_app", "kill_app", "clear_app_cache"):
-        # 关进程 / 清数据之后应用不再运行，之前的「已启动」事实作废；
-        # 否则恢复块里的 launch_app 会被去重逻辑跳过，应用永远起不来。
         ctx.app_launch_confirmed = False
     if ctx is not None and cap == "close_app":
         plat = str(getattr(ctx, "platform", "") or "").strip().lower()
@@ -932,7 +905,6 @@ def note_tool_fail_milestone(
     summary: str = "",
     writer: Any = None,
 ) -> bool:
-    """vision-exec 工具 fail：累计 fail_streak，必要时 push interrupt。"""
     from mino_nexus.loop.vision_flags import execution_phase_active
 
     if not execution_phase_active():
@@ -956,7 +928,6 @@ def _case_steps_include_login(case: Any) -> bool:
 
 
 def _seed_login_when_required_session_unmet(cursor: Any, ctx: Any, *, writer: Any = None) -> None:
-    """前置要求已登录时独立准备登录，不被稍后的操作阶段登录覆盖。"""
     from mino_nexus.runtime.session_gate import required_session
 
     scene = getattr(ctx, "case_scene", None)
@@ -1138,7 +1109,6 @@ def apply_step_outcome(
     *,
     writer: Any = None,
 ) -> None:
-    """§2.7：step_outcome 写入 session 并映射到 decision.status。"""
     raw = getattr(decision, "raw_llm", None)
     payload = raw.get("llm_output") if isinstance(raw, dict) else {}
     so = str(getattr(decision, "step_outcome", "") or "").strip().lower()
@@ -1176,7 +1146,6 @@ def apply_check_evidences_to_milestones(
     *,
     writer: Any = None,
 ) -> None:
-    """§2.9：程序化 check 证据写回 checkpoint 里程碑。"""
     if not evidences:
         return
     state = _sync_scope(cursor, read_state(cursor))
@@ -1208,7 +1177,6 @@ def apply_check_evidences_to_milestones(
 
 
 def apply_assert_checkpoint_results(cursor: Any, result: Any, *, writer: Any = None) -> bool:
-    """仅用本次断言逐项覆盖的有效证据推进当前检查点。"""
     state = _sync_scope(cursor, read_state(cursor))
     ms = state.get("milestones") if isinstance(state.get("milestones"), list) else []
     pending = {
@@ -1262,7 +1230,6 @@ def try_finish_do_if_milestones_complete(
     *,
     writer: Any = None,
 ) -> bool:
-    """do 自动收工统一经里程碑裁决及阶段转换，不以意图/探针独立放行。"""
     if str(getattr(cursor, "phase", "") or "").strip().lower() != "do":
         return False
     mv = evaluate_milestones(cursor, ctx)
@@ -1310,7 +1277,6 @@ _PREP_ONLY_SOURCES = frozenset({"prep_program"})
 
 
 def milestones_for_phase_eval(state: dict[str, Any], cursor: Any) -> list[dict[str, Any]]:
-    """收工判定只看当前 phase 的里程碑（避免 prep 已 pass 的列表误触发 do→check）。"""
     _, phase = step_scope_key(cursor)
     ms = [m for m in (state.get("milestones") or []) if isinstance(m, dict)]
     if phase == "do":

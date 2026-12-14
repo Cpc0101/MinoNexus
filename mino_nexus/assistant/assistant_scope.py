@@ -1,4 +1,3 @@
-"""项目共享用例范围；使用稳定排序与数据库完整结果，不依赖模型预览。"""
 from __future__ import annotations
 import hashlib
 import json
@@ -59,6 +58,5 @@ def resolve(args: dict[str, Any]) -> tuple[dict, str, list[dict]]:
             return out, '用例内容或范围在等待期间发生变化，请重新选择，避免执行错误范围。', []
         out['case_ids'] = [str(row.case_id) for row in selected]
         out['scope_revision'] = digest
-        # 冻结已解析 ID；继续请求时不能把 ordinal 在选中子集上再应用一次。
         out.pop('ordinal', None)
         return out, '', []

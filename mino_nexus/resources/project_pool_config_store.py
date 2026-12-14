@@ -1,4 +1,3 @@
-"""项目号池配置 SQLite 真源；读取不迁移历史 projects.env。"""
 from __future__ import annotations
 
 import copy
@@ -118,9 +117,6 @@ def delete_pool_config(project_id: str) -> None:
         db.query(ProjectPoolConfig).filter(ProjectPoolConfig.project_id == pid).delete(
             synchronize_session=False
         )
-
-
-
 
 
 def project_env_summary(env: dict[str, Any] | None) -> dict[str, Any]:

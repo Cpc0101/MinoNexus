@@ -1,8 +1,3 @@
-"""知识目录 / 点名正文的组装。port(nexus) 自上游 agent_executor 的知识段。
-
-分工：本模块只把检索结果拼成塞进 knowledge_hint 槽的文本；
-检索本身在 services/knowledge_match，prompt 正文在 llm_jobs。
-"""
 from __future__ import annotations
 
 import re
@@ -42,7 +37,6 @@ def build_case_intent(
     success_criteria: str = "",
     open_checkpoints: list[str] | None = None,
 ) -> str:
-    """稳定的用例意图文本，保证入口类知识能靠步骤/目标命中。"""
     parts: list[str] = []
     for bit in (
         _clip(case_name, 200),
@@ -62,7 +56,6 @@ def build_case_intent(
 
 
 def build_step_focus(cursor) -> str:
-    """当前步骤焦点：prep / do / check 统一抽出「此刻在干什么」。"""
     if cursor is None:
         return ""
     phase = str(getattr(cursor, "phase", "") or "").strip()
@@ -105,18 +98,11 @@ def build_query(
     history: str = "",
     screen: str = "",
 ) -> str:
-    """检索 query：用例意图 + 当前步骤焦点，再叠本步动作 / 历史 / 屏幕文案。
-
-    入口类知识（「如何进入 X」）往往不出现在屏幕文案里，只靠屏幕会误匹配首页
-    信息流，因此用例意图必须稳定带进 query。step_focus 单独抽出「此刻在干什么」，
-    避免整份步骤块稀释当前信号。
-    """
     bits = [case_intent, step_focus, extra, last_action, history, screen]
     return "\n".join(str(x).strip() for x in bits if str(x).strip())
 
 
 def _intent_tokens(text: str) -> list[str]:
-    """从用例意图里抽可对齐知识的关键短语（中英混合，不含业务词表）。"""
     raw = (text or "").strip().lower()
     if not raw:
         return []
@@ -137,7 +123,6 @@ def _intent_tokens(text: str) -> list[str]:
 
 
 def is_path_item(row: dict[str, Any]) -> bool:
-    """是否像「怎么走 / 入口 / 操作路径」说明（通用启发式，不绑业务词）。"""
     blob = " ".join(str(x) for x in (
         row.get("title") or "",
         row.get("category") or "",
@@ -160,7 +145,6 @@ _AUTH_ROLE_RE = re.compile(
 
 
 def infer_screen_role(hierarchy_text: str = "") -> str:
-    """从屏幕文案粗分 screen_role，供情境检索；不绑具体产品。"""
     blob = str(hierarchy_text or "")[:2000]
     if not blob.strip():
         return ""
@@ -178,7 +162,6 @@ def build_knowledge_scene(
     case: dict[str, Any] | None = None,
     hierarchy_text: str = "",
 ) -> dict[str, str]:
-    """统一检索 scene：lane / need / facet / surface，与 phase 无关地由当前指针推导。"""
     scene: dict[str, str] = {}
     platform = str(getattr(ctx, "platform", "") or "").strip().lower()
     scene["surface"] = "web" if platform == "web" else "app"
@@ -217,7 +200,6 @@ def rank_for_intent(
     case_intent: str,
     limit: int = 3,
 ) -> list[dict[str, Any]]:
-    """重排：used / 情境 / 绑定优先，再叠用例意图字面重叠。"""
     tokens = _intent_tokens(case_intent)
     scored: list[tuple[tuple, dict[str, Any]]] = []
     for row in rows or []:
@@ -240,7 +222,6 @@ def rank_for_intent(
 
 
 def build_index_text(rows: list[dict[str, Any]]) -> str:
-    """知识目录：只含 id / 标题 / 时机，不含正文。"""
     lines: list[str] = []
     for r in rows or []:
         kid = str(r.get("id") or "").strip()
@@ -260,10 +241,6 @@ def build_index_text(rows: list[dict[str, Any]]) -> str:
 
 
 def build_body_text(items: list[dict[str, Any]], *, max_chars: int = 800) -> str:
-    """模型点名后展开的正文。限 1 条，避免挤掉屏幕信息。
-
-    标题/引导语在 llm_jobs 的 knowledge_body 块里，这里只出正文。
-    """
     from mino_nexus.knowledge.knowledge_match import prompt_snippet
 
     snippets = [prompt_snippet(it, max_chars=max_chars) for it in (items or [])[:1]]
@@ -271,7 +248,6 @@ def build_body_text(items: list[dict[str, Any]], *, max_chars: int = 800) -> str
 
 
 def should_auto_inject_do_body(rows: list[dict[str, Any]]) -> bool:
-    """do 阶段：情境/绑定命中时自动展开正文，避免只靠目录索引被模型忽略。"""
     from mino_nexus.knowledge.knowledge_situation import SIT_MATCH_USED
 
     for row in rows or []:
@@ -286,7 +262,6 @@ def should_auto_inject_do_body(rows: list[dict[str, Any]]) -> bool:
 
 
 def pick_auto_knowledge_body(rows: list[dict[str, Any]], *, max_chars: int = 800) -> str:
-    """无 agent-decide 点名时，自动取首条可用知识正文（check 或 do 强命中）。"""
     used = [r for r in (rows or []) if r.get("used") is not False]
     if not used:
         return ""
@@ -294,7 +269,6 @@ def pick_auto_knowledge_body(rows: list[dict[str, Any]], *, max_chars: int = 800
 
 
 def named_ids(decision, allowed_rows: list[dict[str, Any]]) -> list[str]:
-    """模型点名的 id，过滤成目录里真实存在的那些。"""
     ids = [str(x).strip() for x in (getattr(decision, "knowledge_ids", None) or []) if str(x).strip()]
     if not ids:
         return []

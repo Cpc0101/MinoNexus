@@ -1,4 +1,3 @@
-"""Project source atoms and admitted Scout receipts without prose-derived verdicts."""
 from copy import deepcopy
 
 TARGET_KEYS = ('app_id', 'platform', 'environment', 'surface', 'build')

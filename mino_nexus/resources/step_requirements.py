@@ -1,4 +1,3 @@
-"""Frozen step requirements. Unsupported conditions fail compilation, never become optional."""
 from copy import deepcopy
 
 VERSION = 1
@@ -57,7 +56,6 @@ def _checked_post_observation(observed):
 
 
 def checkbox_post_proof(previous, observed):
-    """把独立动作后观察投影到条件准出；缺证据不生成满足结论。"""
     if (not isinstance(previous, dict) or previous.get('version') != VERSION
             or not previous.get('snapshot_id') or not _checked_post_observation(observed)):
         return None

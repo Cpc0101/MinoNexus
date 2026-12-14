@@ -1,4 +1,3 @@
-"""DOM 载荷：锚点优先，坐标作为 Scout 必须执行的兜底。"""
 from __future__ import annotations
 
 from typing import Any
@@ -16,11 +15,6 @@ def _pair(value: Any) -> list[int] | None:
 
 
 def apply_dom_point(params: dict[str, Any]) -> dict[str, Any]:
-    """唯一执行方式是 DOM：``point_policy=node``，坐标留在 ``fallback_xy``。
-
-    Nexus 已经算出的点必须跟指令一起下发。锚点没命中时 Scout 按这个点执行，
-    不再因为「DOM 不用坐标」把整条用例判死。
-    """
     src = dict(params or {})
     fallback = _pair(src.get("fallback_xy"))
     if fallback is None and src.get("x") is not None and src.get("y") is not None:

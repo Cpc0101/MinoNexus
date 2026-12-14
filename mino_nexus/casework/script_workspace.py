@@ -1,4 +1,3 @@
-"""项目脚本工作区：保存仓库位置，并读取已有本地检出。"""
 from __future__ import annotations
 
 import os
@@ -79,7 +78,6 @@ def workspace_root(project_id: str) -> Path:
 
 
 def workspace_location(project_id: str) -> dict[str, str]:
-    """本机工作目录。root 是项目目录，checkout 是仓库检出，venv 是脚本环境。"""
     root = workspace_root(project_id)
     return {
         "root": str(root),
@@ -89,7 +87,6 @@ def workspace_location(project_id: str) -> dict[str, str]:
 
 
 def workspace_status(project_id: str) -> dict[str, Any]:
-    """只报告已有工作区，不在 Nexus 端按仓库地址自动检出。"""
     place = workspace_location(project_id)
     repo = get_repo(project_id)
     configured = bool(str(repo.get("url") or "").strip())
@@ -99,7 +96,6 @@ def workspace_status(project_id: str) -> dict[str, Any]:
 
 
 def ensure_workspace(project_id: str) -> dict[str, Any]:
-    """显式准备脚本工作区；配置读取不调用此函数。"""
     place = workspace_location(project_id)
     repo = get_repo(project_id)
     url = str(repo.get("url") or "").strip()
@@ -118,7 +114,6 @@ def ensure_workspace(project_id: str) -> dict[str, Any]:
 
 
 def sync_workspace(project_id: str, repo: dict[str, str]) -> Path:
-    """没有检出就 clone，已有则拉取。有 requirements.txt 就装进该项目的虚拟环境。"""
     url = str(repo.get("url") or "").strip()
     if not url:
         raise RuntimeError("项目还没有配置用例脚本仓库")

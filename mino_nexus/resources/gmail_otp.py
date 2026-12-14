@@ -1,8 +1,3 @@
-"""从 Scout 的 Gmail 插件取验证码。
-
-取码本身在 Scout 本机（`plugin.gmail.fetch_otp`）。Nexus 只做账号归属校验、
-参数收敛和字段裁剪，不连 IMAP、不保存邮件、不回传正文。
-"""
 from __future__ import annotations
 
 import math
@@ -12,7 +7,6 @@ from typing import Any
 
 OTP_CODE_RE = re.compile(r"\d{4,8}")
 
-# Scout 的失败码翻译成用户能读的一句话；未登记的原样给出。
 _ERROR_TEXT = {
     "otp_mail_not_received": "等待窗口内没有收到验证码邮件",
     "otp_mail_filter_no_match": "有邮件，但没有匹配到指定发件人、主题或收件人",
@@ -23,7 +17,6 @@ _ERROR_TEXT = {
 
 
 class OtpError(ValueError):
-    """取码失败。code 是给调用方判别用的稳定码，message 是给用户看的。"""
 
     def __init__(self, code: str, message: str = "") -> None:
         self.code = str(code or "otp_failed")
@@ -56,11 +49,6 @@ def fetch_otp(
     subject_contains: str = "",
     from_allowlist: list[str] | None = None,
 ) -> dict[str, Any]:
-    """在当前账号节点上取一封邮件的验证码。
-
-    `to_address` 省略时用该节点 Gmail 配置的收件箱。返回
-    `{node_id, code, source, summary, diagnostics}`，不含正文与凭据。
-    """
     from mino_nexus.resources.node_plugin_call import (
         PluginCallError,
         call_plugin_with_raw,

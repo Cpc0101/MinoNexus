@@ -1,4 +1,3 @@
-"""Owner-scoped dispatch receipts and last acknowledged Scout summaries."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -52,12 +51,10 @@ def _view(row: ScoutRecord) -> dict[str, Any]:
 
 
 def view(record: ScoutRecord | dict[str, Any]) -> dict[str, Any]:
-    """Return an immutable snapshot for ORM rows or already projected records."""
     return _view(record) if isinstance(record, ScoutRecord) else deepcopy(record)
 
 
 def admission_without_execution(record: dict[str, Any]) -> bool:
-    """A sealed admission rejection has no worker or browser lifetime to stop."""
     summary = record.get("summary") or {}
     return (record.get("status") in TERMINAL and summary.get("sealed") is True
             and summary.get("execution_started") == "no"
@@ -67,7 +64,6 @@ def admission_without_execution(record: dict[str, Any]) -> bool:
 
 
 def web_stop_proof_valid(record: dict[str, Any], proof: dict[str, Any] | None) -> bool:
-    """Validate a fresh Web stop receipt against this exact durable attempt."""
     if not isinstance(proof, dict) or record.get("status") not in TERMINAL:
         return False
     context = record.get("context") or {}
@@ -157,7 +153,6 @@ def _finite_positive(value: Any) -> bool:
 
 
 def _process_tree_stop_valid(tree: Any) -> bool:
-    """Validate PID/create-time identities, never infer exit from a PID alone."""
     if (not isinstance(tree, dict) or tree.get("contract") != "worker_process_tree.v1"
             or tree.get("inspection_complete") is not True
             or tree.get("process_tree_stopped") is not True
@@ -188,13 +183,11 @@ def _process_tree_stop_valid(tree: Any) -> bool:
 
 
 def resource_isolated(record: dict[str, Any]) -> bool:
-    """Isolation flags a possibly-committed business write, not a live worker."""
     summary = record.get("summary") or {}
     return summary.get("resource_isolated") is True
 
 
 def execution_outcome_unknown(record: dict[str, Any]) -> bool:
-    """Only unknown/interrupted execution blocks stop proof; isolation alone does not."""
     summary = record.get("summary") or {}
     return (summary.get("execution_started") == "unknown"
             or summary.get("state") == "interrupted"
@@ -202,7 +195,6 @@ def execution_outcome_unknown(record: dict[str, Any]) -> bool:
 
 
 def stop_evidence_confirmed(record: dict[str, Any]) -> bool:
-    """Whether execution and Web browser lifetime are known to have stopped."""
     summary = record.get("summary") or {}
     if record.get("status") not in TERMINAL or summary.get("sealed") is not True:
         return False
@@ -226,9 +218,8 @@ def manually_closed(record: dict[str, Any]) -> bool:
 
 
 def release_evidence_confirmed(record: dict[str, Any]) -> bool:
-    """Conservative gate shared by projection, recovery, and run finalization."""
     if manually_closed(record):
-        return True  # A separately audited human decision, not a sealed Scout verdict.
+        return True
     if record.get("status") not in TERMINAL:
         return False
     summary = record.get("summary") or {}
@@ -246,9 +237,6 @@ def release_evidence_confirmed(record: dict[str, Any]) -> bool:
     decision = (context.get("dynamic_account_resolution") or {}).get("state")
     if decision == "isolated" or (dynamic_account_terminal(record) and not decision):
         return False
-    # A validated Web stop receipt proves the worker and browser are gone. The
-    # business write outcome is a separate, preserved verdict: it may remain
-    # unknown/isolated while the account and device are safely released.
     if (record.get("payload") or {}).get("platform") == "web":
         proof = (record.get("context") or {}).get("resource_stop")
         if web_stop_proof_valid(record, proof):
@@ -290,7 +278,6 @@ def mark_dynamic_account_wait(session_id, node_id, attempt_id, slot, code, selec
 
 
 def web_stop_recovery_candidate(record: dict[str, Any]) -> bool:
-    """Whether a terminal Web record still needs a stop receipt fetched from Scout."""
     summary = record.get("summary") or {}
     if (manually_closed(record) or record.get("status") not in TERMINAL
             or (record.get("payload") or {}).get("platform") != "web"):
@@ -306,7 +293,6 @@ def web_stop_recovery_candidate(record: dict[str, Any]) -> bool:
 
 
 def save_resource_stop(session_id: str, proof: dict[str, Any]) -> dict[str, Any]:
-    """Persist only a validated, version-matched Web stop receipt."""
     owner = require_user_id()
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
@@ -361,8 +347,6 @@ def register(*, node_id: str, payload: dict[str, Any], context: dict[str, Any]) 
                 raise ValueError("record_submission_conflict")
             return _view(previous)
         saved = {**deepcopy(context), "registered_at": _now()}
-        # Scout execution IDs and Nexus resource-claim IDs have different
-        # lifecycles. Seal their association at the original registration.
         saved.pop("revalidation_resource_binding", None)
         resource_request = saved.get("resource_request") or {}
         if resource_request.get("attempt_id"):
@@ -412,7 +396,6 @@ def bind_admission_store(session_id: str, store_id: str) -> dict[str, Any]:
 
 
 def begin_scoped_submission(session_id: str, store_id: str) -> int | None:
-    """Record the send intent in Nexus before touching a rollback-prone Scout store."""
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(ScoutRecord, session_id)
@@ -431,7 +414,6 @@ def begin_scoped_submission(session_id: str, store_id: str) -> int | None:
 
 
 def begin_legacy_submission(session_id: str) -> int | None:
-    """Consume the new admission's local send permission before network I/O."""
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(ScoutRecord, session_id)
@@ -473,7 +455,6 @@ def acknowledge_scoped_deferral(session_id: str, generation: int) -> None:
 
 
 def for_node(session_id: str, node_id: str) -> dict[str, Any] | None:
-    """Only for authenticated node callbacks, not an HTTP ownership bypass."""
     if not node_id:
         return None
     with session_scope() as db:
@@ -482,12 +463,6 @@ def for_node(session_id: str, node_id: str) -> dict[str, Any] | None:
 
 
 def retire_attempt(session_id: str, *, reason_code: str, evidence: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """Terminate an attempt whose worker generation is gone.
-
-    Nothing is sealed: no Scout ever reported a final result for this attempt, so
-    ``sealed`` stays false and every downstream consumer that demands sealed
-    evidence keeps refusing to treat it as a completed case.
-    """
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(ScoutRecord, str(session_id or ""))
@@ -516,7 +491,6 @@ def for_task(task_id: str) -> list[dict[str, Any]]:
 
 
 def pending_for_node(node_id: str) -> list[dict[str, Any]]:
-    """Transport recovery has an authenticated node identity but no request user."""
     with session_scope() as db:
         rows = db.query(ScoutRecord).filter(ScoutRecord.node_id == node_id,
                                           ~ScoutRecord.status.in_(TERMINAL)).limit(200).all()
@@ -558,8 +532,6 @@ def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) ->
         if manual.get("state") == "closed":
             if status not in TERMINAL:
                 raise ValueError("record_manually_closed")
-            # Acknowledge authenticated late terminal outbox messages without replacing
-            # either the last accepted Scout summary or the manual decision.
             if version > manual.get("late_terminal_version", 0):
                 row.context = {**context, "manual_receipt_closure": {**manual, "late_terminal_version": version}}
             return {**_view(row), "ignored_summary_version": version}
@@ -611,12 +583,11 @@ def receive(node_id: str, incoming: dict[str, Any], *, verified_lookup=False) ->
         verification = active(context)
         if verification and version == row.summary_version:
             if not verified_lookup:
-                return _view(row)  # A same-watermark outbox replay does not prove the store is back.
+                return _view(row)
             if row.status != status or any(row.summary.get(k) != summary.get(k) for k in
                     ("state", "sealed", "last_event_seq", "execution_started", "reason_code", "execution_stopped",
                      "browser_closed", "resource_isolated", "scout_process_generation", "dynamic_account_proof")):
                 raise ValueError("record_verification_watermark_conflict")
-        # No arbitrary nested logs or screenshots may be hidden in a summary.
         import json
         if len(json.dumps(summary, ensure_ascii=False).encode()) > 131072:
             raise ValueError("record_summary_too_large")
@@ -676,7 +647,6 @@ def request_cancel(task_id: str) -> list[dict[str, Any]]:
 
 def reject_unstarted(session_id: str, reason_code: str, *, status: str = "blocked",
                      admission_receipt: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Persist an explicit admission rejection, never a transport timeout."""
     owner = require_user_id()
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
@@ -706,7 +676,6 @@ def reject_unstarted(session_id: str, reason_code: str, *, status: str = "blocke
 
 
 def resumable_task_ids() -> list[str]:
-    """Startup recovery only; each caller must bind the persisted task owner."""
     with session_scope() as db:
         from mino_nexus.models.run import AppRegressionRun
         rows = db.query(ScoutRecord.task_id).join(AppRegressionRun, AppRegressionRun.run_id == ScoutRecord.task_id).filter(
@@ -715,7 +684,6 @@ def resumable_task_ids() -> list[str]:
 
 
 def settle_resources(record: dict[str, Any]) -> bool:
-    """A sealed worker result can release its exact resource epoch after server downtime."""
     if record["status"] not in TERMINAL or not record["summary"].get("sealed"):
         return False
     from mino_nexus.models.run import AppRegressionRun
@@ -736,7 +704,7 @@ def settle_resources(record: dict[str, Any]) -> bool:
         if run is None or run.owner_user_id != latest.owner_user_id:
             return False
         if not current["context"].get("resource_request"):
-            return False  # Legacy task-level settlement owns unfenced auxiliary leases.
+            return False
         try:
             rows = settlement.record_scope(db, latest)
         except ValueError:
@@ -763,7 +731,6 @@ def _terminal_scan_page(
     predicate: Callable[[dict[str, Any]], bool],
     *, projection_tasks: bool = False,
 ) -> list[dict[str, Any]]:
-    """Scan bounded pages with a keyset cursor so old invalid rows cannot starve later work."""
     page_size = max(1, limit) * 8
     cursor = _TERMINAL_SCAN_CURSORS.get(scan_key)
 
@@ -808,22 +775,18 @@ def _terminal_scan_page(
 
 
 def terminal_records_for_projection(limit: int = 32) -> list[dict[str, Any]]:
-    """Repair live or stale closed task projections independently of resource holdings."""
     return _terminal_scan_page("projection", limit, lambda row: not manually_closed(row), projection_tasks=True)
 
 
 def terminal_records_for_settlement(limit: int = 32) -> list[dict[str, Any]]:
-    """Bounded recovery of committed terminal results whose release was interrupted."""
     return _terminal_scan_page("settlement", limit, release_evidence_confirmed)
 
 
 def terminal_records_for_recovery(limit: int = 32) -> list[dict[str, Any]]:
-    """Bounded scan for canceled Web attempts that need a fresh stop receipt."""
     return _terminal_scan_page("recovery", limit, web_stop_recovery_candidate)
 
 
 def persist_resource_request(row: ScoutRecord, request: dict[str, Any], slot="", selector=None) -> None:
-    """Stage the epochs and any learned slot predicate in the allocator's transaction."""
     context = {**row.context, "resource_request": deepcopy(request)}
     if slot and selector and context.get("dynamic_account_requeue"):
         context["runtime_account_selectors"] = {**(context.get("runtime_account_selectors") or {}),
@@ -832,7 +795,6 @@ def persist_resource_request(row: ScoutRecord, request: dict[str, Any], slot="",
 
 
 def sealed_task_ids_for_node(node_id: str, *, after: str = '', limit: int = 100) -> list[str]:
-    """Page only the authenticated owner's sealed source indexes for one Scout."""
     owner = require_user_id()
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError('report_recovery_page_invalid')
@@ -844,7 +806,6 @@ def sealed_task_ids_for_node(node_id: str, *, after: str = '', limit: int = 100)
 
 
 def execution_trace(record: dict[str, Any]) -> dict[str, Any]:
-    """Expose confirmed lifecycle facts independently of projected case status."""
     context, summary = record.get("context") or {}, record.get("summary") or {}
     fence = context.get("submission_fence") or {}
     never_sent = (fence.get("outstanding") is False if context.get("scoped_store")
@@ -873,7 +834,6 @@ def execution_trace(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def orphaned_receipts(*, after: str = '', limit: int = 4) -> list[dict[str, Any]]:
-    """Find open receipts hidden by cancellation or a terminal case projection."""
     from mino_nexus.models.run import AppRegressionRun
     with session_scope() as db:
         rows = (db.query(ScoutRecord).join(AppRegressionRun, AppRegressionRun.run_id == ScoutRecord.task_id)

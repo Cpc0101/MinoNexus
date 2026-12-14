@@ -1,4 +1,3 @@
-"""Reviewed instantaneous absence checks; no temporal monitoring or text guessing."""
 from copy import deepcopy
 
 CONTRACT = "single_observation.v1"

@@ -1,4 +1,3 @@
-"""Account observations are proposals. Human confirmation uses an atomic CAS."""
 from copy import deepcopy
 import uuid
 import time
@@ -20,8 +19,6 @@ def view(row):
 
 
 def _require_session_device(db, session, sn):
-    # Never infer device identity by parsing a session ID. Legacy sessions record
-    # it in session/start; bound sessions may additionally persist runtime scope.
     starts = db.query(SessionEvent).filter_by(session_id=session.session_id, type='session/start').all()
     devices = [str((event.payload or {}).get('sn') or '') for event in starts]
     runtime_sn = str((session.runtime_context or {}).get('sn') or '')
@@ -70,8 +67,6 @@ def capture(ctx, proposed, *, source, expected_before):
         from mino_nexus.resources.pool_account_store import _account_to_dict
         if account_facet_values_for_match({**_account_to_dict(account, effective), 'env': str(getattr(ctx, 'env_profile', '') or account.env)}) != expected_before:
             raise ValueError('account_facts_changed')
-        # A newer observation can correct an earlier confirmed overlay, including
-        # returning to the manual value. Approval CAS still uses the manual baseline.
         changes = {k: v for k, v in proposed.items() if effective.get(k, 'unknown') != v}
         if not changes:
             return None

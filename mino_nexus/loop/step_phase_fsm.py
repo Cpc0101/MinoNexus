@@ -1,4 +1,3 @@
-"""P6-P2/P4：步骤 phase 状态机（里程碑聚合收工，非 signal_done）。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -50,7 +49,6 @@ def program_fail_review_text(cursor: Any) -> str:
 
 
 def check_phase_allows_recovery_cap(cap_id: str) -> bool:
-    """校验阶段不再单独限制可执行的事件。"""
     return bool(str(cap_id or "").strip())
 
 
@@ -84,10 +82,6 @@ def mark_milestone_program_fail(
         break
     state["milestones"] = ms
     write_state(cursor, state)
-    # 记住真正的程序失败原因：退出路径以前统一写 observation_missing，
-    # 把 capability_revision_changed / 锚点未命中这类真因盖掉了
-    # （cr-4bb057df581d 的 api-1-217：milestone/program_fail 写的是
-    # capability_revision_changed，session/end 却是 observation_missing）。
     cursor.last_program_fail_reason = str(reason or "")[:160]
     cursor.last_program_fail_milestone = mid
     if writer:
@@ -103,7 +97,6 @@ def mark_milestone_program_fail(
 
 
 def apply_failure_verdict_from_plan(cursor: Any, plan: Any, *, writer: Any = None) -> bool:
-    """规划复核：failure_verdict.blocking=false 时翻案 pending。"""
     fv = getattr(plan, "failure_verdict", None) or {}
     if not isinstance(fv, dict):
         return False
@@ -142,7 +135,6 @@ def apply_failure_verdict_from_plan(cursor: Any, plan: Any, *, writer: Any = Non
 
 
 def apply_flow_block_skip_ops(cursor: Any, plan: Any, *, writer: Any = None) -> int:
-    """P6-P4：规划 flow_block_ops skip_step → milestone skipped。"""
     ops = getattr(plan, "flow_block_ops", None) or []
     if not isinstance(ops, list) or not ops:
         return 0
@@ -184,7 +176,6 @@ def apply_phase_transition(
     in_prep: bool = False,
     in_check: bool = False,
 ) -> Optional[str]:
-    """里程碑 phase_complete 时程序流转。返回 transition 名或 None。"""
     if not verdict.phase_complete:
         return None
     phase = str(getattr(cursor, "phase", "") or "").strip().lower()
@@ -205,9 +196,6 @@ def apply_phase_transition(
 
         if evaluate_login_block_exit_shadow(cursor, ctx, writer=writer):
             return None
-        # enter_check may refuse an unreviewed action. Do not emit a successful
-        # transition unless phase or step actually advanced (no-expected steps
-        # may advance directly to the next do step).
         before_scope = step_scope_key(cursor)
         previous_goal = getattr(cursor, "step_goal_met", False)
         if hasattr(cursor, "step_goal_met"):
@@ -240,7 +228,6 @@ def handle_model_signal_done_blocked(
     in_prep: bool = False,
     in_check: bool = False,
 ) -> tuple[str, Optional[str]]:
-    """拦截 LLM signal_done：只按里程碑聚合流转。返回 (action, transition)。"""
     mv = evaluate_milestones(cursor, ctx)
     if mv.status == "failed" and not in_check:
         setattr(cursor, "milestone_review_pending", True)

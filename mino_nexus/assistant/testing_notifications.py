@@ -1,4 +1,3 @@
-"""Important workflow events use the existing owner-bound durable IM delivery."""
 from copy import deepcopy
 
 from sqlalchemy import and_, or_
@@ -33,7 +32,6 @@ def events(view):
 
 
 def tick():
-    """Materialize a bounded keyset page; this producer never sends an IM."""
     from mino_nexus.assistant.agent_workflow import operate
 
     global _CURSOR

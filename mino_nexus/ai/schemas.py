@@ -1,12 +1,4 @@
-# !/usr/bin/env python
 # -*-coding:utf-8 -*-
-"""AI 回归 Plan/Replan/Baseline 的数据契约。
-
-设计原则：
-  - 强制 ai_reasoning：所有 AI 输出必须带"为什么这么做"，便于复盘
-  - decline 模式：AI 不强行规划，宁可拒绝
-  - capability_id 必须出现在 RunContext 的可用菜单里（由 planner 校验）
-"""
 from __future__ import annotations
 
 from enum import Enum
@@ -15,11 +7,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
-# ============== 用例输入 ==============
-
-
 class CaseStep(BaseModel):
-    """用例表里的一条操作步骤。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -30,7 +18,6 @@ class CaseStep(BaseModel):
 
 
 class CaseSpec(BaseModel):
-    """整条用例的纯文本规约（喂给 PLAN_OVERVIEW_TEXT 的全部素材）。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -72,7 +59,6 @@ SCENE_PLATFORM_VALUES = TARGET_PLATFORMS
 
 
 class CaseScene(BaseModel):
-    """开跑前对用例原文的场景理解。只出枚举，不看图、不写覆盖码。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -87,11 +73,7 @@ class CaseScene(BaseModel):
     parse_warnings: list[str] = Field(default_factory=list)
 
 
-# ============== Baseline（首次执行后存到 case memory，复用时回灌） ==============
-
-
 class BaselineSnippet(BaseModel):
-    """单个事件的历史执行片段（previous / current / next 各传一段）。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -107,15 +89,6 @@ class BaselineSnippet(BaseModel):
 
 
 class BaselineContext(BaseModel):
-    """喂给 prompt 的"局部历史窗口"。
-
-    用法：当 AI 在规划"当前 case 第 N 步"或重规划单步时，喂三段：
-      - previous：上一步执行结果（成败/总结）
-      - current ：本步的上次记录（参考，但 AI 可以推翻）
-      - next    ：下一步的上次记录（避免规划早了/晚了）
-
-    这只是"经验"，不是脚本；AI 必须根据当前实时上下文做决策。
-    """
 
     model_config = ConfigDict(extra="allow")
 
@@ -128,11 +101,7 @@ class BaselineContext(BaseModel):
     notes: str = Field("", description="补充提示：如『上次因图标位置变化失败』")
 
 
-# ============== AI Plan 输出 ==============
-
-
 class PlanEvent(BaseModel):
-    """规划出的单个事件，对应 plugins/capabilities 里的一项。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -153,7 +122,6 @@ class PlanEvent(BaseModel):
 
 
 class PlanResult(BaseModel):
-    """整条 case 的规划结果。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -165,16 +133,11 @@ class PlanResult(BaseModel):
     decline_reason: str = ""
     open_questions: list[str] = Field(default_factory=list, description="AI 想问人的问题（不阻塞）")
 
-    # ---- 加载/校验阶段填充，不写入 prompt ----
     raw_llm: dict[str, Any] = Field(default_factory=dict, description="原始 LLM JSON，便于 trace")
     parse_warnings: list[str] = Field(default_factory=list)
 
 
-# ============== AI Replan 输出 ==============
-
-
 class ReplanResult(BaseModel):
-    """单步重规划的结果（执行失败 / 与 baseline 偏离时）。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -191,11 +154,7 @@ class ReplanResult(BaseModel):
     parse_warnings: list[str] = Field(default_factory=list)
 
 
-# ============== VLM 子流程结果 ==============
-
-
 class LocateResult(BaseModel):
-    """LOCATE_VISION 输出：在截图上定位某个元素。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -215,7 +174,6 @@ class LocateResult(BaseModel):
 
 
 class HitlComposerResult(BaseModel):
-    """HITL_PROMPT_COMPOSER 输出：AI 写出的"问人话术 + 渲染数据"。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -236,7 +194,6 @@ class HitlComposerResult(BaseModel):
 
 
 class PersonaExpandResult(BaseModel):
-    """PERSONA_TASK 输出：把一个高层系统任务展开为多步拟人化子事件。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -254,7 +211,6 @@ class PersonaExpandResult(BaseModel):
 
 
 class AssertResult(BaseModel):
-    """ASSERT_VISION 输出：判断预期是否成立。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -272,21 +228,16 @@ class AssertResult(BaseModel):
     parse_warnings: list[str] = Field(default_factory=list)
 
 
-# ============== Run / Event 执行态 ==============
-
-
 class EventStatus(str, Enum):
-    """事件执行结果的终态分类。"""
 
     PASS = "pass"
     FAIL = "fail"
     SKIPPED = "skipped"
-    BLOCKED = "blocked"  # 等待 HITL / 需要人工介入；orchestrator 应暂停
-    DECLINED = "declined"  # AI 主动拒绝（如 persona 展开失败）
+    BLOCKED = "blocked"
+    DECLINED = "declined"
 
 
 class EventResult(BaseModel):
-    """单事件执行后的结果，按时间序列推进 trace。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -303,21 +254,17 @@ class EventResult(BaseModel):
     ai_reasoning: str = Field("", description="原 PlanEvent 的 reasoning，便于一并审计")
     plan_event: dict[str, Any] = Field(default_factory=dict, description="原 PlanEvent 序列化")
 
-    # 视觉子流程附产物
     vlm_meta: dict[str, Any] = Field(default_factory=dict, description="LOCATE/ASSERT 的细节，含坐标/证据")
     screenshot_path: str = Field("", description="若抓了截图，本地路径")
     thumb: str = Field("", description="步骤缩略图 JPEG base64（无 data: 前缀），供时间线展示")
 
-    # 执行器原始返回（保留 debug 用）
     raw_response: dict[str, Any] = Field(default_factory=dict)
 
-    # 时间戳
     started_at: str = ""
     finished_at: str = ""
 
 
 class RunReport(BaseModel):
-    """一次完整 Run 的汇总。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -353,11 +300,7 @@ class RunReport(BaseModel):
     blocked_reason: str = ""
 
 
-# ============== Agent 执行态（D1–D6 改造：目标导向闭环） ==============
-
-
 class CaseCheckpoint(BaseModel):
-    """用例的一个可观测里程碑（软锚点，用于判进度/成功，不是硬脚本）。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -371,7 +314,6 @@ class CaseCheckpoint(BaseModel):
 
 
 class CaseGoal(BaseModel):
-    """用例 → 目标 + 检查点（D1：替代固定事件序列）。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -385,7 +327,6 @@ class CaseGoal(BaseModel):
 
 
 class AgentAction(BaseModel):
-    """agent 单步要执行的一个能力动作。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -394,7 +335,6 @@ class AgentAction(BaseModel):
 
 
 class VisionPlanDecision(BaseModel):
-    """agent-vision-plan：本回合规划（不下发设备 cap）。P6-P0 起逐步替代 decide 内的 milestones 规划职责。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -431,7 +371,6 @@ class VisionPlanDecision(BaseModel):
 
 
 class AgentDecision(BaseModel):
-    """decide_next_action 的单步决策（D2：看图直接出坐标；D3：每步）。"""
 
     model_config = ConfigDict(extra="allow")
 

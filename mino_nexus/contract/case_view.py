@@ -1,7 +1,3 @@
-"""用例行的源视图与编译就绪判定。
-
-只做"这份文本/产物是否还对得上"的纯比较，不读写库——因此资源域也能用。
-"""
 from __future__ import annotations
 
 import copy
@@ -17,7 +13,7 @@ def source_view(case) -> dict:
 
 def readiness(case):
     if not case.get("source_revision_id"):
-        return None  # Historical records remain readable; no invented provenance.
+        return None
     if case.get("source_digest") != digest(source_view(case)):
         return "compile_source_changed"
     job, artifact = case.get("compile_job") or {}, case.get("effective_artifact") or {}
@@ -28,8 +24,6 @@ def readiness(case):
     from mino_nexus.contract.build_identity import build_identity
 
     current = build_identity()
-    # 版本号也是编译产物的一部分：程序升级后旧 job 不能继续冒充当前产物。
-    # 只比 compiler_contract 会漏掉“版本已升、合同常量未变”的发布。
     if any((job.get("build") or {}).get(key) != current[key]
             for key in ("nexus_version", "compiler_contract", "resource_catalog_version")):
         return "compile_contract_changed"
@@ -37,7 +31,6 @@ def readiness(case):
 
 
 def step_bundle(case: dict | None, case_step: int) -> dict:
-    """Read a captured step without importing the retired compiler."""
     if not isinstance(case, dict) or case_step <= 0:
         return {}
     meta = case.get("meta") if isinstance(case.get("meta"), dict) else {}
@@ -47,7 +40,6 @@ def step_bundle(case: dict | None, case_step: int) -> dict:
 
 
 def stored_step_summary(case: dict | None) -> dict:
-    """Historical plans are readable, but do not prove Scout script readiness."""
     meta = case.get("meta") if isinstance(case, dict) else None
     meta = meta if isinstance(meta, dict) else {}
     warnings = meta.get("key_compile_warnings")

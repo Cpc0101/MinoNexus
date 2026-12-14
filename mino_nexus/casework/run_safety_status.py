@@ -1,4 +1,3 @@
-"""Current resource safety is separate from the frozen historical verdict."""
 import time
 from mino_nexus.platform.identity import require_user_id
 

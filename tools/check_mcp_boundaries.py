@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline MCP origin, schema, response-budget and guide integration checks."""
 import json
 import os
 import runpy

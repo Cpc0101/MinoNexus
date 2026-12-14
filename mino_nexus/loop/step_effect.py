@@ -1,4 +1,3 @@
-"""用例步骤效果探针：预期文案是否已在屏上出现（纯 hierarchy，不调 LLM）。"""
 from __future__ import annotations
 
 import re
@@ -46,7 +45,6 @@ def _quoted_tokens(text: str) -> list[str]:
 
 
 def expected_absence_terms(expected: str) -> list[str]:
-    """否定类 expected：屏上应不存在某控件文案。"""
     raw = str(expected or "").strip()
     if not raw:
         return []
@@ -68,7 +66,6 @@ def probe_absence(
     nodes: list[dict[str, Any]],
     terms: list[str],
 ) -> tuple[bool, list[str]]:
-    """terms 在 hierarchy 上均不可见 → 命中。"""
     if not terms or not nodes:
         return False, []
     missing: list[str] = []
@@ -90,7 +87,6 @@ def probe_diagnostic(
     instruction: str = "",
     defer_expected_to_check: bool = False,
 ) -> dict[str, Any]:
-    """运维/日志：探针模式与命中摘要。"""
     exp = str(expected or "").strip()
     absent = expected_absence_terms(exp) if not defer_expected_to_check else []
     if absent:
@@ -159,7 +155,6 @@ def expected_profile_shape_config(expected: str) -> bool:
 
 
 def is_camera_not_profile_config(nodes: list[dict[str, Any]]) -> bool:
-    """相机取景/拍摄页：常有入镜提示或快门，但不是形象向导（无独立「完成」保存）。"""
     if not nodes:
         return False
     cam = match_any(
@@ -249,7 +244,6 @@ def probe_expected_for_do(
     instruction: str = "",
     defer_expected_to_check: bool = False,
 ) -> tuple[bool, list[str]]:
-    """do 阶段探针：expected 延后到 check 时，只用 instruction 引号内目标，避免「生成中」等弱命中拖住 do。"""
     if defer_expected_to_check:
         return probe("", nodes, instruction=instruction)
     if expected_profile_shape_config(expected):
@@ -263,7 +257,6 @@ def probe(
     *,
     instruction: str = "",
 ) -> tuple[bool, list[str]]:
-    """本步预期文案是否已在屏上出现。返回 (命中, 命中的关键词)。"""
     absent = expected_absence_terms(expected)
     if absent:
         return probe_absence(nodes, absent)
@@ -287,7 +280,6 @@ def localized_matches_step(
     instruction: str = "",
     expected: str = "",
 ) -> bool:
-    """定位到的逻辑页是否已覆盖本步引号内目标（不把别名模糊匹配当达成）。"""
     loc = localized if isinstance(localized, dict) else {}
     chosen = str(loc.get("chosen") or "").strip()
     try:
@@ -335,7 +327,6 @@ def maybe_mark_deferred_nav_tab(
     thought: str = "",
     coerce_done: bool = False,
 ) -> bool:
-    """expected 延后到 check 时，人已在目标页则 nav_tab 意图视为完成（底栏 Tab 可能已不可见）。"""
     from mino_nexus.loop.step_intent import instruction_required_intents
     from mino_nexus.loop.step_pointer import _expected_defers_to_check
     from mino_nexus.loop.fuse.thought_done import thought_implies_signal_done

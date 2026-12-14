@@ -1,4 +1,3 @@
-"""Refresh canonical stop facts and audit sealed writes without replaying actions."""
 import json
 import logging
 from time import monotonic
@@ -14,8 +13,6 @@ def fetch_stop_evidence(row, *, review_unknown=False):
     proof = _request(current, 'record.resource_status', timeout=5)
     if not isinstance(proof, dict):
         raise ValueError('stop_evidence_required')
-    # A historical isolation or missing lifetime flag still requires the sealed
-    # write audit; the fresh stop receipt alone cannot settle unknown actions.
     summary = current.get('summary') or {}
     uncertain = (records.execution_outcome_unknown(current) or records.resource_isolated(current)
                  or summary.get('execution_stopped') is not True
@@ -58,8 +55,6 @@ def audit_writes(row, *, review_unknown=False):
             if not isinstance(event.get('type'), str) or not event['type']:
                 _invalid_event(row, event, 'invalid_event_type')
             previous = event['seq']
-            # Older Scouts ignore the optional ``types`` filter. Tolerate the
-            # mixed stream while still binding every inspected write to its seq.
             if event['type'] not in ('tool/call', 'tool/result'):
                 continue
             data = event.get('payload')
@@ -78,8 +73,6 @@ def audit_writes(row, *, review_unknown=False):
                     writes.add(data['action_seq'])
             elif event.get('type') == 'tool/result':
                 capability, seq = data.get('capability_id'), data.get('action_seq')
-                # Auxiliary results (local wait, OTP box, page observation) borrow the
-                # previous device action sequence. They settle nothing about that action.
                 if capability in _AUXILIARY_CAPABILITIES:
                     if type(seq) is not int or seq < 0 or not _auxiliary_receipt(data):
                         _invalid_event(row, event, 'invalid_auxiliary_result')
@@ -87,7 +80,6 @@ def audit_writes(row, *, review_unknown=False):
                         seen.add(seq)
                         local_waits.add(seq)
                     continue
-                # Scout's checkout receipt is the only result with no device action behind it.
                 if capability == 'checkout':
                     if not _scout_checkout_receipt(data):
                         _invalid_event(row, event, 'invalid_internal_result')
@@ -95,7 +87,6 @@ def audit_writes(row, *, review_unknown=False):
                 if type(seq) is not int or seq < 0 or (seq == 0 and not _local_wait_receipt(data)):
                     _invalid_event(row, event, 'invalid_action_seq')
                 if data['action_seq'] not in seen:
-                    # Scout's local wait reports a result directly without a device call.
                     if not _local_wait_receipt(data):
                         _invalid_event(row, event, 'result_without_call')
                     seen.add(data['action_seq'])
@@ -160,7 +151,6 @@ _AUXILIARY_CAPABILITIES = ('wait', 'otp', 'control_observe')
 
 
 def _auxiliary_receipt(data):
-    """Read-only receipt that rides on the previous action sequence and proves no write."""
     if _local_wait_receipt(data):
         return True
     capability, executor, body = data.get('capability_id'), data.get('executor_used'), data.get('data')
@@ -170,7 +160,6 @@ def _auxiliary_receipt(data):
             or _unknown_write(data) or data.get('effect_class') == 'write'
             or 'execution_control' in body or 'execution' in body):
         return False
-    # Mailbox failures are read-only auxiliary receipts, not failed device writes.
     if capability == 'otp' and executor == 'core':
         return (data.get('status') == 'pass' and data['error'] == '' and data['reason_code'] == '') or (
             data.get('status') in ('blocked', 'fail') and bool(data['error']) and bool(data['reason_code']))

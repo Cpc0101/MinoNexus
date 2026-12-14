@@ -1,4 +1,3 @@
-"""用例脚本运行时。脚本只拿到 case，设备动作经现有派发口出去。"""
 from __future__ import annotations
 
 import time
@@ -11,7 +10,6 @@ from mino_nexus.core.schemas import PlanEvent
 from mino_nexus.loop.observe.agent_stream import emit_agent_event
 
 def _hierarchy_text(detail: dict) -> str:
-    """脚本看到的界面文本。节点上的 text 与 content_desc 都保留。"""
     text = str(detail.get("hierarchy_text") or detail.get("text") or "").strip()
     if text:
         return text[:4000]
@@ -48,7 +46,6 @@ def _note_fields(fields: dict[str, Any]) -> dict[str, Any]:
 
 
 def _prep_lines(case: dict[str, Any]) -> dict[int, str]:
-    """前置按编号对齐。没有编号时整段算第 1 条。"""
     from mino_nexus.core.case_text import parse_numbered_items_rules
 
     raw = str(case.get("precondition") or "").strip()
@@ -68,7 +65,6 @@ def _prep_lines(case: dict[str, Any]) -> dict[int, str]:
 
 
 class ScriptHalt(BaseException):
-    """墙钟耗尽或任务取消。脚本里的 except Exception 接不住。"""
 
     def __init__(self, message: str, *, reason_code: str):
         self.reason_code = reason_code
@@ -76,7 +72,6 @@ class ScriptHalt(BaseException):
 
 
 class ScriptAbort(Exception):
-    """步骤、断言或脚本主动失败。"""
 
     def __init__(self, message: str, *, reason_code: str = "script_failed"):
         self.reason_code = reason_code
@@ -84,7 +79,6 @@ class ScriptAbort(Exception):
 
 
 class ActionResult:
-    """一次动作的结果。脚本用 ok 决定要不要继续。"""
 
     def __init__(self, *, ok: bool, summary: str, status: str, data: dict[str, Any] | None = None):
         self.ok = bool(ok)
@@ -112,7 +106,6 @@ class _StepScope:
 
 
 class CaseRuntime:
-    """注入脚本的 case。操作和校验用同一步编号，分别取步骤原文和预期原文。"""
 
     def __init__(
         self,
@@ -165,15 +158,12 @@ class CaseRuntime:
             self._role = ""
 
     def prep(self, number: int) -> _StepScope:
-        """前置。日志标题用前置原文。"""
         return self._scope(number, "prep")
 
     def do(self, number: int) -> _StepScope:
-        """操作。日志标题用步骤原文。"""
         return self._scope(number, "do")
 
     def check(self, number: int) -> _StepScope:
-        """校验。日志标题用同号预期原文。"""
         return self._scope(number, "check")
 
     def _scope(self, number: int, role: str) -> _StepScope:
@@ -229,7 +219,6 @@ class CaseRuntime:
         return result
 
     def _publish_screen(self, shot, *, timeline: bool = True, name: str = "", extra: dict[str, Any] | None = None) -> dict[str, Any]:
-        """缩略图落到会话目录。timeline 为真时再追加一条 observe/screen。"""
         stored = self._store_thumb(shot, name=name)
         if not stored or not timeline or self.writer is None:
             return stored
@@ -277,7 +266,6 @@ class CaseRuntime:
         }
 
     def note(self, text: str = "", **fields: Any) -> None:
-        """把自定义证据写进会话。不查能力目录，也不派到设备。"""
         self._guard()
         from mino_nexus.core.note_payload import note_payload
         note = note_payload(text, fields)
@@ -307,7 +295,6 @@ class CaseRuntime:
         )
 
     def sample(self, duration_ms: int, interval_ms: int = 300, *, timeline: bool = True) -> dict[str, Any]:
-        """按间隔只截图，不调用模型。默认每一帧各进时间线一张。timeline 为假时时间线只留封面，整组帧随记录返回。"""
         duration = max(0, min(int(duration_ms), 30_000))
         interval = max(200, min(int(interval_ms), 5_000))
         started = time.perf_counter()
@@ -403,7 +390,6 @@ class CaseRuntime:
         return {"elapsed_ms": elapsed, "interval_ms": interval, "timeline": timeline, "sample_group": group, "frames": frames}
 
     def vlm_frame(self, index: int, prompt: str, *, verdict: str = "") -> str:
-        """对 sample 留下的某一帧做视觉判断。采集阶段不调用模型。"""
         try:
             shot = self._frames[int(index)]
         except (IndexError, TypeError, ValueError) as exc:
@@ -437,7 +423,6 @@ class CaseRuntime:
         app_id: str | None = None,
         platform: str | None = None,
     ) -> SimpleNamespace:
-        """Idempotently lease one account for a script-defined slot."""
         from mino_nexus.resources.accounts.lease import (
             account_login_policy,
             lease_scoped_script_account,
@@ -525,8 +510,6 @@ class CaseRuntime:
                     f"账号 slot={wanted_slot} 尚未租用，请先调用 case.nexus.account(slot=...)",
                     reason_code="resource_account_missing",
                 )
-            # Preserve old scripts that never leased an account and rely on the
-            # run context/environment OTP policy. Do not lease implicitly.
             result = self.event("get_otp")
             if not result.ok:
                 raise ScriptAbort(result.summary or "没有取到验证码", reason_code="otp_environment_unavailable")
@@ -723,7 +706,6 @@ class CaseRuntime:
         )
 
     def watch(self, frame, event, arg):
-        """脚本自己的每一行都看取消和墙钟，纯循环也能停。"""
         del arg
         if frame.f_code.co_filename not in _SCRIPT_FILES:
             return None

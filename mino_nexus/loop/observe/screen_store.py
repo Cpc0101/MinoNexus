@@ -1,7 +1,3 @@
-"""把步骤截图落到数据目录，会话里只存 /static 引用。
-
-base64 再被 session_log 裁成 `...(+N)` 后，界面会画出坏 JPEG。
-"""
 from __future__ import annotations
 
 import base64
@@ -16,7 +12,6 @@ def _safe(raw: str) -> str:
 
 
 def publish_screen(session_id: str, name: str, jpeg_b64: str) -> tuple[str, str]:
-    """写入 uploads/session-thumbs。返回路径和 JPEG 字节的哈希。失败时两者都是空串。"""
     raw = str(jpeg_b64 or "").strip()
     if raw.startswith("data:") and "," in raw:
         raw = raw.split(",", 1)[1]

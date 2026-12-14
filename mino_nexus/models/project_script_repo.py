@@ -1,4 +1,3 @@
-"""项目用例脚本仓库。库里只留地址，代码在工作目录的检出里。"""
 from __future__ import annotations
 
 from sqlalchemy import Column, String, Text

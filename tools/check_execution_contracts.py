@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Offline admission/projection smoke. No server, device, or business database."""
 from __future__ import annotations
 
 import json

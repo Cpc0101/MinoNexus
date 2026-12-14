@@ -1,9 +1,3 @@
-"""Reviewed platform migration transactions, separate from normal startup.
-
-Plans contain field paths and platform/identity values only. Historical runs,
-sessions, frozen publications, credentials and lock keys are immutable here.
-Production activation requires consumer acceptance and a quiescent database.
-"""
 from __future__ import annotations
 
 from contextlib import closing
@@ -121,7 +115,6 @@ def _patch(raw, column, edits, *, reverse=False):
             old_key, new_key = (after, before) if reverse else (before, after)
             if not isinstance(parent, dict) or old_key not in parent or new_key in parent:
                 raise ValueError('migration_identity_collision_or_missing')
-            # Move the value intact; plans never export the referenced document.
             parent[new_key] = parent.pop(old_key)
             continue
         if reverse:
@@ -166,7 +159,6 @@ def _quiescent(db):
             placeholders = ','.join('?' for _ in active)
             if db.execute(f'SELECT 1 FROM "{table}" WHERE status IN ({placeholders}) LIMIT 1', tuple(active)).fetchone():
                 raise ValueError('migration_active_compile' if table == 'case_compile_jobs' else 'migration_active_task')
-    # Conservatively refuse rather than recycle leases/isolation during migration.
     for table in ('device_reservations', 'device_resource_leases'):
         if table in tables and db.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone():
             raise ValueError('migration_resources_not_quiescent')
@@ -207,7 +199,6 @@ def _group_edits(edits):
         _validate_value(column, path, edit.get('after'), op)
         if op == 'rename_key' and edit.get('before') != path[-1]:
             raise ValueError('migration_identity_mapping_invalid')
-        # Only value domains explicitly needed for migration are exported.
         if op != 'add':
             before = edit.get('before')
             if not isinstance(before, (str, list)) or isinstance(before, list) and any(not isinstance(x,str) for x in before):
@@ -221,15 +212,6 @@ def _group_edits(edits):
 
 
 def prepare(database, edits, *, reviewer, acceptance):
-    """Create CAS guards for an explicit reviewed inventory, never infer Mobile.
-
-Each edit: table, rowid, column, path, operation=set|add|remove|rename_key,
-before/after. rename_key is restricted to reviewed desktop SN map keys;
-before/after contain only the keys, not the referenced document. Put a key
-rename before edits beneath its new key; rollback reverses that order.
-Acceptance contains versioned evidence refs, not boolean claims of completion.
-No full JSON cells or credential-bearing backups appear in the returned plan.
-"""
     source = _source(database)
     if not isinstance(reviewer, str) or not reviewer.strip() or not isinstance(acceptance, dict):
         raise ValueError('migration_review_required')
@@ -266,19 +248,12 @@ def _backup(source, destination):
 
 
 def apply(database, plan, *, backup_path, reverse=False):
-    """Atomic CAS apply/rollback. Rollback only touches reviewed cells, not new data.
-
-Caller must stop writers/registrations for the whole identity cutover. SQLite's
-write transaction makes the backup and the CAS changes consistent; a later
-writer still requires the synchronized consumers recorded in acceptance.
-"""
     source = _source(database)
     if not isinstance(plan, dict):
         raise ValueError('migration_plan_invalid')
     body = {k:v for k,v in plan.items() if k != 'plan_id'}
     if plan.get('schema') != SCHEMA or plan.get('database') != str(source) or _digest(body) != plan.get('plan_id'):
         raise ValueError('migration_plan_invalid')
-    # Revalidate editable plan structure; a digest alone is not authorization.
     edits = [e for c in plan.get('cells', []) for e in c.get('edits', [])]
     if (not isinstance(plan.get('reviewer'), str) or not plan['reviewer'].strip()
             or not isinstance(plan.get('acceptance'), dict) or set(plan['acceptance']) != set(CONSUMERS)
@@ -325,8 +300,6 @@ writer still requires the synchronized consumers recorded in acceptance.
                 resulting_hash = cell['before_hash'] if reverse else cell['after_hash']
                 if _cell_hash(value, column) != resulting_hash:
                     raise ValueError('migration_result_mismatch')
-                # Reverse JSON serialization may differ; compare semantic edits,
-                # never replace the complete old document from a stale backup.
                 updates.append((table,column,rowid,value))
             backup = _backup(source, backup_path)
             for table,column,rowid,value in updates:

@@ -1,4 +1,3 @@
-"""Public views of already-authorized runs. No cache access or writes."""
 from __future__ import annotations
 
 import copy
@@ -133,7 +132,6 @@ def to_task_json(doc: dict[str, Any] | None, *, include_cases: bool = True, db=N
                 case.update(status_sync_at=record["updated_at"], summary_version=record["summary_version"],
                             detail_availability=record["summary"].get("detail_availability", "pending"))
     render = _public_case if include_cases else _case_brief
-    # Compute against the full admitted case, before summary filtering removes evidence.
     task["cases"] = [
         {**render(case), "result_status": result(case, doc),
          "resource_isolated": bool(case.get("resource_isolated"))}
@@ -178,7 +176,6 @@ def _case_brief(case: dict[str, Any]) -> dict[str, Any]:
 
 
 def _public_case(case: dict[str, Any]) -> dict[str, Any]:
-    """详情接口：保留用例原文，执行轨迹单独放 engine_steps。"""
     row = dict(case)
     row.pop("runtime_account_selectors", None)
     row["title"] = _case_display_title(row)

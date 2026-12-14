@@ -1,4 +1,3 @@
-"""Owner-scoped, paginated resource inventory; no execution or release side effects."""
 from copy import deepcopy
 import hashlib
 import json
@@ -29,7 +28,6 @@ def snapshot(task_id, *, offset=0, limit=20):
     owner = require_user_id()
     items = []
     with session_scope() as db:
-        # Pin all SQLite reads to one deferred read transaction, never a writer.
         db.execute(text('BEGIN'))
         run = db.get(AppRegressionRun, task_id)
         if run is None or run.owner_user_id != owner:
@@ -68,7 +66,6 @@ def snapshot(task_id, *, offset=0, limit=20):
         for row in db.query(DeviceResourceLease).filter(DeviceResourceLease.run_id.in_(aliases)):
             items.append({'kind': 'device_lease', **{key: getattr(row, key) for key in (
                 'id', 'run_id', 'sn', 'case_id', 'leased_at', 'expires_at')}})
-        # JSON extraction selects holder aliases without exporting credentials.
         for row in db.query(PoolAccount).filter(
                 text("json_extract(pool_accounts.lease, '$.run_id') IN (SELECT value FROM json_each(:aliases))")
                 ).params(aliases=json.dumps(sorted(aliases))):

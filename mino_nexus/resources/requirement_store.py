@@ -1,4 +1,3 @@
-"""Project requirement catalog; App.env contains a compatibility projection."""
 from contextlib import nullcontext
 from copy import deepcopy
 from sqlalchemy import text
@@ -30,7 +29,6 @@ def _snapshot(db, row, actor):
 
 
 def materialize(db, project_id):
-    """Move legacy groups once, retaining divergent app links as unread references."""
     actor = project_actor(db, project_id)
     existing = {row.requirement_id for row in db.query(ProjectRequirement).filter_by(project_id=project_id)}
     grouped = {}

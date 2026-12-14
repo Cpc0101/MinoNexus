@@ -1,8 +1,3 @@
-"""会话事实失效：登录态一旦可疑，立刻把 ctx 的会话事实置为未知。
-
-原在 `loop/observe/session_persist.py`；`services/resource_transition` 需要它，
-但 services 不该为此 import loop。
-"""
 from __future__ import annotations
 
 from typing import Any

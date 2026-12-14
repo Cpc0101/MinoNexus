@@ -103,7 +103,6 @@ def claim(token: str, worker_id: str) -> bool:
                 stale_process = True
             except (ValueError, PermissionError):
                 pass
-        # worker_id embeds server pid; a finished thread must not block reclaim until lease expires.
         available = or_(CaseImportPreview.worker_id == "", CaseImportPreview.worker_expires_at < _now().isoformat())
         if stale_process:
             available = or_(available, CaseImportPreview.worker_id == previous_worker)

@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Disposable HTTP/pure-contract regression; no providers, devices or shared DB.
-
-Run with python -B tools/check_business_question_delivery.py. SQLite opens are
-restricted to TemporaryDirectory; socket network operations are rejected.
-Synthetic sealed receipts are reduced by the production evidence contract.
-"""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -370,8 +364,6 @@ def http_contracts(base):
             with db.session_scope() as session:
                 session.add(WorkflowSheetWriteback(id=original_id, slot=original_id, owner_user_id=OWNER,
                     workflow_id='http', case_id=unit, status=status, binding=binding, updated_at=AT))
-            # The first read is the task closeout itself, before any workflow
-            # read has persisted the historical unknown sentinel.
             error = call('POST', task_path + '/event', {'event_id': original_id + '-complete', 'status': 'completed',
                 'summary': 'Synthetic closeout'}, status=409)
             check(status + ': old final cannot bypass task closeout', 'Unfinished workflow' in error['detail'])

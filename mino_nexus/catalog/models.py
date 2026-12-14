@@ -1,4 +1,3 @@
-"""能力目录的内存模型。真源是 catalog_entries.kind。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -7,7 +6,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class Implementation(BaseModel):
-    """一条执行路径。low_level 原样进 EXECUTE，给 Scout 用。"""
 
     model_config = ConfigDict(extra="allow")
 
@@ -28,7 +26,6 @@ class CapabilityUI(BaseModel):
 
 
 class Capability(BaseModel):
-    """可调用能力。kind = prep | do | check | generic | recovery（recovery 为恢复原子）。"""
 
     model_config = ConfigDict(extra="allow")
 

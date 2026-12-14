@@ -1,4 +1,3 @@
-"""do 阶段：step_program_keys → 子里程碑 + do_program_plan（供 agent-vision-plan 只读）。"""
 from __future__ import annotations
 
 import json
@@ -24,7 +23,6 @@ _NOOP_MARKERS = (
 
 
 def _specific_intent(clause: str, ctx: Any) -> str:
-    """这段话有没有**专门**的意图条目（排除 general.navigate 兜底）。"""
     try:
         from mino_nexus.knowledge.intent_graph import intent_for_text
 
@@ -36,7 +34,6 @@ def _specific_intent(clause: str, ctx: Any) -> str:
 
 
 def _observation_only(clause: str) -> bool:
-    """这一步原文是否只是观察/不操作。"""
     text = str(clause or "")
     return any(m in text for m in _NOOP_MARKERS)
 
@@ -63,7 +60,6 @@ def resolve_do_program_plan(
     bundle = step_bundle(c, case_step)
     plan = bundle.get("do_program_plan") if isinstance(bundle.get("do_program_plan"), dict) else {}
     setattr(cursor, "do_program_plan", plan)
-    # 执行侧也带当前意图，守卫/事件日志/策略边不用再各自猜步骤语义。
     intent_id = next((str(step.get("intent_id") or "") for step in (plan.get("steps") or [])
                       if isinstance(step, dict) and step.get("intent_id")), "")
     if intent_id:
@@ -148,8 +144,6 @@ def milestones_from_do_program(plan: dict[str, Any], *, app_id: str = "", ctx: A
             ctx=ctx,
         )
         if row.get("hook_cap") == "input_text":
-            # 原子输入也需要明确的聚焦动作，不能只给全局登录块配对。
-            # 目标继承作者输入项，绝不把待写入值作为 selector。
             params = row.get("params") or {}
             target = params.get("element") or params.get("target") or {}
             if not isinstance(target, dict):
@@ -212,9 +206,6 @@ def seed_do_milestones_from_plan(
             clause = str(case.get("steps_raw") or case.get("name") or "")
         row = handoff_milestone(clause, milestone_id="intent_handoff_do", reason="no_executable_steps")
         if not _specific_intent(clause, ctx):
-            # 没有专门意图对上这段话时，不要再落到 general.navigate 兜底：
-            # 通用导航需要一个锚点，绕一圈只会以 intent_target_unresolved 收场
-            # （cr-af540b4a6ecf 的 api-1-211）。直接把这一步交给模型看图完成。
             row.update(kind="visual_action", status="pending", optional=False)
             row.pop("hook_cap", None)
             row["intent_handoff"] = False
@@ -224,9 +215,6 @@ def seed_do_milestones_from_plan(
                 writer.append("do/model_step", {"milestone_id": "intent_handoff_do",
                               "clause": clause[:200], "reason": "no_specific_intent"})
         if _observation_only(clause):
-            # 「在按钮界面不做任何操作」这类步骤本来就没有可执行动作。
-            # 以前无条件派意图，模型被迫去点一个不存在的锚点，最后以
-            # milestone_plan_incomplete 收场（cr-318e39386a3b 的 api-1-228）。
             row.update(status="pass", optional=True, noop=True,
                        title=f"{clause[:200]}（该步骤不要求操作）")
             row.pop("hook_cap", None)

@@ -1,4 +1,3 @@
-"""Project quota for the publishing Scout's local library. Bytes are not stored here."""
 from sqlalchemy import Column, String, Integer
 from mino_nexus.core.database import Base
 

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Inject socket/worker stalls; use production MCP routes with disposable SQLite."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack

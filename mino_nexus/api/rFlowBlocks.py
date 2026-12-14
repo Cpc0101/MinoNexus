@@ -1,4 +1,3 @@
-"""通用逻辑块 catalog 与应用 override（Console / Studio）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -42,7 +41,6 @@ class FlowBlockCatalogWriteBody(BaseModel):
 
 @router.get("")
 def list_flow_blocks(_sess: dict = Depends(current_session)):
-    """只读列表。槽位与事件目录里同一个 block_id 对齐。"""
     from mino_nexus.resources.case_resource_key_catalog import catalog_payload
 
     slots_by_block: dict[str, list[dict[str, Any]]] = {}
@@ -69,7 +67,6 @@ def get_flow_block_catalog(
     channel: str = "",
     _sess: dict = Depends(current_session),
 ):
-    """通用逻辑块库（`app_id=__global__`）；`channel=web|android|ios` 可筛。"""
     return ok({
         "items": list_catalog(channel=str(channel or "").strip()),
         "app_id": GLOBAL_APP_ID,
@@ -90,7 +87,6 @@ def put_flow_block_catalog(
     body: FlowBlockCatalogWriteBody,
     _sess: dict = Depends(require_packs_writer),
 ):
-    """更新或创建全局逻辑块（Console FSM 编排页，P3）。"""
     row = upsert_global_block(
         block_id=str(block_id or "").strip(),
         display_name=body.display_name,

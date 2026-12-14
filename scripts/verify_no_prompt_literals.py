@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""拦截写回 .py 的 prompt 字面量。中英文都算。"""
 from __future__ import annotations
 
 import ast

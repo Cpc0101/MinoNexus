@@ -1,4 +1,3 @@
-"""能力目录查询：按连通性 + 平台过滤。impl.executor 对 Scout 上报的通道名。"""
 from __future__ import annotations
 
 from typing import Any, Optional
@@ -59,12 +58,10 @@ def filter_capabilities(
     platform: str = "",
     drop_when_no_impl: bool = True,
 ) -> list[Capability]:
-    """连通性看 impl.executor 是否在 Scout 通道里；无 implementation 的本地能力仍保留。"""
     out: list[Capability] = []
     for cap in list_capabilities(kinds=kinds):
         if cap.enabled is False or cap.lifecycle != "active":
             continue
-        # ui_coverable 只进覆盖统计，不再决定模型能否看见/程序能否派发（规划 §4）。
         if not platform_ok(list(cap.platforms or []), platform):
             continue
         kept: list[Implementation] = []
@@ -87,13 +84,7 @@ def reload() -> dict[str, Any]:
     }
 
 
-
 def runtime_contract_diagnostics(capabilities: dict[str, Capability]) -> list[dict[str, Any]]:
-    """Expose runtime-policy gaps separately from syntactic catalog load errors.
-
-    No enablement changes or inferred implementations. A configured disable is
-    explicit, and target-specific connectivity still belongs to live binding.
-    """
     from mino_nexus.contract.interrupt_caps import BUILTIN_INTERRUPT_CAPS
     from mino_nexus.contract.executor_sets import CATALOG_CHILDREN
     expected = {cid: {"prep", "do"} for cid in BUILTIN_INTERRUPT_CAPS}
@@ -122,12 +113,6 @@ def runtime_contract_diagnostics(capabilities: dict[str, Capability]) -> list[di
 
 
 def framework_contract_diagnostics() -> list[dict[str, Any]]:
-    """Check framework command names against the shared wire contract.
-
-    Framework commands such as hierarchy/screenshot are not catalog rows. They
-    therefore must not be checked for capability lifecycle, phases or
-    implementations; only their protocol-level dispatch names are relevant.
-    """
     from mino_nexus.contract.binding import READ_EVENTS
     from mino_nexus.contract.executor_sets import FRAMEWORK_CHILDREN
     from mino_nexus.core.protocol import OBSERVE_CAPS

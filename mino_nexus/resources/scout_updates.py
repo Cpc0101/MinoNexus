@@ -1,4 +1,3 @@
-"""Fixed-build Scout updates; hold only new admissions, never existing steps."""
 from __future__ import annotations
 
 import asyncio
@@ -52,8 +51,6 @@ def diagnostic_fields(row):
 
 def hold(db, node_id):
     row = db.query(ScoutUpdate).filter_by(slot=node_id).first()
-    # The caller holds BEGIN IMMEDIATE: timeout, cancellation and install compete
-    # for the same durable row. Never expire an already dispatched operation.
     if (row and row.state == "waiting_idle" and row.dispatched_at is None
             and row.deadline <= time.time()):
         row.state, row.slot = "expired", None
@@ -89,7 +86,6 @@ def _supports(node):
 def request(node_id, owner, opid, params, *, resume_expired_deadline=None):
     if resume_expired_deadline is not None:
         return _resume_expired(node_id, owner, opid, params, resume_expired_deadline)
-    # A Nexus hold blocks new work, not lookup of an existing idempotent request.
     with session_scope() as db:
         previous = db.get(ScoutUpdate, opid)
         if previous:
@@ -109,8 +105,6 @@ def _resume_expired(node_id, owner, opid, params, expected_deadline):
             raise HTTPException(404, "没有这个账号和节点的更新操作")
         if row.params != params:
             raise HTTPException(409, "恢复必须保留原操作的全部参数")
-        # The observed deadline is a compare-and-swap token. Replaying a recovery
-        # must not renew the idle window again, including after a second expiry.
         if row.deadline != expected_deadline:
             return public(row)
         if row.state != "expired" or row.dispatched_at is not None or row.slot is not None:
@@ -134,8 +128,6 @@ def _resume_expired(node_id, owner, opid, params, expected_deadline):
 
 def _request_new(node_id, owner, opid, params):
     from mino_nexus.resources.node_registry import get_registry
-    # Registry registration persists to SQLite while holding its own lock. Read
-    # the node before acquiring the DB writer, never invert those lock orders.
     live = get_registry().get_node(node_id)
     with session_scope() as db:
         db.execute(text("BEGIN IMMEDIATE"))
@@ -204,7 +196,6 @@ def get(node_id, opid="", *, owner_user_id=None, owner=None):
                 return None
             result = public(row, live)
             snapshot = SimpleNamespace(node_id=row.node_id, owner_user_id=row.owner_user_id, state=row.state)
-    # Lifecycle convergence commits before potentially expensive read-only diagnostics.
     with session_scope() as db:
         result["current_idle_observation"] = idle_observation(db, snapshot, live, source="status_request")
     return result
@@ -226,12 +217,6 @@ def cancel(node_id, opid, *, owner=None):
 
 
 def is_timed_out_cancelled_receipt_only(db, run, node_id: str) -> bool:
-    """Return True when a cancelled running task only has timed-out Scout receipts on node_id.
-
-    Resource isolation and reservations stay intact until closed via manual receipt
-    closure or late receipt recovery, but such stranded receipts must not deadlock
-    Scout maintenance upgrades; Scout still enforces local busy checks on submit.
-    """
     payload = run.payload if isinstance(run.payload, dict) else {}
     if run.status != "running" or not payload.get("cancel_requested"):
         return False
@@ -299,7 +284,6 @@ def occupancy(db, node_id, owner="", *, first_only=False):
                 if ignored_timed_out:
                     out["ignored_timed_out_receipts"] = ignored_timed_out
                 return out
-    # Unknown IDE effects remain blocking until the existing review path resolves them.
     tools = db.query(NodeToolTask).filter_by(node_id=node_id).filter(NodeToolTask.active_slot.is_not(None))
     for task in tools.yield_per(100):
         blocked = True
@@ -360,7 +344,6 @@ async def _exchange(live, action, opid, params=None, *, timeout=25):
     receipt = extra.get("update")
     if not isinstance(receipt, dict) or receipt.get("operation_id") != opid:
         return None
-    # The build comes from the transport RESULT, never the operation's saved JSON.
     identity = extra.get("execution_identity") or {}
     build = identity.get("build") or {}
     observed = ""
@@ -386,13 +369,10 @@ def _pin_baseline(opid, live, build_id):
         row.result = {**(row.result or {}), "last_submit_observation": observation}
 
 
-# One scan, eight polling phases, plus explicit original-operation recovery.
 UPDATE_DB_WORKERS = BoundedWorkers("scout-update-db", 12)
 
 
 async def _db_phase(fn, *args):
-    # Deadline/cancellation stops the coroutine before its next network send.
-    # A still-running transaction retains capacity and is tracked by lifespan.
     return await UPDATE_DB_WORKERS.run(fn, *args, timeout=45.0, label="update-phase")
 
 
@@ -400,9 +380,6 @@ async def _send(live, action, opid, params=None):
     from mino_nexus.resources.node_registry import get_registry
     registry = get_registry()
     if action == "submit":
-        # Pin the loaded build in SQLite BEFORE the first update/swap, even if
-        # its ACK is lost. A missing baseline cannot later be inferred from a
-        # rolled_back response. Older Scouts may still prove forward success.
         try:
             before = await _exchange(live, "status", opid, timeout=3)
         except Exception:
@@ -449,8 +426,6 @@ def _prepare_tick(opid):
             return
         op_params = dict(row.params)
         if row.state == "waiting_idle":
-            # This persisted handoff is written BEFORE sending. After a crash only
-            # query the original op, never submit an uncertain installation again.
             row.state, row.dispatched_at = "installing", time.time()
             live_pg = getattr(live, "scout_process_generation", "") or ""
             obs = {"submitted_at": row.dispatched_at, "outcome": "unknown"}
@@ -501,8 +476,6 @@ def _persist_tick(opid, action, receipt):
                 "busy_reason": busy_reason or {"reason_code": "scout_busy_reason_unavailable"}}}
         elif state in {"installing", "restarting", "verifying", "needs_operator", "failed", "rolled_back", "succeeded"}:
             if state in TERMINAL:
-                # The helper certifies the swap; the *current* authenticated
-                # Scout must independently report the same clean loaded build.
                 target = row.params.get("build_id")
                 submit_obs = (row.result or {}).get("last_submit_observation") or {}
                 baseline = submit_obs.get("baseline_build_id")
@@ -543,11 +516,10 @@ def _with_live_reply(live, persist, *args):
             owner_user_id=live.owner_user_id, connection_generation=live.node_connection_generation,
             process_generation=live.scout_process_generation, revoked=lambda: False, deadline=deadline)
     try:
-        # Recheck and hold the socket generation across the database commit.
         with bind_callback_scope(scope):
             persist(*args)
     except PermissionError:
-        pass  # Displaced connection or expired fence; a fresh status must reconcile.
+        pass
 
 
 def _persist_reply(live, opid, action, receipt):
@@ -562,14 +534,12 @@ async def tick(opid):
     try:
         receipt = await _send(live, action, opid, op_params if action == "submit" else None)
     except Exception:
-        return  # last confirmed state survives disconnect; hold remains
+        return
     if isinstance(receipt, dict) and receipt.get("operation_id") == opid:
         await _db_phase(_persist_reply, live, opid, action, receipt)
 
 
 async def reconcile_operator_receipt(node_id, opid, owner):
-    # Status is never submit/cancel. Never release a hold merely because the
-    # Scout rebooted, looks idle, or has lost the original operation directory.
     from mino_nexus.resources.node_registry import get_registry
     live = get_registry().get_node(node_id)
     if not _supports(live) or live.owner_user_id != owner:
@@ -583,12 +553,6 @@ async def reconcile_operator_receipt(node_id, opid, owner):
 
 
 async def reconcile_unstarted(node_id, opid, owner):
-    """Audited recovery for an interrupted pre-send handoff (not_found).
-
-    Requires the exact same authenticated Scout process generation pinned before
-    submit, then asks Scout to write a terminal unstarted_fenced tombstone under
-    install.lock so any delayed submit can never execute.
-    """
     from mino_nexus.resources.node_registry import get_registry
     registry = get_registry()
     live = registry.get_node(node_id)
@@ -663,8 +627,6 @@ async def worker():
                     if len(inflight) == _UPDATE_CONCURRENCY:
                         await asyncio.wait(inflight.values(), return_when=asyncio.FIRST_COMPLETED)
                     inflight = {key: job for key, job in inflight.items() if not job.done()}
-                    # Keyset order advances even past inflight nodes. An idle
-                    # prefix never monopolizes slots; only this page is loaded.
                     ids = await _db_phase(_active_operations, after, end, _UPDATE_CONCURRENCY - len(inflight))
                     if not ids:
                         break

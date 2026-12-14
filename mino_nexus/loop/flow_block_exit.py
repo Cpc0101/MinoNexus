@@ -1,4 +1,3 @@
-"""逻辑块步级 / 块级准出。输入必须读回；块级失败拦住 do→check。"""
 from __future__ import annotations
 
 import re
@@ -15,7 +14,6 @@ _COORD_AT_RE = re.compile(r"@\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)")
 
 
 def _landing_px(summary: str) -> tuple[int, int] | None:
-    """设备回执里的落点是视口像素，例如 输入(sms_code)@(1037,410)。"""
     m = _COORD_AT_RE.search(str(summary or ""))
     if not m:
         return None
@@ -29,7 +27,6 @@ def _sent_vs_landing(
     viewport_w: int,
     viewport_h: int,
 ) -> tuple[bool | None, str]:
-    """千分比 × 视口 对回执像素。无法比较时返回 (None, "")。"""
     if sent_x is None or sent_y is None or viewport_w <= 0 or viewport_h <= 0:
         return None, ""
     landing = _landing_px(summary)
@@ -68,12 +65,6 @@ def device_input_text_exit(
     viewport_w: int = 0,
     viewport_h: int = 0,
 ) -> tuple[str, str]:
-    """返回 (exit_status, reason)。pass | fail | inconclusive。
-
-    web_coordinate_only 只说明落点方式，不关闭焦点检查和读回。
-    field_value 为 None 表示这次没有读回；空字符串表示读过但框里是空的。
-    焦点是否落在派单点上：派单千分比按视口宽高换成像素，再和回执像素比。
-    """
     del web_coordinate_only
     summ = str(summary or "").strip()
     fld = str(field or "").strip().lower()
@@ -108,7 +99,6 @@ def device_input_text_exit(
         if _INPUT_OK_RE.search(summ):
             if re.search(r"\d{4,8}", body) or _SMS_FIELD_RE.search(summ):
                 return "pass", "sms_field_input"
-            # 设备回执会把验证码收成「输入 6 字」，位数与本次要填的码一致即准出。
             if re.fullmatch(r"\d{4,8}", exp) and re.search(
                 rf"输入\s*{len(exp)}\s*字", summ
             ):
@@ -118,7 +108,6 @@ def device_input_text_exit(
             return "pass", "sms_field_input"
         return "inconclusive", "sms_summary_unverified"
     if fld in ("email", "login_email"):
-        # 回执形如 输入(email)@(x,y)，坐标里的 @ 和字段名不能当成已经写入邮箱框。
         if field_value is None or not str(field_value).strip():
             return "fail", "field_value_unread"
         got = str(field_value).strip()
@@ -139,7 +128,6 @@ def coalesce_input_text_device_status(
     field: str = "",
     params: dict[str, Any] | None = None,
 ) -> str:
-    """设备 HTTP status 与 summary 准出对齐，避免 pass + exit fail 分裂。"""
     p = params or {}
     field_value = p.get("_field_value") if p.get("_field_value_read") else None
     exit_st, _ = device_input_text_exit(
@@ -199,7 +187,6 @@ def milestone_device_exit_ok(
     summary: str,
     params: dict[str, Any] | None = None,
 ) -> tuple[bool, str, str]:
-    """hook+device 里程碑是否允许标 pass。"""
     mid = str(row.get("id") or "")
     cap = str(capability_id or "").strip()
     if hook_device_row(row):
@@ -242,7 +229,6 @@ def evaluate_login_block_exit_shadow(
     *,
     writer: Any = None,
 ) -> bool:
-    """do→check 前评估登录块。返回 True 表示拦住流转。"""
     from mino_nexus.loop.milestones import login_flow_under_milestones, read_state
 
     if not login_flow_under_milestones(cursor):

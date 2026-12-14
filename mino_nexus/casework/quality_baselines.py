@@ -1,4 +1,3 @@
-"""Published baselines pin document, rule, case, data and script revisions."""
 from copy import deepcopy
 from sqlalchemy import text
 from mino_nexus.contract.quality import bounded, digest, now, QualityError

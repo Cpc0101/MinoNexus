@@ -1,4 +1,3 @@
-"""文案匹配合同；作者指定文案与跨语言意图分别验证。旧快照不重写。"""
 from __future__ import annotations
 
 import re
@@ -11,7 +10,6 @@ _INTENT = re.compile(r"不要求逐字|不限定文案|非指定文案|(?:语义
 
 
 def compiled_text_rules(mode: str, rules: dict[str, Any], source: str) -> dict[str, Any]:
-    """只在新编译时选择默认策略；不能因升级改写历史 exact 检查点。"""
     out = dict(rules)
     if mode not in TEXT_MODES:
         return out

@@ -1,4 +1,3 @@
-"""E10 event retirement and reviewable candidates. Never edits source/history or DB."""
 from copy import deepcopy
 import hashlib
 import json
@@ -46,7 +45,6 @@ def launch_params(params, *, former_id):
     if not isinstance(params, dict):
         raise ValueError('launch_params_invalid')
     result = deepcopy(params)
-    # No implicit conversion of selectors, paths, navigation targets or credentials.
     if set(result) - {'url', 'package', 'wait_ms', 'wait_sec'}:
         raise ValueError('launch_params_require_review')
     url, package = result.get('url'), result.get('package')
@@ -74,7 +72,6 @@ def launch_params(params, *, former_id):
 
 
 def migration_candidate(document, *, context='plan'):
-    """New candidate only; recovery business actions require explicit block redesign."""
     if context not in {'plan', 'block', 'recovery'}:
         raise ValueError('event_migration_context_invalid')
     original = deepcopy(document)
@@ -109,7 +106,6 @@ def migration_candidate(document, *, context='plan'):
                             raise ValueError('business_block_reference_conflict')
                         if any(k in EVENT_FIELDS and v != cid for k, v in value.items()):
                             raise ValueError('mixed_event_fields_require_review')
-                        # Recompile the new block reference; never reuse old binding/publication.
                         for key in EVENT_FIELDS | {'exec_caps', 'event_ids'}:
                             value.pop(key, None)
                         value.update(kind='flow_block', block_id=BLOCKS[cid])
@@ -125,7 +121,7 @@ def migration_candidate(document, *, context='plan'):
             for key, item in list(value.items()):
                 if key not in PRESERVE and key not in EVENT_FIELDS:
                     walk(item, (*path, key))
-    references(candidate)  # Depth/shape guard before recursive transformation.
+    references(candidate)
     walk(candidate)
     def clear_caches(value):
         if isinstance(value, list):
