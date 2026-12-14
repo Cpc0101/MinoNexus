@@ -482,11 +482,11 @@ jobs:
           cd "$DEPLOY_DIR"
           container_id=$(docker compose ps -q nexus | head -n 1)
           test -n "$container_id" || { echo 'Nexus container is not running' >&2; exit 1; }
-          docker inspect "$container_id" | python3 - "$EXPECTED_IMAGE" \
+          python3 - "$container_id" "$EXPECTED_IMAGE" \
             "$MINO_NEXUS_PUBLIC_URL" "$MINO_WORKBENCH_PUBLIC_URL" "$MINO_SCOUT_MANIFEST_URL" "$MINO_WORKBENCH_ORIGINS" <<'PY'
-          import json, sys
-          expected_image, nexus_url, wb_url, scout_url, wb_origins = sys.argv[1:]
-          c = json.load(sys.stdin)[0]
+          import json, subprocess, sys
+          cid, expected_image, nexus_url, wb_url, scout_url, wb_origins = sys.argv[1:]
+          c = json.loads(subprocess.check_output(["docker", "inspect", cid], text=True))[0]
           assert c["Config"]["Image"] == expected_image, (c["Config"]["Image"], expected_image)
           env_set = set(c["Config"]["Env"] or [])
           for required in (

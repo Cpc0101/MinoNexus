@@ -469,10 +469,11 @@ new_container=$(docker compose ps -q nexus | head -n 1)
 test -n "$new_container"
 health=$(cat "$health_file")
 printf '%s' "$health" | grep -Fq "\"nexus_version\":\"$version\""
-docker inspect "$new_container" | python3 - "$image" "$proxy_ips" <<'VERIFY_CONTAINER'
-import json, sys
+docker_inspect_json=$(docker inspect "$new_container")
+INSPECT_JSON="$docker_inspect_json" python3 - "$image" "$proxy_ips" <<'VERIFY_CONTAINER'
+import json, os, sys
 expected_image, expected_proxy = sys.argv[1:]
-rows = json.load(sys.stdin)
+rows = json.loads(os.environ["INSPECT_JSON"])
 assert len(rows) == 1, f"Expected 1 nexus container, got {len(rows)}"
 c = rows[0]
 assert c["State"]["Status"] == "running", c["State"]
