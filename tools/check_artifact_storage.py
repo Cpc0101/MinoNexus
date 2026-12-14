@@ -195,7 +195,7 @@ def local(client, owner, root):
         assert response.status_code == 200 and response.content == blob
     assert data(client.get(STATUS, headers=owner)) == dict(
         backend="local", relay_mode="server_proxy", local_used_bytes=150, local_max_bytes=200,
-        ttl_days=7, trace_ttl_days=3, s3_configured=False)
+        ttl_days=7, trace_ttl_days=3, s3_ttl_days=90, s3_trace_ttl_days=30, s3_configured=False)
     newer = data(multipart(client, b"t" * 40, "application/zip"))
     assert store.prune_local_artifacts(50)["freed_bytes"] == 40
     assert client.get(newer["url"], headers=owner).status_code == 410
@@ -238,7 +238,8 @@ def remote(client, owner, root, endpoint):
         assert "HTTP 403 (AccessDenied: Denied" in str(exc) and ACCESS not in str(exc) and SECRET not in str(exc)
     else:
         raise AssertionError("expected S3 access denial")
-    assert relayed["storage_backend"] == "s3" and relayed["expires_at"] is None
+    assert relayed["storage_backend"] == "s3"
+    assert datetime.fromisoformat(relayed["expires_at"]) - datetime.fromisoformat(relayed["created_at"]) == timedelta(90)
     assert not list(root.iterdir())
     no_redir = client.get(relayed["url"] + "?redirect=1&inline=1", headers=owner, follow_redirects=False)
     assert no_redir.status_code == 200 and no_redir.content == blob
@@ -329,6 +330,50 @@ def remote(client, owner, root, endpoint):
         assert s3_store.is_configured() is True
         probe = s3_store.verify_connectivity()
         assert probe["bucket"] == "bucket" and probe["backend"] == "s3", probe
+    retention(client, owner)
+
+
+def retention(client, owner):
+    from sqlalchemy import text
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.resources import artifact_store as store, s3_store
+
+    trace = data(multipart(client, b"z" * 10, "application/zip"))
+    assert datetime.fromisoformat(trace["expires_at"]) - datetime.fromisoformat(trace["created_at"]) == timedelta(30)
+    expired, legacy, legacy_zip, fresh = (data(multipart(client, bytes([n]) * 8)) for n in range(4))
+    with session_scope() as db:
+        db.execute(text("UPDATE fabric_artifacts SET expires_at='2000-01-01' WHERE artifact_id=:id"),
+                   {"id": expired["artifact_id"]})
+        db.execute(text("UPDATE fabric_artifacts SET expires_at=NULL, created_at='2000-01-01' "
+                        "WHERE artifact_id=:id"), {"id": legacy["artifact_id"]})
+        db.execute(text("UPDATE fabric_artifacts SET expires_at=NULL, mime='application/zip', "
+                        "created_at=:at WHERE artifact_id=:id"),
+                   {"id": legacy_zip["artifact_id"], "at": (datetime.now(UTC) - timedelta(40)).isoformat()})
+    keys = {row["artifact_id"]: store.get_artifact(RUN, row["artifact_id"])["storage_key"]
+            for row in (expired, legacy, legacy_zip, fresh)}
+    with patch.object(s3_store, "delete_object", side_effect=RuntimeError("transient")):
+        assert store.prune_remote_artifacts()["failed_count"] == 3
+    assert store.get_artifact(RUN, expired["artifact_id"])["status"] == "ready"
+    assert store.prune_remote_artifacts(batch=2)["more"] is True
+    result = store.prune_remote_artifacts()
+    assert result["evicted_count"] == 1 and result["failed_count"] == 0 and not result["more"], result
+    for row in (expired, legacy, legacy_zip):
+        gone = store.get_artifact(RUN, row["artifact_id"])
+        assert gone["status"] == "evicted" and gone["evicted_at"]
+        assert s3_store.head_object(keys[row["artifact_id"]]) is None
+        assert client.get(row["url"], headers=owner).status_code == 410
+    assert store.get_artifact(RUN, fresh["artifact_id"])["status"] == "ready"
+    assert s3_store.head_object(keys[fresh["artifact_id"]]) is not None
+    with patch.dict(os.environ, MINO_S3_TTL_DAYS="0"):
+        forever = data(multipart(client, b"f"))
+        assert forever["expires_at"] is None
+        with session_scope() as db:
+            db.execute(text("UPDATE fabric_artifacts SET created_at='2000-01-01' WHERE artifact_id=:id"),
+                       {"id": forever["artifact_id"]})
+        assert store.prune_remote_artifacts()["evicted_count"] == 0
+    store._REMOTE_PRUNE_STATE["last"] = None
+    assert store.prune_remote_artifacts_if_due() is not None
+    assert store.prune_remote_artifacts_if_due() is None
 
 
 def schema_cache(root):
@@ -399,7 +444,7 @@ def main():
             schema_cache(Path(temp))
         finally:
             close_database()
-    print("Artifact migration, local quota/TTL, SigV4 direct and multipart storage checks passed")
+    print("Artifact migration, local quota/TTL, SigV4 direct, multipart and COS retention checks passed")
 
 
 if __name__ == "__main__":

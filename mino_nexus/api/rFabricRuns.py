@@ -4,7 +4,7 @@ import asyncio
 import os
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -17,6 +17,13 @@ from mino_nexus.platform import auth_store
 from mino_nexus.resources import artifact_store, ccg_fabric, project_store, s3_store
 
 router = APIRouter(prefix=fabric_dispatch.FABRIC_PREFIX, tags=["FabricRuns"])
+
+
+class FabricWorkflowRef(BaseModel):
+    workflow_id: str = Field(min_length=1, max_length=128)
+    surface: str | None = Field(default=None, max_length=200)
+    build: str | None = Field(default=None, max_length=200)
+    inputs_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class FabricRunCreateRequest(BaseModel):
@@ -37,6 +44,7 @@ class FabricRunCreateRequest(BaseModel):
     parent_run_id: str | None = None
     timeout_seconds: int = Field(default=3600, gt=0)
     notify_lark: bool = True
+    workflow: FabricWorkflowRef | None = None
 
     @field_validator("repo_url")
     @classmethod
@@ -86,7 +94,11 @@ def get_project_defaults(
 
 @router.post("/runs")
 def create_run(body: FabricRunCreateRequest, request: Request, sess: dict = Depends(current_session)):
-    payload = body.model_dump()
+    payload = body.model_dump(exclude_none=False)
+    if payload.get("workflow") is not None:
+        payload["workflow"] = {k: v for k, v in payload["workflow"].items() if v is not None}
+    else:
+        payload.pop("workflow", None)
     pid = str(payload.get("project_id") or "").strip()
     aid = str(payload.get("app_id") or "").strip()
     if not pid and aid:
@@ -209,6 +221,21 @@ def cancel_run(run_id: str, sess: dict = Depends(current_session)):
     except ccg_fabric.FabricError as exc:
         raise _fabric_error(exc) from exc
     return ok({"run": run})
+
+
+@router.post("/runs/{run_id}/secrets")
+def fetch_run_secrets(run_id: str, response: Response, authorization: str = Header(default="")):
+    if not authorization.strip().lower().startswith("bearer "):
+        raise HTTPException(401, detail="Invalid Fabric upload token", headers={"WWW-Authenticate": "Bearer"})
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return ok(fabric_dispatch.fetch_run_secrets(run_id, bearer(authorization)))
+    except PermissionError as exc:
+        raise HTTPException(401, detail=str(exc), headers={"WWW-Authenticate": "Bearer"}) from exc
+    except fabric_dispatch.RunConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
 
 
 class FabricArtifactPresignRequest(BaseModel):

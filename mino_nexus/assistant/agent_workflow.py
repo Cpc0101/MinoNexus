@@ -94,7 +94,7 @@ def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *
             from mino_nexus.platform.identity import execution_user
             old = deepcopy(old)
             with execution_user(owner):
-                tasks = {tid: fabric_run_store.get_run(tid) for tid in old.get("task_contexts", {})}
+                tasks = {tid: fabric_run_store.get_run(tid, db=db) for tid in old.get("task_contexts", {})}
                 dispositions, executions = reduce_receipts(old, tasks, owner=owner)
                 old["observed_dispositions"] = dispositions
                 old["execution_receipts"] = executions
@@ -113,10 +113,12 @@ def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *
                             raise ValueError('formal_verification_superseded_attempt')
                         if args.get("outcome") == "complete":
                             if dispositions.get(attempt["unit"]) != "verified":
-                                raise ValueError("formal_verification_requires_complete_scout_evidence")
+                                raise ValueError("formal_verification_requires_complete_evidence")
                             args = {**args, "disposition": "verified", "evidence": [r['receipt_id'] for r in rows]}
                         elif args.get('disposition') in {'verified', 'bug', 'product_mismatch'}:
-                            if dispositions.get(attempt['unit']) not in {'product_mismatch', 'bug'}:
+                            judged_failure = args.get('disposition') != 'verified' and any(
+                                r['task_id'] == args['task_id'] and r.get('classifiable') for r in rows)
+                            if dispositions.get(attempt['unit']) not in {'product_mismatch', 'bug'} and not judged_failure:
                                 raise ValueError('formal_verification_disposition_mismatch')
                             args = {**args, 'evidence': [r['receipt_id'] for r in rows if r.get('receipt_id')]}
                     elif attempt and attempt["stage"] == "verification" and args.get("outcome") == "complete":
@@ -125,9 +127,12 @@ def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *
             from mino_nexus.contract.case_receipts import project
             from mino_nexus.contract.execution_evidence import bound
             tid = (args.get('execution') or {}).get('task_id', '')
-            preparation_task = fabric_run_store.get_run(tid)
+            preparation_task = fabric_run_store.get_run(tid, db=db)
             if not preparation_task or preparation_task.get('owner_user_id') != owner or preparation_task.get('project_id') != old.get('project_id'):
                 raise ValueError('testing_preparation_task_scope_mismatch')
+            from mino_nexus.contract.workflow_receipts import is_fabric_run
+            if is_fabric_run(preparation_task):
+                raise ValueError('testing_preparation_fabric_unsupported')
             entries = project(preparation_task)['case_receipts']
             old['_preparation_receipts'] = []
             for case in preparation_task.get('cases', []):

@@ -52,13 +52,21 @@ def _design_open(workflow_state, cov):
 def _workflow_state(db, workflow, now):
     from mino_nexus.assistant.workflow_calibration_reuse import refresh_dependencies
     from mino_nexus.assistant.workflow_sheet_writeback import sync_native_uncertainty
+    from mino_nexus.casework import fabric_run_store
     from mino_nexus.contract.testing_plan import sync_receipts
     from mino_nexus.contract.workflow_receipts import reduce_receipts
 
     state = deepcopy(workflow.state)
     owner = workflow.owner_user_id
-    runs = (db.get(AppRegressionRun, task_id) for task_id in state.get('task_contexts', {}))
-    tasks = {run.run_id: run.payload for run in runs if run and run.owner_user_id == owner}
+    tasks = {}
+    for task_id in state.get('task_contexts', {}):
+        frun = fabric_run_store.get_run(task_id, db=db)
+        if frun and frun.get('owner_user_id') == owner:
+            tasks[task_id] = frun
+            continue
+        run = db.get(AppRegressionRun, task_id)
+        if run and run.owner_user_id == owner:
+            tasks[task_id] = run.payload
     dispositions, execution_receipts = reduce_receipts(state, tasks, owner=owner)
     state.update(observed_dispositions=dispositions, execution_receipts=execution_receipts)
     if state.get('testing_plan'):
@@ -106,10 +114,17 @@ def project(db, row):
                         (state.get("intent") == "full" and (state.get("authoring_recovery") or {}).get(ref["id"]) == workflow_state.get("source_read_id"))):
                     design_open = True
         elif ref['kind'] == 'execution' and relation == 'scope' and execution is None:
-            run = db.get(AppRegressionRun, ref['id'])
-            if run and run.owner_user_id == row.owner_user_id:
-                doc = run.payload or {}
-                execution = {'task_id': ref['id'], 'status': doc.get('status'), **receipts(doc)}
+            from mino_nexus.casework import fabric_run_store
+            frun = fabric_run_store.get_run(ref['id'], db=db)
+            if frun and frun.get('owner_user_id') == row.owner_user_id:
+                execution = {'task_id': ref['id'], 'status': frun.get('status'),
+                             'framework_status': frun.get('framework_status'),
+                             'summary': frun.get('summary'), 'cases': frun.get('cases')}
+            else:
+                run = db.get(AppRegressionRun, ref['id'])
+                if run and run.owner_user_id == row.owner_user_id:
+                    doc = run.payload or {}
+                    execution = {'task_id': ref['id'], 'status': doc.get('status'), **receipts(doc)}
     intent = state.get('intent') or 'full'
     if intent == 'execute_only':
         design_open = False

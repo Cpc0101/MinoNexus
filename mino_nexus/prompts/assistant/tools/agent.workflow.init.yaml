@@ -55,6 +55,7 @@ params_schema:
                     - web
                     - android
                     - ios
+                    - desktop
                     - mac
                     - win
                     - api
@@ -323,6 +324,7 @@ params_schema:
             - web
             - android
             - ios
+            - desktop
             - mac
             - win
             - api

@@ -76,6 +76,25 @@ params_schema:
     client_request_id:
       type: string
       description: "Optional idempotency key; auto-generated if omitted."
+    workflow:
+      type: object
+      description: "Optional locked agent workflow binding. When set, the run is admitted into the workflow (cases must be in its selection and match exactly one target_matrix entry by app_id, env_name and platform; desktop matches mac/win). Its receipts then feed workflow verification so a verification attempt can finish with task_id=<run_id>. Requires project_id, app_id and env_name."
+      properties:
+        workflow_id:
+          type: string
+        surface:
+          type: string
+          description: "Optional target_matrix surface to disambiguate targets."
+        build:
+          type: string
+          description: "Optional target_matrix build to disambiguate targets."
+        inputs_hash:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: "Required when the matched target declares inputs_hash."
+      required:
+      - workflow_id
+      additionalProperties: false
   required:
   - revision
   - platform

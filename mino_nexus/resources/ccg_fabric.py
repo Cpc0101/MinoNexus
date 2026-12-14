@@ -241,11 +241,14 @@ def release_lease(lease_id):
     return _request("DELETE", f"/leases/{quote(lease_id, safe='')}")
 
 
-def start_job(lease_id, client_request_id, argv, env, timeout_seconds):
-    return _request("POST", "/jobs", {
-        "lease_id": lease_id, "client_request_id": client_request_id, "argv": argv,
-        "env": env, "timeout_seconds": timeout_seconds,
-    })
+def start_job(lease_id, client_request_id, env, timeout_seconds, *, template=None, params=None, argv=None):
+    body = {"lease_id": lease_id, "client_request_id": client_request_id,
+            "env": env, "timeout_seconds": timeout_seconds}
+    if template:
+        body.update(template=template, params=params or {})
+    if argv:
+        body["argv"] = argv
+    return _request("POST", "/jobs", body)
 
 
 def get_job(job_id):

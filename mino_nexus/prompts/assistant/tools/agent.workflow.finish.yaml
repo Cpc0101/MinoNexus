@@ -4,9 +4,10 @@ description: Save investigation facts, coverage, elapsed time, and structured he
   Help is allowed only for blocked/deferred and must list gaps, checked sources, and
   affected source IDs. If requires_visible_receipt is returned, post it immediately
   in the conversation rather than waiting for the final report. verification complete
-  must reference the current account's original Scout task; the server verifies sealed
-  source assertions, coverage, and context across all devices for that case. Partial
-  passes, debug, or preparation do not count as formal passes.
+  must reference the current account's original admitted Fabric run (task_id=<run_id>);
+  the server verifies completed runner receipts, real passing assertions, coverage,
+  and context across all targets for that case. Partial passes, debug, or preparation
+  do not count as formal passes.
 route: POST /assistant/workflows/{workflow_id}/finish
 risk: write
 async: false

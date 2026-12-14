@@ -92,7 +92,10 @@ class FabricHandler(BaseHTTPRequestHandler):
                 return 201, {"lease_id": lease_id, "device_id": f"local:web-slot-{len(server.leases)}", "sn": f"web-slot-{len(server.leases)}"}
             return 201, {"lease_id": lease_id, "sn": "device-123"}
         if (method, path) == ("POST", "/jobs"):
-            revision = body["argv"][body["argv"].index("--sha") + 1]
+            if "params" in body:
+                revision = body["params"]["sha"]
+            else:
+                revision = body["argv"][body["argv"].index("--sha") + 1]
             if revision == "f" * 40:
                 token = body["env"]["MINO_UPLOAD_TOKEN"]
                 return 422, {"error": {"code": "job_rejected", "message": f"Job refused: {token}"}}
@@ -239,12 +242,19 @@ def exercise(client, server, owner, outsider, project_id):
     with server.lock:
         assert len(server.jobs) == len(server.leases) == 1
         request = server.jobs[job_id]["request"]
-    assert request["argv"] == [
-        "fixture-runner", "--fixture", "run", "--run-id", run_id,
-        "--repo", payload["repo_url"], "--sha", payload["revision"], "--platform", "android",
-        "--cases", "one,two", "--timeout", "3590", "--base-url", payload["base_url"],
-        "--bundle-id", payload["bundle_id"], "--device-sn", "device-123",
-    ]
+    assert "argv" not in request
+    assert request["template"] == "mino-runner"
+    assert request["params"] == {
+        "run_id": run_id,
+        "repo": payload["repo_url"],
+        "sha": payload["revision"],
+        "platform": "android",
+        "cases": "one,two",
+        "timeout": "3590",
+        "base_url": payload["base_url"],
+        "bundle_id": payload["bundle_id"],
+    }
+    assert "MINO_SECRETS_URL" not in request["env"]
     upload_url = request["env"]["MINO_UPLOAD_URL"]
     assert upload_url == f"http://testserver{RUNS}/{run_id}/artifacts"
     upload_path = urlsplit(upload_url).path
@@ -295,8 +305,34 @@ def exercise(client, server, owner, outsider, project_id):
     assert upload(PNG).status_code == 401
     batch = start(client_request_id="batch", timeout_seconds=15)
     batch_job = server.jobs[batch["fabric_job_id"]]
-    argv = batch_job["request"]["argv"]
-    assert argv[argv.index("--timeout") + 1] == "10"
+    assert batch_job["request"]["template"] == "mino-runner"
+    assert batch_job["request"]["params"]["timeout"] == "10"
+    assert "argv" not in batch_job["request"]
+
+    with patch.dict(os.environ, CCG_FABRIC_JOB_MODE="both"):
+        both_run = start(client_request_id="both-mode", timeout_seconds=25)
+    both_req = server.jobs[both_run["fabric_job_id"]]["request"]
+    assert both_req["template"] == "mino-runner"
+    assert both_req["params"]["timeout"] == "15"
+    assert both_req["argv"] == [
+        "fixture-runner", "--fixture", "run", "--run-id", both_run["run_id"],
+        "--repo", payload["repo_url"], "--sha", payload["revision"], "--platform", "android",
+        "--cases", "one,two", "--timeout", "15", "--base-url", payload["base_url"],
+        "--bundle-id", payload["bundle_id"], "--device-sn", "device-123",
+    ]
+    with server.lock:
+        server.jobs[both_run["fabric_job_id"]].update(status="succeeded", stdout_tail=RESULT_LINE)
+    wait_for(lambda: both_run["fabric_lease_id"] in server.released, "both-mode settle")
+
+    with patch.dict(os.environ, CCG_FABRIC_JOB_MODE="legacy"):
+        legacy_run = start(client_request_id="legacy-mode", timeout_seconds=25)
+    legacy_req = server.jobs[legacy_run["fabric_job_id"]]["request"]
+    assert "template" not in legacy_req and "params" not in legacy_req
+    assert legacy_req["argv"][:3] == ["fixture-runner", "--fixture", "run"]
+    assert legacy_req["argv"][legacy_req["argv"].index("--device-sn") + 1] == "device-123"
+    with server.lock:
+        server.jobs[legacy_run["fabric_job_id"]].update(status="succeeded", stdout_tail=RESULT_LINE)
+    wait_for(lambda: legacy_run["fabric_lease_id"] in server.released, "legacy-mode settle")
     large = {**RECEIPT, "result": {"cases": ["case" * 1024] * 64}}
     data(upload(json.dumps(large).encode(), mime="application/json", case="_run", name="_runner_result.json",
                 credential=batch_job["request"]["env"]["MINO_UPLOAD_TOKEN"],
@@ -361,8 +397,8 @@ def exercise(client, server, owner, outsider, project_id):
     from mino_nexus.resources import ccg_fabric
     submit = ccg_fabric.start_job
 
-    def cancel_during_submit(lease, rid, *args):
-        response = submit(lease, rid, *args)
+    def cancel_during_submit(lease, rid, *args, **kwargs):
+        response = submit(lease, rid, *args, **kwargs)
         server.jobs[response["job_id"]]["delayed"] = True
         current = store.get_run(rid)
         assert fabric_dispatch.cancel_run(current["owner_user_id"], rid)["status"] == "cancelling"
@@ -482,12 +518,14 @@ def check_schema_upgrade(root: Path):
             assert upgraded["account_id"] is None
             assert upgraded["app_path"] is None
             assert upgraded["desktop_driver"] is None
+            assert upgraded["workflow_binding"] is None
+            assert upgraded["secrets_fetched_at"] is None
             assert upgraded["notify_lark"] is True
             with engine.connect() as conn:
                 cols = {row[1] for row in conn.execute(text("PRAGMA table_info(fabric_runs)")).fetchall()}
             assert {
                 "timeout_seconds", "app_id", "env_name", "account_id", "notify_lark",
-                "app_path", "desktop_driver",
+                "app_path", "desktop_driver", "workflow_json", "secrets_fetched_at",
             } <= cols
     finally:
         engine.dispose()
@@ -607,12 +645,12 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, member, outsider, a
     assert desktop_explicit["desktop_driver"] == "electron"
     assert desktop_explicit["bundle_id"] == "com.demo.desktop"
     with server.lock:
-        desk_argv = server.jobs[desktop_explicit["fabric_job_id"]]["request"]["argv"]
-    assert desk_argv[desk_argv.index("--platform") + 1] == "desktop"
-    assert desk_argv[desk_argv.index("--app-path") + 1] == "/Applications/CustomElectron.app"
-    assert desk_argv[desk_argv.index("--desktop-driver") + 1] == "electron"
-    assert desk_argv[desk_argv.index("--bundle-id") + 1] == "com.demo.desktop"
-    assert desk_argv[desk_argv.index("--device-sn") + 1] == "federated-no-sn"
+        desk_req = server.jobs[desktop_explicit["fabric_job_id"]]["request"]
+    assert desk_req["template"] == "mino-runner" and "argv" not in desk_req
+    assert desk_req["params"]["platform"] == "desktop"
+    assert desk_req["params"]["app_path"] == "/Applications/CustomElectron.app"
+    assert desk_req["params"]["desktop_driver"] == "electron"
+    assert desk_req["params"]["bundle_id"] == "com.demo.desktop"
     with session_scope() as db:
         desk_row = dict(db.execute(
             text("SELECT platform, app_path, desktop_driver, bundle_id FROM fabric_runs WHERE run_id = :id"),
@@ -703,10 +741,36 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, member, outsider, a
 
         with server.lock:
             job_req = server.jobs[linked_run["fabric_job_id"]]["request"]
-        assert job_req["env"]["MINO_ACCOUNT_ID"] == account_id
-        assert job_req["env"]["MINO_ACCOUNT_USERNAME"] == "qa_alice"
-        assert job_req["env"]["MINO_ACCOUNT_PASSWORD"] == "SuperSecretPassword!"
-        assert job_req["env"]["MINO_ACCOUNT_OTP"] == "998877"
+        # Credentials must never be placed in the CCG job environment.
+        for forbidden in (
+            "MINO_ACCOUNT_ID", "MINO_ACCOUNT_USERNAME", "MINO_ACCOUNT_EMAIL",
+            "MINO_ACCOUNT_PHONE", "MINO_ACCOUNT_PASSWORD", "MINO_ACCOUNT_OTP",
+        ):
+            assert forbidden not in job_req["env"], (forbidden, job_req["env"])
+        assert "SuperSecretPassword!" not in json.dumps(job_req)
+        assert "998877" not in json.dumps(job_req)
+        secrets_url = job_req["env"]["MINO_SECRETS_URL"]
+        assert secrets_url == f"http://testserver{RUNS}/{linked_run['run_id']}/secrets"
+        secrets_path = urlsplit(secrets_url).path
+        run_token = job_req["env"]["MINO_UPLOAD_TOKEN"]
+        assert client.post(secrets_path).status_code == 401
+        assert client.post(secrets_path, headers={"Authorization": "Bearer wrong-token"}).status_code == 401
+        secrets_resp = client.post(secrets_path, headers={"Authorization": f"Bearer {run_token}"})
+        assert secrets_resp.headers.get("cache-control") == "no-store"
+        secrets_data = data(secrets_resp)
+        assert secrets_data == {
+            "account": {
+                "id": account_id,
+                "username": "qa_alice",
+                "password": "SuperSecretPassword!",
+                "otp": "998877",
+            },
+        }
+        # Second fetch must be rejected (one-time delivery).
+        assert client.post(secrets_path, headers={"Authorization": f"Bearer {run_token}"}).status_code == 409
+        # Secret redaction must recover account secrets from the active lease even after restart.
+        recovered_secrets = fabric_dispatch.fabric_params.run_secret_values(linked_run)
+        assert "SuperSecretPassword!" in recovered_secrets and "998877" in recovered_secrets
         with session_scope() as db:
             raw_row = dict(db.execute(
                 text("SELECT * FROM fabric_runs WHERE run_id = :id"),
@@ -714,6 +778,7 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, member, outsider, a
             ).mappings().one())
         assert "SuperSecretPassword!" not in json.dumps(raw_row, default=str)
         assert "998877" not in json.dumps(raw_row, default=str)
+        assert raw_row["secrets_fetched_at"] is not None
 
         leased_defaults = data(client.get(
             "/fabric/project-defaults", params={"project_id": linked_project_id}, headers=owner,
@@ -911,9 +976,10 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, member, outsider, a
     assert mcp_desk_run["app_path"] == "/Applications/McpDesktop.app"
     assert mcp_desk_run["desktop_driver"] == "mac2"
     with server.lock:
-        mcp_desk_argv = server.jobs[mcp_desk_run["fabric_job_id"]]["request"]["argv"]
-    assert mcp_desk_argv[mcp_desk_argv.index("--app-path") + 1] == "/Applications/McpDesktop.app"
-    assert mcp_desk_argv[mcp_desk_argv.index("--desktop-driver") + 1] == "mac2"
+        mcp_desk_req = server.jobs[mcp_desk_run["fabric_job_id"]]["request"]
+    assert mcp_desk_req["template"] == "mino-runner" and "argv" not in mcp_desk_req
+    assert mcp_desk_req["params"]["app_path"] == "/Applications/McpDesktop.app"
+    assert mcp_desk_req["params"]["desktop_driver"] == "mac2"
     with server.lock:
         server.jobs[mcp_desk_run["fabric_job_id"]].update(status="succeeded", stdout_tail=RESULT_LINE)
     wait_for(lambda: mcp_desk_run["fabric_lease_id"] in server.released, "mcp desktop run settle")
@@ -1258,6 +1324,335 @@ def exercise_callback_reconciler_and_storage(client, server, owner, linked_proje
     )
 
 
+def exercise_workflow_verification_loop(client, server, owner, actor, linked_project_id, app_id):
+    from mino_nexus.assistant import agent_task_projection
+    from mino_nexus.contract.quality import digest
+    from mino_nexus.core.database import session_scope
+    from mino_nexus.models.agent_task import AgentTask
+    from mino_nexus.models.case_source import CaseSource, CaseSourceRead, CaseSourceRow
+    from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
+    from mino_nexus.platform.identity import execution_user
+
+    uid = str(actor["user_id"])
+    at = "2026-12-14T09:00:00Z"
+    source_id = "src-fabric-wf-1"
+    read_id = "read-fabric-wf-1"
+    units = ["WF-001", "WF-002"]
+    cfg = {"url": "https://docs.example.test/sheets/wf1", "spreadsheet_token": "tok-wf1",
+           "sheet_id": "sheet-wf1", "range": "A1:E3"}
+    rows = [
+        {"number": "WF-001", "position": {"sheet_id": "sheet-wf1", "row": 2},
+         "fields": {"name": "Login", "precondition": "Active account", "steps_raw": "1. Open login\n2. Submit",
+                    "expected_raw": "1. Home page renders\n2. User name visible"}},
+        {"number": "WF-002", "position": {"sheet_id": "sheet-wf1", "row": 3},
+         "fields": {"name": "Checkout", "precondition": "Item in cart", "steps_raw": "1. Click pay",
+                    "expected_raw": "1. Order confirmation shown"}},
+    ]
+    content_hash = digest(sorted((r["number"], digest(r["fields"])) for r in rows))
+    with session_scope() as db:
+        db.add(CaseSource(
+            source_id=source_id, project_id=linked_project_id, owner_user_id=uid,
+            kind="sheets", generation=1, configuration=cfg, content_digest=content_hash,
+            failures=0, last_receipt={},
+        ))
+        for item in rows:
+            db.add(CaseSourceRow(
+                source_id=source_id, external_case_no=item["number"], case_id="case-" + item["number"],
+                content_digest=digest(item["fields"]), source_position=item["position"],
+                detached=0, retired_candidate=0,
+            ))
+        receipt = {
+            "source_id": source_id, "read_id": read_id, "generation": 1, "units": units,
+            "content_hash": content_hash, "rows": len(rows), "changed_case_ids": [],
+            "retired_candidates": [], "jobs": [], "complete": True, "empty_snapshot": False,
+        }
+        db.add(CaseSourceRead(
+            read_id=read_id, source_id=source_id,
+            generation=1, status="succeeded", receipt=receipt, created_at=at, finished_at=at,
+        ))
+        db.add(CaseSourceSnapshot(
+            read_id=read_id, project_id=linked_project_id, source_id=source_id, generation=1,
+            content_hash=content_hash, configuration=cfg, rows=rows, created_at=at,
+        ))
+
+    def wf_post(wf_id, op, body):
+        return client.post(f"/assistant/workflows/{wf_id}/{op}", json=body, headers=owner)
+
+    def wf_get(wf_id):
+        return data(client.get(f"/assistant/workflows/{wf_id}", headers=owner))
+
+    # 1. Initialize workflow with web + desktop targets (both WF-001 and WF-002 require web AND desktop).
+    init_res = wf_post("wf-fabric-pass", "init", {
+        "scope": "Verify WF-001 and WF-002 via Fabric",
+        "source_read_id": read_id,
+        "target_matrix": [
+            {"app_id": app_id, "platform": "web", "environment": "test", "surface": "", "build": "",
+             "case_ids": ["WF-001", "WF-002"]},
+            {"app_id": app_id, "platform": "desktop", "environment": "test", "surface": "", "build": "",
+             "case_ids": ["WF-001", "WF-002"]},
+        ],
+    })
+    assert init_res.status_code == 200, init_res.text
+    init_view = data(init_res)
+    assert init_view["coverage"]["obligations"]["counts"]["total"] >= 3
+    assert init_view["coverage"]["testing_closed"] is False
+
+    # Link an AgentTask to verify agent_task_projection reads Fabric runs.
+    with session_scope() as db:
+        db.add(AgentTask(
+            owner_user_id=uid, task_id="agent-task-fabric-wf", project_id=linked_project_id,
+            revision=1, updated_at=at,
+            state={"task_id": "agent-task-fabric-wf", "status": "running", "intent": "full",
+                   "links": [{"kind": "workflow", "id": "wf-fabric-pass", "relation": "scope"}]},
+        ))
+
+    sha = "55667788" * 5
+    base_run = {
+        "project_id": linked_project_id, "app_id": app_id, "env_name": "test",
+        "revision": sha, "platform": "web", "device_id": "fixture-device",
+        "cases": ["WF-001"], "notify_lark": False,
+        "workflow": {"workflow_id": "wf-fabric-pass"},
+    }
+
+    # 2. Invalid workflow bindings must be rejected before creating a lease.
+    leases_before = len(server.leases)
+    for bad in (
+        {"client_request_id": "wf-bad-1", "workflow": {"workflow_id": "missing-wf"}},
+        {"client_request_id": "wf-bad-2", "env_name": None},
+        {"client_request_id": "wf-bad-3", "cases": ["WF-999"]},
+        {"client_request_id": "wf-bad-4", "platform": "android"},
+        {"client_request_id": "wf-bad-5", "env_name": "pre"},
+    ):
+        resp = client.post(RUNS, json={**base_run, **bad}, headers=owner)
+        assert resp.status_code == 400, (bad, resp.status_code, resp.text)
+    assert len(server.leases) == leases_before
+
+    def settle_job(run, receipt_doc, job_status="succeeded", exit_code=0):
+        with server.lock:
+            server.jobs[run["fabric_job_id"]].update(
+                status=job_status, exit_code=exit_code,
+                stdout_tail="MINO_RUNNER_RESULT_JSON:" + json.dumps(receipt_doc),
+            )
+        wait_for(lambda: run["fabric_lease_id"] in server.released, f"settle {run['run_id']}")
+
+    # 3. Admit run1 for WF-001 (web), reject finish while in-flight, and reject 0-assertion PASS.
+    run1 = data(client.post(RUNS, json={**base_run, "client_request_id": "wf-run-1"}, headers=owner))["run"]
+    assert run1["workflow_binding"]["workflow_id"] == "wf-fabric-pass"
+    assert run1["run_id"] in wf_get("wf-fabric-pass")["task_contexts"]
+
+    # Authoring + verification start for WF-001.
+    assert wf_post("wf-fabric-pass", "start", {
+        "attempt_id": "att-a1", "unit": "WF-001", "stage": "authoring", "action": "write spec",
+    }).status_code == 200
+    assert wf_post("wf-fabric-pass", "finish", {
+        "attempt_id": "att-a1", "outcome": "complete", "evidence": ["native/tests/WF-001.spec.ts"],
+    }).status_code == 200
+    assert wf_post("wf-fabric-pass", "start", {
+        "attempt_id": "att-v1", "unit": "WF-001", "stage": "verification", "action": "verify WF-001",
+    }).status_code == 200
+
+    # While run1 is still running, finish(complete) must fail.
+    pending_finish = wf_post("wf-fabric-pass", "finish", {
+        "attempt_id": "att-v1", "outcome": "complete", "task_id": run1["run_id"],
+    })
+    assert pending_finish.status_code == 422 and "formal_verification_requires_complete_evidence" in pending_finish.text, (
+        pending_finish.status_code, pending_finish.text,
+    )
+
+    # Honest PASS guard: passed case with empty assertions[] must NOT verify!
+    settle_job(run1, {
+        "schema_version": 1, "run_id": run1["run_id"], "revision": sha, "platform": "web",
+        "framework_status": "completed",
+        "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "error": 0},
+        "cases": [{"case_id": "WF-001", "status": "passed", "duration_ms": 100,
+                   "assertions": [], "errors": [], "artifacts": []}],
+    })
+    no_assert_finish = wf_post("wf-fabric-pass", "finish", {
+        "attempt_id": "att-v1", "outcome": "complete", "task_id": run1["run_id"],
+    })
+    assert no_assert_finish.status_code == 422 and "formal_verification_requires_complete_evidence" in no_assert_finish.text, (
+        no_assert_finish.status_code, no_assert_finish.text,
+    )
+    view_no_assert = wf_get("wf-fabric-pass")
+    assert view_no_assert["execution_receipts"]["WF-001"][0]["reason_code"] == "fabric_no_effective_assertions"
+
+    # 4. Run2 for WF-001 passes on web with real expect() assertions.
+    run2 = data(client.post(RUNS, json={**base_run, "client_request_id": "wf-run-2"}, headers=owner))["run"]
+    settle_job(run2, {
+        "schema_version": 1, "run_id": run2["run_id"], "revision": sha, "platform": "web",
+        "framework_status": "completed",
+        "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "error": 0},
+        "cases": [{"case_id": "WF-001", "status": "passed", "duration_ms": 210,
+                   "assertions": [{"title": "expect(home).toBeVisible()", "passed": True, "line": 14, "error": None}],
+                   "errors": [], "artifacts": [{"artifact_id": "art-wf1"}]}],
+    })
+    # Superseded run1 must be rejected even though run2 passed web.
+    superseded = wf_post("wf-fabric-pass", "finish", {
+        "attempt_id": "att-v1", "outcome": "complete", "task_id": run1["run_id"],
+    })
+    assert superseded.status_code == 422 and "formal_verification_superseded_attempt" in superseded.text, (
+        superseded.status_code, superseded.text,
+    )
+
+    # Multi-target completeness: WF-001 passed web, but desktop target is not yet run -> MUST STILL FAIL!
+    partial_target = wf_post("wf-fabric-pass", "finish", {
+        "attempt_id": "att-v1", "outcome": "complete", "task_id": run2["run_id"],
+    })
+    assert partial_target.status_code == 422 and "formal_verification_requires_complete_evidence" in partial_target.text, (
+        partial_target.status_code, partial_target.text,
+    )
+
+    # Now pass WF-001 on desktop -> both targets verified, finish(complete) succeeds!
+    run2_desk = data(client.post(RUNS, json={
+        **base_run, "client_request_id": "wf-run-2-desk", "platform": "desktop",
+        "cases": ["WF-001"], "desktop_driver": "auto",
+    }, headers=owner))["run"]
+    settle_job(run2_desk, {
+        "schema_version": 1, "run_id": run2_desk["run_id"], "revision": sha, "platform": "desktop",
+        "framework_status": "completed",
+        "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "error": 0},
+        "cases": [{"case_id": "WF-001", "status": "passed", "duration_ms": 220,
+                   "assertions": [{"title": "expect(desktopHome).toBeVisible()", "passed": True, "line": 18, "error": None}],
+                   "errors": [], "artifacts": []}],
+    })
+    done_wf1 = data(wf_post("wf-fabric-pass", "finish", {
+        "attempt_id": "att-v1", "outcome": "complete", "task_id": run2_desk["run_id"],
+    }))
+    assert done_wf1["disposition"] == "verified"
+    assert sorted(done_wf1["evidence"]) == sorted([
+        f"fabric:{run2['run_id']}:WF-001", f"fabric:{run2_desk['run_id']}:WF-001",
+    ])
+    assert done_wf1["coverage"]["formal_verified"] == 1
+    assert done_wf1["coverage"]["testing_closed"] is False
+
+    # Verify agent_task_projection sees the Fabric run receipts.
+    with execution_user(uid), session_scope() as db:
+        proj = agent_task_projection.project(db, db.get(AgentTask, (uid, "agent-task-fabric-wf")))
+    assert proj["workflows"][0]["coverage"]["formal_verified"] == 1
+
+    # 5. Complete WF-002 on both web and desktop.
+    assert wf_post("wf-fabric-pass", "start", {
+        "attempt_id": "att-a2", "unit": "WF-002", "stage": "authoring", "action": "write WF-002",
+    }).status_code == 200
+    assert wf_post("wf-fabric-pass", "finish", {
+        "attempt_id": "att-a2", "outcome": "complete", "evidence": ["native/tests/WF-002.spec.ts"],
+    }).status_code == 200
+    assert wf_post("wf-fabric-pass", "start", {
+        "attempt_id": "att-v2", "unit": "WF-002", "stage": "verification", "action": "verify WF-002",
+    }).status_code == 200
+
+    run3 = data(client.post(RUNS, json={**base_run, "client_request_id": "wf-run-3", "cases": ["WF-002"]},
+                            headers=owner))["run"]
+    settle_job(run3, {
+        "schema_version": 1, "run_id": run3["run_id"], "revision": sha, "platform": "web",
+        "framework_status": "completed",
+        "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "error": 0},
+        "cases": [{"case_id": "WF-002", "status": "passed", "duration_ms": 180,
+                   "assertions": [{"title": "expect(order).toBeVisible()", "passed": True, "line": 22, "error": None}],
+                   "errors": [], "artifacts": []}],
+    })
+    run4 = data(client.post(RUNS, json={
+        **base_run, "client_request_id": "wf-run-4", "platform": "desktop",
+        "cases": ["WF-002"], "desktop_driver": "auto",
+    }, headers=owner))["run"]
+    settle_job(run4, {
+        "schema_version": 1, "run_id": run4["run_id"], "revision": sha, "platform": "desktop",
+        "framework_status": "completed",
+        "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "error": 0},
+        "cases": [{"case_id": "WF-002", "status": "passed", "duration_ms": 250,
+                   "assertions": [{"title": "expect(desktopOrder).toBeVisible()", "passed": True, "line": 30, "error": None}],
+                   "errors": [], "artifacts": []}],
+    })
+    done_wf2 = data(wf_post("wf-fabric-pass", "finish", {
+        "attempt_id": "att-v2", "outcome": "complete", "task_id": run4["run_id"],
+    }))
+    assert done_wf2["disposition"] == "verified"
+    assert sorted(done_wf2["evidence"]) == sorted([f"fabric:{run3['run_id']}:WF-002", f"fabric:{run4['run_id']}:WF-002"])
+    assert done_wf2["coverage"]["formal_verified"] == 2
+    assert done_wf2["coverage"]["testing_closed"] is True
+    assert done_wf2["coverage"]["all_verified"] is True
+    assert done_wf2["coverage"]["delivery_blocked"] is False
+    assert done_wf2["delivery_status"] == "delivered"
+
+    # Final report seals cleanly and repeated read is stable.
+    report_res = data(wf_post("wf-fabric-pass", "report", {"final": True}))
+    assert report_res["final"] is True and report_res["delivery_status"] == "delivered"
+    settled_view = wf_get("wf-fabric-pass")
+    assert settled_view["coverage"]["all_verified"] is True
+    assert settled_view["coverage"]["obligations"]["counts"]["not_run"] == 0
+
+    # 6. Judged failure + bug classification loop (delivered_with_findings).
+    init_fail = wf_post("wf-fabric-fail", "init", {
+        "scope": "Verify failure classification via Fabric",
+        "source_read_id": read_id,
+        "target_matrix": [
+            {"app_id": app_id, "platform": "web", "environment": "test", "surface": "", "build": "",
+             "case_ids": ["WF-001", "WF-002"]},
+        ],
+    })
+    assert init_fail.status_code == 200, init_fail.text
+    for idx, unit in enumerate(("WF-001", "WF-002"), 1):
+        assert wf_post("wf-fabric-fail", "start", {
+            "attempt_id": f"fa-{idx}", "unit": unit, "stage": "authoring", "action": f"write {unit}",
+        }).status_code == 200
+        assert wf_post("wf-fabric-fail", "finish", {
+            "attempt_id": f"fa-{idx}", "outcome": "complete", "evidence": [f"native/tests/{unit}.spec.ts"],
+        }).status_code == 200
+        assert wf_post("wf-fabric-fail", "start", {
+            "attempt_id": f"fv-{idx}", "unit": unit, "stage": "verification", "action": f"verify {unit}",
+        }).status_code == 200
+
+    run5 = data(client.post(RUNS, json={
+        **base_run, "client_request_id": "wf-run-5", "cases": ["WF-001", "WF-002"],
+        "workflow": {"workflow_id": "wf-fabric-fail"},
+    }, headers=owner))["run"]
+    settle_job(run5, {
+        "schema_version": 1, "run_id": run5["run_id"], "revision": sha, "platform": "web",
+        "framework_status": "completed",
+        "summary": {"total": 2, "passed": 1, "failed": 1, "skipped": 0, "error": 0},
+        "cases": [
+            {"case_id": "WF-001", "status": "passed", "duration_ms": 120,
+             "assertions": [{"title": "expect(home).toBeVisible()", "passed": True, "line": 10, "error": None}],
+             "errors": [], "artifacts": []},
+            {"case_id": "WF-002", "status": "failed", "duration_ms": 200,
+             "assertions": [{"title": "expect(total).toBe(100)", "passed": False, "line": 25, "error": "expected 100 got 120"}],
+             "errors": ["expected 100 got 120"], "artifacts": [{"artifact_id": "art-fail"}]},
+        ],
+    }, job_status="failed", exit_code=1)
+
+    # WF-001 passed inside the mixed run -> verifies cleanly!
+    res_p = data(wf_post("wf-fabric-fail", "finish", {
+        "attempt_id": "fv-1", "outcome": "complete", "task_id": run5["run_id"],
+    }))
+    assert res_p["disposition"] == "verified"
+
+    # WF-002 failed -> complete is rejected, but failed+bug with finding closes the workflow!
+    bad_complete = wf_post("wf-fabric-fail", "finish", {
+        "attempt_id": "fv-2", "outcome": "complete", "task_id": run5["run_id"],
+    })
+    assert bad_complete.status_code == 422, (bad_complete.status_code, bad_complete.text)
+
+    res_bug = data(wf_post("wf-fabric-fail", "finish", {
+        "attempt_id": "fv-2", "outcome": "failed", "disposition": "bug", "task_id": run5["run_id"],
+        "blocker": "Order total mismatch on checkout",
+        "finding": {
+            "finding_id": "bug-wf2", "kind": "bug", "strict": True, "case_id": "WF-002",
+            "title": "Checkout total wrong", "steps": "Open cart and click pay",
+            "case_text": "Order confirmation shows 100", "expected": "100", "actual": "120",
+            "evidence": [f"fabric:{run5['run_id']}:WF-002"],
+        },
+    }))
+    assert res_bug["disposition"] == "bug"
+    assert res_bug["coverage"]["testing_closed"] is True
+    assert res_bug["coverage"]["all_verified"] is False
+    assert res_bug["coverage"]["bugs"] == ["WF-002"]
+    assert res_bug["delivery_status"] == "delivered_with_findings"
+    # Subsequent read preserves bug disposition and closed state.
+    fail_view = wf_get("wf-fabric-fail")
+    assert fail_view["execution_receipts"]["WF-002"][0]["disposition"] == "bug"
+    assert fail_view["coverage"]["testing_closed"] is True
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="nexus-fabric-check-") as temp:
         os.environ.update(
@@ -1270,7 +1665,7 @@ def main():
         for key in list(os.environ):
             if key.startswith(("MINO_S3_", "MINO_ARTIFACT_")) and key != "MINO_ARTIFACT_DIR":
                 os.environ.pop(key)
-        for key in ("CCG_FABRIC_URL", "CCG_FABRIC_CALLBACK_SECRET", "CCG_FABRIC_RECONCILE_INTERVAL",
+        for key in ("CCG_FABRIC_URL", "CCG_FABRIC_JOB_MODE", "CCG_FABRIC_CALLBACK_SECRET", "CCG_FABRIC_RECONCILE_INTERVAL",
                     "CCG_FABRIC_CALLBACK_MODE", "CCG_FABRIC_DISCOVERY_INTERVAL",
                     "CCG_FABRIC_QUEUE_POLL_INTERVAL", "CCG_FABRIC_QUEUE_TIMEOUT", "CCG_FABRIC_QUEUE_ON_BUSY",
                     "MINO_DATABASE_URL", "DATABASE_URL",
@@ -1311,6 +1706,9 @@ def main():
                     )
                     exercise_callback_reconciler_and_storage(
                         client, server, owner, linked_project_id, app_id, account_id,
+                    )
+                    exercise_workflow_verification_loop(
+                        client, server, owner, actor, linked_project_id, app_id,
                     )
                 for artifact, blob in artifacts:
                     for suffix, disposition in (("", "attachment"), ("?inline=1", "inline")):

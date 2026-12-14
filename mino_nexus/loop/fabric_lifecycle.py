@@ -16,14 +16,16 @@ from uuid import uuid4
 from mino_nexus.casework import fabric_run_store as store
 from mino_nexus.core.database import is_sqlite
 from mino_nexus.loop.fabric_params import (
-    RUN_PATH,
     TERMINAL,
     RunConflict,
     acquire_account_lease,
-    build_runner_argv,
+    build_job_env,
+    build_job_spec,
     normalize_run_payload,
+    read_run_account,
     redact_text,
     release_account_lease,
+    run_secret_values,
 )
 from mino_nexus.loop.fabric_settlement import (
     build_terminal_update,
@@ -408,12 +410,11 @@ class FabricReconciler:
         ttl, poll, reconcile, callback_first = _settings()
         timeout = int(payload["timeout_seconds"])
 
-        account_env: dict[str, str] = {}
         account_secrets: list[str] = []
         account_leased = False
         if payload.get("account_id"):
             try:
-                account_env, account_secrets = acquire_account_lease(
+                account_secrets = acquire_account_lease(
                     payload["project_id"], payload["account_id"], run_id, payload, timeout,
                 )
                 account_leased = True
@@ -441,8 +442,7 @@ class FabricReconciler:
             lease_id = _remote_id(lease, "lease_id")
             sn = (lease["lease"] if isinstance(lease.get("lease"), dict) else lease).get("sn")
             device_sn = sn.strip() if isinstance(sn, str) and sn.strip() else payload["device_id"]
-            argv = build_runner_argv(run_id, payload)
-            argv.extend(["--device-sn", device_sn])
+            job_spec = build_job_spec(run_id, payload, device_sn)
             lease_acquired = time.monotonic()
 
             promoted = store.update_run(
@@ -455,14 +455,8 @@ class FabricReconciler:
             if promoted is None:
                 return "done"
 
-            base = entry.public_base_url.rstrip("/")
-            env = {
-                "MINO_UPLOAD_URL": f"{base}{RUN_PATH}/{run_id}/artifacts",
-                "MINO_UPLOAD_TOKEN": entry.token,
-                "MINO_CALLBACK_URL": f"{base}{RUN_PATH}/{run_id}/callback",
-                **account_env,
-            }
-            job_id = _remote_id(fabric.start_job(lease_id, run_id, argv, env, timeout), "job_id")
+            env = build_job_env(entry.public_base_url, run_id, entry.token, payload)
+            job_id = _remote_id(fabric.start_job(lease_id, run_id, env, timeout, **job_spec), "job_id")
             run = store.update_run(run_id, expected_status="starting", status="running", fabric_job_id=job_id)
             if run is None:
                 run = store.update_run(run_id, expected_status="cancelling", fabric_job_id=job_id)
@@ -772,7 +766,7 @@ def handle_job_callback(run_id: str, payload: dict) -> dict:
         _reconciler.note_heartbeat(run_id)
         return {"run": run, "settled": False, "already_settled": False}
 
-    secret_values = _reconciler.peek_secrets(run_id)
+    secret_values = _reconciler.peek_secrets(run_id) or tuple(run_secret_values(run))
     status = run["status"]
     updated: dict | None = None
     if status == "cancelling":
@@ -807,7 +801,7 @@ def _resume_run(run: dict, *, immediate_poll: bool = True) -> None:
     remaining = max(0.0, run["timeout_seconds"] - max(0.0, elapsed))
     _reconciler.track(
         run,
-        (),
+        tuple(run_secret_values(run)),
         ttl,
         poll,
         reconcile,
@@ -834,21 +828,27 @@ def start_run(owner_user_id: str, payload: dict, public_base_url: str) -> dict:
         raise ValueError("Nexus public URL is required")
 
     run_id = uuid4().hex
-    argv = build_runner_argv(run_id, payload)
+    build_job_spec(run_id, payload, payload["device_id"])
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
 
-    account_env: dict[str, str] = {}
+    workflow_binding = None
+    if payload.get("workflow"):
+        from mino_nexus.assistant import workflow_fabric_admission
+
+        workflow_binding = workflow_fabric_admission.prepare(owner_user_id, payload)
+
     account_secrets: list[str] = []
     account_leased = False
     if payload.get("account_id"):
-        account_env, account_secrets = acquire_account_lease(
+        account_secrets = acquire_account_lease(
             payload["project_id"], payload["account_id"], run_id, payload, timeout,
         )
         account_leased = True
 
     try:
-        run, created = store.create_run(run_id, owner_user_id, request_digest, token_hash, payload)
+        run, created = store.create_run(run_id, owner_user_id, request_digest, token_hash,
+                                        {**payload, "workflow_binding": workflow_binding})
     except Exception:
         if account_leased:
             release_account_lease(payload["project_id"], run_id)
@@ -857,6 +857,17 @@ def start_run(owner_user_id: str, payload: dict, public_base_url: str) -> dict:
         if account_leased:
             release_account_lease(payload["project_id"], run_id)
         return _check_replay(run, request_digest)
+    if workflow_binding:
+        from mino_nexus.assistant import workflow_fabric_admission
+
+        try:
+            workflow_fabric_admission.admit(owner_user_id, run)
+        except ValueError as exc:
+            store.update_run(run_id, expected_status="starting", status="failed",
+                             error_message=f"Workflow admission rejected: {exc}", finished_at=store.now())
+            if account_leased:
+                release_account_lease(payload["project_id"], run_id)
+            raise
 
     secret_values = [token, *account_secrets]
     lease_id = job_id = None
@@ -867,18 +878,12 @@ def start_run(owner_user_id: str, payload: dict, public_base_url: str) -> dict:
         lease_id = _remote_id(lease, "lease_id")
         sn = (lease["lease"] if isinstance(lease.get("lease"), dict) else lease).get("sn")
         device_sn = sn.strip() if isinstance(sn, str) and sn.strip() else payload["device_id"]
-        argv.extend(["--device-sn", device_sn])
+        job_spec = build_job_spec(run_id, payload, device_sn)
         lease_acquired = time.monotonic()
         if store.update_run(run_id, expected_status="starting", fabric_lease_id=lease_id) is None:
             return store.get_run(run_id)
-        base = public_base_url.rstrip("/")
-        env = {
-            "MINO_UPLOAD_URL": f"{base}{RUN_PATH}/{run_id}/artifacts",
-            "MINO_UPLOAD_TOKEN": token,
-            "MINO_CALLBACK_URL": f"{base}{RUN_PATH}/{run_id}/callback",
-            **account_env,
-        }
-        job_id = _remote_id(fabric.start_job(lease_id, run_id, argv, env, timeout), "job_id")
+        env = build_job_env(public_base_url, run_id, token, payload)
+        job_id = _remote_id(fabric.start_job(lease_id, run_id, env, timeout, **job_spec), "job_id")
         run = store.update_run(run_id, expected_status="starting", status="running", fabric_job_id=job_id)
         if run is None:
             run = store.update_run(run_id, expected_status="cancelling", fabric_job_id=job_id)
@@ -1038,6 +1043,14 @@ def owned_run(owner_user_id: str, run_id: str) -> dict:
     if run is None or run["owner_user_id"] != owner_user_id:
         raise LookupError("Fabric run not found")
     return run
+
+
+def fetch_run_secrets(run_id: str, token: str) -> dict:
+    """Deliver the leased account to the runner exactly once (never via the job environment)."""
+    run = store.consume_secrets(run_id, token)
+    if run is None:
+        raise RunConflict("Run secrets were already delivered or the run is not active")
+    return {"account": read_run_account(run)}
 
 
 def cancel_run(owner_user_id: str, run_id: str) -> dict:

@@ -72,8 +72,10 @@ async def lifespan(app: FastAPI):
     async def _assistant_delivery_loop() -> None:
         from mino_nexus.assistant import store as assistant_store
         from mino_nexus.platform import mcp_oauth
+        from mino_nexus.resources import artifact_store
 
-        jobs = (assistant_store.flush_token_usage, mcp_oauth.flush_token_usage)
+        jobs = (assistant_store.flush_token_usage, mcp_oauth.flush_token_usage,
+                artifact_store.prune_remote_artifacts_if_due)
         while True:
             for job in jobs:
                 try:

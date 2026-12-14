@@ -6,6 +6,7 @@ from mino_nexus.loop import fabric_lifecycle, fabric_params, fabric_settlement
 from mino_nexus.loop.fabric_lifecycle import (
     FabricReconciler,
     cancel_run,
+    fetch_run_secrets,
     handle_job_callback,
     owned_run,
     reconciler_stats,
@@ -75,6 +76,7 @@ __all__ = [
     "fabric_lifecycle",
     "fabric_params",
     "fabric_settlement",
+    "fetch_run_secrets",
     "handle_job_callback",
     "is_clean_terminal",
     "is_lark_configured",

@@ -9,7 +9,7 @@ from typing import Any
 
 STAGES = ("analysis", "authoring", "preparation", "verification")
 OUTCOMES = ("progress", "blocked", "complete", "failed", "deferred")
-VERIFICATION_NOTE = "Agent progress is not a test verdict; verify assertions in the original Scout task."
+VERIFICATION_NOTE = "Agent progress is not a test verdict; verify assertions in the original Fabric run receipt."
 DONE_STATUSES = {"implemented", "path_validated", "formal_verified"}
 TERMINAL_STATUSES = set()
 DISPOSITIONS = {"verified", "product_mismatch", "bug", "accepted_difference", "script_repair", "source_repair",
@@ -288,6 +288,15 @@ def _effective(attempts: list[dict], unit: str, observed: dict, receipts=None) -
     if not raw:
         return _classified(attempts, unit)
     rows = (receipts or {}).get(unit, [])
+    if (raw == 'unconfirmed' and rows and any(r.get('classifiable') for r in rows)
+            and all(r.get('classifiable') or (r.get('status') == 'passed' and r.get('disposition') == 'verified') for r in rows)):
+        classifiable_ids = {r.get('task_id') for r in rows if r.get('classifiable') and r.get('task_id')}
+        classified = next((str(a.get('disposition') or '') for a in reversed(attempts)
+                           if a.get('unit') == unit and a.get('stage') == 'verification'
+                           and a.get('outcome') and a.get('task_id') in classifiable_ids
+                           and a.get('disposition') not in {'', 'verified'}), '')
+        if classified:
+            raw = classified
     timestamps = [r.get('finished_at') or r.get('admitted_at') for r in rows]
     watermark = max((_time(t) for t in timestamps if t), default=float('inf'))
     later = [a for a in attempts if a.get('unit') == unit and a.get('outcome') == 'complete'
@@ -1138,7 +1147,7 @@ def transition(old: dict | None, operation: str, workflow_id: str, args: dict, n
                 if not set(ids) <= set(selected_units) or any(not isinstance(target.get(k), str) or len(target.get(k, '')) > 200
                         for k in ('app_id', 'platform', 'environment', 'surface', 'build')):
                     raise ValueError('workflow_target_matrix_invalid')
-                if not target['app_id'].strip() or not target['environment'].strip() or target['platform'] not in {'android', 'ios', 'web', 'mac', 'win', 'api'}:
+                if not target['app_id'].strip() or not target['environment'].strip() or target['platform'] not in {'android', 'ios', 'web', 'desktop', 'mac', 'win', 'api'}:
                     raise ValueError('workflow_target_matrix_invalid')
                 if 'inputs_hash' in target:
                     import re

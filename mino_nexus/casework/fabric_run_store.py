@@ -5,7 +5,7 @@ import hmac
 import json
 from datetime import datetime, timezone
 
-from sqlalchemy import text
+from sqlalchemy import inspect as sa_inspect, text
 
 from mino_nexus.core.database import ensure_store_schema, session_scope, table_columns
 
@@ -14,7 +14,8 @@ _REQUEST_FIELDS = (
     "platform", "device_id", "base_url", "bundle_id", "app_path", "desktop_driver",
     "account_id", "parent_run_id",
 )
-_JSON_COLUMNS = {"cases_json": "cases", "summary_json": "summary", "result_json": "result"}
+_JSON_COLUMNS = {"cases_json": "cases", "summary_json": "summary", "result_json": "result",
+                 "workflow_json": "workflow_binding"}
 _UPDATABLE = frozenset({
     "status", "framework_status", "fabric_lease_id", "fabric_job_id",
     "upload_token_hash", "summary", "result", "error_message", "finished_at",
@@ -49,6 +50,8 @@ CREATE TABLE IF NOT EXISTS fabric_runs (
     summary_json TEXT,
     result_json TEXT,
     error_message TEXT,
+    workflow_json TEXT,
+    secrets_fetched_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     finished_at TEXT,
@@ -63,6 +66,8 @@ _MIGRATIONS = (
     ("notify_lark", "ALTER TABLE fabric_runs ADD COLUMN notify_lark INTEGER NOT NULL DEFAULT 1"),
     ("app_path", "ALTER TABLE fabric_runs ADD COLUMN app_path TEXT"),
     ("desktop_driver", "ALTER TABLE fabric_runs ADD COLUMN desktop_driver TEXT"),
+    ("workflow_json", "ALTER TABLE fabric_runs ADD COLUMN workflow_json TEXT"),
+    ("secrets_fetched_at", "ALTER TABLE fabric_runs ADD COLUMN secrets_fetched_at TEXT"),
 )
 _INDEX = text("""
 CREATE INDEX IF NOT EXISTS idx_fabric_runs_owner_created ON fabric_runs (owner_user_id, created_at)
@@ -96,7 +101,7 @@ def _public(row) -> dict | None:
     run.pop("upload_token_hash", None)
     run["notify_lark"] = bool(run.get("notify_lark", 1))
     for column, key in _JSON_COLUMNS.items():
-        value = run.pop(column)
+        value = run.pop(column, None)
         run[key] = json.loads(value) if value is not None else None
     return run
 
@@ -108,6 +113,7 @@ def create_run(run_id: str, owner_user_id: str, request_digest: str,
                   upload_token_hash=upload_token_hash, cases_json=json.dumps(payload["cases"]),
                   timeout_seconds=payload.get("timeout_seconds", 3600),
                   notify_lark=1 if payload.get("notify_lark", True) else 0,
+                  workflow_json=json.dumps(payload["workflow_binding"]) if payload.get("workflow_binding") else None,
                   timestamp=now())
     _ensure_schema()
     with session_scope() as db:
@@ -116,12 +122,12 @@ def create_run(run_id: str, owner_user_id: str, request_digest: str,
                 run_id, owner_user_id, client_request_id, request_digest, upload_token_hash,
                 project_id, app_id, env_name, repo_url, revision, platform, device_id,
                 cases_json, timeout_seconds, base_url, bundle_id, app_path, desktop_driver,
-                account_id, parent_run_id, notify_lark, status, created_at, updated_at
+                account_id, parent_run_id, notify_lark, workflow_json, status, created_at, updated_at
             ) VALUES (
                 :run_id, :owner_user_id, :client_request_id, :request_digest, :upload_token_hash,
                 :project_id, :app_id, :env_name, :repo_url, :revision, :platform, :device_id,
                 :cases_json, :timeout_seconds, :base_url, :bundle_id, :app_path, :desktop_driver,
-                :account_id, :parent_run_id, :notify_lark, 'starting', :timestamp, :timestamp
+                :account_id, :parent_run_id, :notify_lark, :workflow_json, 'starting', :timestamp, :timestamp
             ) ON CONFLICT (owner_user_id, client_request_id) DO NOTHING
         """), values)
         row = _by_request(db, owner_user_id, payload["client_request_id"])
@@ -140,11 +146,17 @@ def get_run_by_client_request_id(owner_user_id: str, client_request_id: str) -> 
         return _public(_by_request(db, owner_user_id, client_request_id))
 
 
-def get_run(run_id: str) -> dict | None:
-    _ensure_schema()
-    with session_scope() as db:
+def get_run(run_id: str, *, db=None) -> dict | None:
+    if db is not None:
+        if not sa_inspect(db.connection()).has_table("fabric_runs"):
+            return None
         row = db.execute(text("SELECT * FROM fabric_runs WHERE run_id = :run_id"),
                          {"run_id": run_id}).mappings().first()
+        return _public(row)
+    _ensure_schema()
+    with session_scope() as own_db:
+        row = own_db.execute(text("SELECT * FROM fabric_runs WHERE run_id = :run_id"),
+                             {"run_id": run_id}).mappings().first()
         return _public(row)
 
 
@@ -227,6 +239,21 @@ def verify_callback_token(run_id: str, token: str) -> bool:
             SELECT upload_token_hash FROM fabric_runs WHERE run_id = :run_id
         """), {"run_id": run_id}).scalar_one_or_none()
     return stored is not None and hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), stored)
+
+
+def consume_secrets(run_id: str, token: str) -> dict | None:
+    """Atomically mark the run's secrets as delivered; returns the run only on the first valid fetch."""
+    if not verify_upload_token(run_id, token):
+        raise PermissionError("Invalid Fabric upload token")
+    _ensure_schema()
+    with session_scope() as db:
+        row = db.execute(text("""
+            UPDATE fabric_runs SET secrets_fetched_at = :at, updated_at = :at
+            WHERE run_id = :run_id AND secrets_fetched_at IS NULL
+            AND status IN ('starting', 'running')
+            RETURNING *
+        """), {"run_id": run_id, "at": now()}).mappings().first()
+        return _public(row)
 
 
 _CASE_PASS_STATES = frozenset({"pass", "passed", "success", "succeeded"})

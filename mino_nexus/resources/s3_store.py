@@ -57,6 +57,11 @@ def _env(name: str, default: str = "") -> str:
     return default
 
 
+def setting(name: str, default: str = "") -> str:
+    """Non-secret MINO_S3_<name> value from the environment or MINO_S3_ENV_FILE."""
+    return _env(name, default)
+
+
 def _secret_key() -> str:
     direct = _env("SECRET_KEY")
     if direct:

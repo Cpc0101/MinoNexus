@@ -55,7 +55,7 @@ def _settled(db, owner, state, task):
                 if link.get('kind') in {'execution', 'debug'} and link.get('relation', 'scope') == 'scope')
     from mino_nexus.casework import fabric_run_store
     for task_id in refs:
-        run = fabric_run_store.get_run(task_id)
+        run = fabric_run_store.get_run(task_id, db=db)
         if not run or run.get('owner_user_id') != owner:
             raise ValueError('sheet_output_execution_state_unavailable')
         if run.get('project_id') and state.get('project_id') and run.get('project_id') != state.get('project_id'):

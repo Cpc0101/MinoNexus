@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import threading
+import time
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,6 +16,7 @@ from uuid import uuid4
 from sqlalchemy import text
 
 from mino_nexus.core.database import ensure_store_schema, session_scope, table_columns
+from mino_nexus.core.log import SLog
 from mino_nexus.core.paths import data_dir
 from mino_nexus.resources import s3_store
 
@@ -84,6 +86,10 @@ def _migrate(db):
         CREATE INDEX IF NOT EXISTS idx_fabric_pending ON fabric_artifacts(created_at)
         WHERE status='pending'
     """))
+    db.execute(text("""
+        CREATE INDEX IF NOT EXISTS idx_fabric_remote_ready ON fabric_artifacts(created_at)
+        WHERE storage_backend='s3' AND status='ready'
+    """))
 
 
 def _max_bytes():
@@ -93,6 +99,16 @@ def _max_bytes():
 def _ttl_days(trace=False):
     name = "MINO_ARTIFACT_TRACE_TTL_DAYS" if trace else "MINO_ARTIFACT_TTL_DAYS"
     return max(0, int(os.environ.get(name) or (3 if trace else 7)))
+
+
+def _remote_ttl_days(trace=False):
+    # Read via s3_store so the values may also live in the mounted cos-artifacts.env.
+    value = s3_store.setting("TRACE_TTL_DAYS" if trace else "TTL_DAYS")
+    return max(0, int(value or (30 if trace else 90)))
+
+
+def _remote_prune_interval():
+    return max(60, int(s3_store.setting("PRUNE_INTERVAL_SECONDS") or 3600))
 
 
 def _used(db):
@@ -110,6 +126,7 @@ def storage_status() -> dict:
                     relay_mode="direct" if (configured and s3_store.allow_direct_client_access()) else "server_proxy",
                     local_used_bytes=_used(db), local_max_bytes=_max_bytes(),
                     ttl_days=_ttl_days(), trace_ttl_days=_ttl_days(True),
+                    s3_ttl_days=_remote_ttl_days(), s3_trace_ttl_days=_remote_ttl_days(True),
                     s3_configured=configured)
 
 
@@ -179,6 +196,79 @@ def prune_local_artifacts(reserve_bytes: int = 0) -> dict:
     return result
 
 
+_REMOTE_PRUNE_LOCK = threading.Lock()
+_REMOTE_PRUNE_STATE = {"last": None}
+
+
+def _remote_cutoff(now: datetime, trace: bool) -> str:
+    days = _remote_ttl_days(trace)
+    # 0 = keep forever: "" sorts before every ISO timestamp, so nothing matches.
+    return (now - timedelta(days=days)).isoformat() if days else ""
+
+
+def prune_remote_artifacts(batch: int = 500) -> dict:
+    """Delete expired COS objects and mark their rows evicted (bounded batch).
+
+    Rows written before remote TTLs existed have no expires_at; they fall back to
+    created_at + the current TTL for their MIME type.
+    """
+    if not s3_store.is_configured():
+        return dict(evicted_count=0, failed_count=0, freed_bytes=0, skipped="s3_not_configured")
+    _ensure_schema()
+    now = datetime.now(UTC)
+    stamp = now.isoformat()
+    with session_scope(immediate=True) as db:
+        stale_keys = _remove_stale_pending(db)
+        rows = db.execute(text("""
+            SELECT run_id, artifact_id, size, storage_key FROM fabric_artifacts
+            WHERE storage_backend='s3' AND status='ready' AND (
+                (expires_at IS NOT NULL AND expires_at <= :now)
+                OR (expires_at IS NULL AND mime = 'application/zip' AND created_at <= :trace_cutoff)
+                OR (expires_at IS NULL AND mime != 'application/zip' AND created_at <= :cutoff))
+            ORDER BY created_at, artifact_id LIMIT :batch
+        """), {"now": stamp, "batch": max(1, batch),
+               "cutoff": _remote_cutoff(now, False), "trace_cutoff": _remote_cutoff(now, True)}).mappings().all()
+    _delete_stale_objects(stale_keys)
+    deleted, failed, freed = [], 0, 0
+    for row in rows:
+        try:
+            if row["storage_key"]:
+                s3_store.delete_object(row["storage_key"])
+        except (RuntimeError, OSError, ValueError):
+            failed += 1  # keep row ready; retried next round
+            continue
+        deleted.append(dict(run_id=row["run_id"], artifact_id=row["artifact_id"], now=stamp))
+        freed += row["size"]
+    if deleted:
+        with session_scope(immediate=True) as db:
+            for item in deleted:
+                db.execute(text("""
+                    UPDATE fabric_artifacts SET status='evicted', evicted_at=:now
+                    WHERE run_id=:run_id AND artifact_id=:artifact_id AND status='ready'
+                """), item)
+    return dict(evicted_count=len(deleted), failed_count=failed, freed_bytes=freed,
+                more=len(rows) >= max(1, batch))
+
+
+def prune_remote_artifacts_if_due() -> dict | None:
+    """Throttled entry for the maintenance loop; never blocks a concurrent run."""
+    if not _REMOTE_PRUNE_LOCK.acquire(blocking=False):
+        return None
+    try:
+        last = _REMOTE_PRUNE_STATE["last"]
+        if last is not None and time.monotonic() - last < _remote_prune_interval():
+            return None
+        result = prune_remote_artifacts()
+        if result.get("evicted_count") or result.get("failed_count"):
+            SLog.i("ArtifactStore", f"COS retention: evicted={result['evicted_count']} "
+                                    f"failed={result['failed_count']} freed_bytes={result['freed_bytes']}")
+        # Drain a backlog quickly (next tick) instead of waiting a full interval.
+        _REMOTE_PRUNE_STATE["last"] = None if result.get("more") else time.monotonic()
+        return result
+    finally:
+        _REMOTE_PRUNE_LOCK.release()
+
+
 def validate_upload(run_id: str, name: str, mime: str, sha256: str, size: int):
     _validate_id(run_id)
     if not re.fullmatch(r"[a-fA-F0-9]{64}", sha256):
@@ -195,7 +285,9 @@ def _artifact(run_id, case_id, name, mime, sha256, size, *, remote):
     now = datetime.now(UTC)
     artifact_id = uuid4().hex
     key = s3_store.object_key(run_id, artifact_id, name) if remote else ""
-    expires = None if remote else (now + timedelta(days=_ttl_days(mime == "application/zip"))).isoformat()
+    trace = mime == "application/zip"
+    days = _remote_ttl_days(trace) if remote else _ttl_days(trace)
+    expires = (now + timedelta(days=days)).isoformat() if (days or not remote) else None
     return dict(run_id=run_id, artifact_id=artifact_id, case_id=case_id, name=name, mime=mime,
                 sha256=sha256.lower(), size=size, created_at=now.isoformat(), status="ready",
                 storage_backend="s3" if remote else "local", storage_key=key,

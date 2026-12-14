@@ -495,7 +495,81 @@ def normalize_run_payload(payload: dict) -> dict:
             )
     normalized["timeout_seconds"] = payload.get("timeout_seconds", 3600)
     normalized["notify_lark"] = bool(payload.get("notify_lark", True))
+    workflow = _normalize_workflow_ref(payload.get("workflow"))
+    if workflow is not None:
+        if not normalized["project_id"]:
+            raise ValueError("project_id is required when workflow is specified")
+        normalized["workflow"] = workflow
     return normalized
+
+
+_WORKFLOW_REF_FIELDS = ("workflow_id", "surface", "build", "inputs_hash")
+
+
+def _normalize_workflow_ref(value) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) - set(_WORKFLOW_REF_FIELDS):
+        raise ValueError("workflow must be an object with workflow_id and optional surface/build/inputs_hash")
+    ref = {}
+    for key in _WORKFLOW_REF_FIELDS:
+        raw = value.get(key)
+        if raw is None:
+            continue
+        if not isinstance(raw, str) or len(raw) > 200:
+            raise ValueError(f"workflow.{key} must be a string of at most 200 characters")
+        ref[key] = raw.strip()
+    if not ref.get("workflow_id"):
+        raise ValueError("workflow.workflow_id is required")
+    if ref.get("inputs_hash") and not re.fullmatch(r"[0-9a-f]{64}", ref["inputs_hash"]):
+        raise ValueError("workflow.inputs_hash must be a 64-character lowercase hex digest")
+    return ref
+
+
+def job_mode() -> str:
+    mode = (os.environ.get("CCG_FABRIC_JOB_MODE") or "template").strip().lower()
+    if mode not in {"template", "legacy", "both"}:
+        raise ValueError("CCG_FABRIC_JOB_MODE must be template, legacy, or both")
+    return mode
+
+
+RUNNER_TEMPLATE = "mino-runner"
+
+
+def build_runner_params(run_id: str, payload: dict) -> dict[str, str]:
+    params = {
+        "run_id": run_id, "repo": payload["repo_url"], "sha": payload["revision"],
+        "platform": payload["platform"], "cases": ",".join(payload["cases"]),
+        "timeout": str(max(10, payload["timeout_seconds"] - 10)),
+    }
+    for option in ("base_url", "bundle_id", "app_path"):
+        if payload.get(option):
+            params[option] = payload[option]
+    if payload["platform"] == "desktop" and payload.get("desktop_driver"):
+        params["desktop_driver"] = payload["desktop_driver"]
+    return params
+
+
+def build_job_spec(run_id: str, payload: dict, device_sn: str) -> dict:
+    mode = job_mode()
+    spec: dict = {}
+    if mode in {"template", "both"}:
+        spec.update(template=RUNNER_TEMPLATE, params=build_runner_params(run_id, payload))
+    if mode in {"legacy", "both"}:
+        spec["argv"] = [*build_runner_argv(run_id, payload), "--device-sn", device_sn]
+    return spec
+
+
+def build_job_env(base_url: str, run_id: str, token: str, payload: dict) -> dict[str, str]:
+    base = base_url.rstrip("/")
+    env = {
+        "MINO_UPLOAD_URL": f"{base}{RUN_PATH}/{run_id}/artifacts",
+        "MINO_UPLOAD_TOKEN": token,
+        "MINO_CALLBACK_URL": f"{base}{RUN_PATH}/{run_id}/callback",
+    }
+    if payload.get("account_id"):
+        env["MINO_SECRETS_URL"] = f"{base}{RUN_PATH}/{run_id}/secrets"
+    return env
 
 
 def build_runner_argv(run_id: str, payload: dict) -> list[str]:
@@ -522,22 +596,47 @@ def build_runner_argv(run_id: str, payload: dict) -> list[str]:
     return argv
 
 
+def _account_scope(account: dict, payload: dict) -> tuple[str, str]:
+    app_ids = [str(x).strip() for x in (account.get("app_ids") or []) if str(x).strip()]
+    scope_app_id = str(payload.get("app_id") or "").strip() or (app_ids[0] if app_ids else "")
+    scope_env = str(payload.get("env_name") or "").strip() or str(account.get("env") or "test").strip() or "test"
+    return scope_app_id, scope_env
+
+
+def _leased_credentials(project_id: str, account: dict, account_id: str, run_id: str, payload: dict) -> dict:
+    from mino_nexus.resources import pool_account_store
+
+    scope_app_id, scope_env = _account_scope(account, payload)
+    return pool_account_store.read_leased_account_credentials(
+        project_id,
+        account_id,
+        run_id=run_id,
+        sn=payload["device_id"],
+        app_id=scope_app_id,
+        env=scope_env,
+    ) or {}
+
+
+def _secret_values(creds: dict) -> list[str]:
+    return [str(creds[key]) for key in ("password", "otp") if str(creds.get(key) or "")]
+
+
 def acquire_account_lease(
     project_id: str,
     account_id: str,
     run_id: str,
     payload: dict,
     timeout: int,
-) -> tuple[dict[str, str], list[str]]:
+) -> list[str]:
+    """Lease the pool account for this run. Credentials are never placed in the job environment;
+    the runner fetches them once via the run secrets endpoint. Returns values to redact."""
     from mino_nexus.resources import pool_account_store
     from mino_nexus.resources.resource_claim_tx import claim_failure_code
 
     account = pool_account_store.get_account(project_id, account_id)
     if account is None:
         raise ValueError(f"Account not found in project: {account_id}")
-    app_ids = [str(x).strip() for x in (account.get("app_ids") or []) if str(x).strip()]
-    scope_app_id = str(payload.get("app_id") or "").strip() or (app_ids[0] if app_ids else "")
-    scope_env = str(payload.get("env_name") or "").strip() or str(account.get("env") or "test").strip() or "test"
+    scope_app_id, scope_env = _account_scope(account, payload)
 
     now_utc = datetime.now(UTC)
     lease_payload = {
@@ -562,30 +661,43 @@ def acquire_account_lease(
             raise RunConflict(f"Account {account_id} is currently unavailable ({code})")
         raise ValueError(f"Account {account_id} cannot be leased ({code or 'unavailable'})")
 
-    creds = pool_account_store.read_leased_account_credentials(
-        project_id,
-        account_id,
-        run_id=run_id,
-        sn=payload["device_id"],
-        app_id=scope_app_id,
-        env=scope_env,
-    ) or {}
-    env_vars: dict[str, str] = {"MINO_ACCOUNT_ID": account_id}
+    return _secret_values(_leased_credentials(project_id, account, account_id, run_id, payload))
+
+
+def read_run_account(run: dict) -> dict | None:
+    """Resolve the leased account for a run (only while this run still holds the lease)."""
+    project_id = str(run.get("project_id") or "").strip()
+    account_id = str(run.get("account_id") or "").strip()
+    if not project_id or not account_id:
+        return None
+    from mino_nexus.resources import pool_account_store, resource_pool
+
+    account = pool_account_store.get_account(project_id, account_id)
+    if account is None:
+        raise LookupError("Leased account no longer exists")
+    lease = account.get("lease") if isinstance(account.get("lease"), dict) else {}
+    if str(lease.get("run_id") or "").strip() != str(run["run_id"]):
+        raise LookupError("Account lease is not held by this run")
+    if resource_pool.lease_expired(lease):
+        raise LookupError("Account lease has expired")
+    creds = _leased_credentials(project_id, account, account_id, run["run_id"], run)
     username = str(account.get("username") or account.get("email") or account.get("phone") or "").strip()
-    if username:
-        env_vars["MINO_ACCOUNT_USERNAME"] = username
-    if str(account.get("email") or "").strip():
-        env_vars["MINO_ACCOUNT_EMAIL"] = str(account["email"]).strip()
-    if str(account.get("phone") or "").strip():
-        env_vars["MINO_ACCOUNT_PHONE"] = str(account["phone"]).strip()
-    secret_values: list[str] = []
-    if str(creds.get("password") or ""):
-        env_vars["MINO_ACCOUNT_PASSWORD"] = str(creds["password"])
-        secret_values.append(str(creds["password"]))
-    if str(creds.get("otp") or ""):
-        env_vars["MINO_ACCOUNT_OTP"] = str(creds["otp"])
-        secret_values.append(str(creds["otp"]))
-    return env_vars, secret_values
+    values = {"id": account_id, "username": username,
+              "email": str(account.get("email") or "").strip(),
+              "phone": str(account.get("phone") or "").strip(),
+              "password": str(creds.get("password") or ""), "otp": str(creds.get("otp") or "")}
+    return {key: value for key, value in values.items() if value}
+
+
+def run_secret_values(run: dict | None) -> list[str]:
+    """Recover redaction values for a run after a restart (in-memory secrets are lost)."""
+    if not run or not run.get("account_id"):
+        return []
+    try:
+        account = read_run_account(run) or {}
+    except Exception:
+        return []
+    return [account[key] for key in ("password", "otp") if account.get(key)]
 
 
 def release_account_lease(project_id: str, run_id: str) -> None:
