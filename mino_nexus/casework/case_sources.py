@@ -86,10 +86,7 @@ def save(project_id, body, source_id="", *, db=None):
             if app is None or app.project_id != project_id:
                 raise ValueError("source_app_scope_mismatch")
         if body.kind != "upload":
-            from mino_nexus.resources.node_registry import get_registry
-            node = get_registry().get_node(configuration["node_id"])
-            if node is None or node.owner_user_id != actor:
-                raise ValueError("source_node_scope_mismatch")
+            raise ValueError("integration_agent_native: legacy Scout node case sources have been retired; use source_deliver or upload")
         if source_id:
             row = _get(db, project_id, source_id)
             if row.generation != body.expected_generation:
@@ -148,27 +145,7 @@ def listing(project_id, *, summary=False, limit=20, offset=0, source_id='', requ
 
 
 def discover(project_id, config, operation):
-    from mino_nexus.casework.case_source_api import configuration
-    from mino_nexus.casework.case_source_transport import read_source
-    if operation not in {"projects", "sessions"}:
-        raise ValueError("source_api_operation_invalid")
-    config = configuration(config, operation=operation)
-    with session_scope() as db:
-        actor = owned(db, project_id)
-    result = read_source({"configuration": config, "kind": "case_api", "owner_user_id": actor,
-        "source_id": prefixed("src"), "read_id": prefixed("read"), "generation": 1}, operation=operation)
-    if result.get("complete") is not True or not isinstance(result.get("options"), list) or len(result["options"]) > 10000:
-        raise ValueError("source_api_payload_invalid")
-    from mino_nexus.casework.case_source_api import identifier, origin
-    options = []
-    for option in result["options"]:
-        if not isinstance(option, dict) or not isinstance(option.get("label"), str):
-            raise ValueError("source_api_payload_invalid")
-        options.append({"id": identifier(option.get("id")), "label": option["label"][:500]})
-    service_url = origin(result.get("service_url"))
-    if config.get("service_url") and config["service_url"] != service_url:
-        raise ValueError("source_api_service_mismatch")
-    return {"items": options, "service_url": service_url}
+    raise ValueError("integration_agent_native: legacy Scout case API discovery has been retired")
 
 
 def history(project_id, source_id, *, limit=50, offset=0):
@@ -475,10 +452,4 @@ def refresh(project_id, source_id, expected_generation, table=None):
     snapshot = claim(project_id, source_id, expected_generation)
     if snapshot["kind"] == "upload":
         return finish(snapshot, {"complete": True, "table": table})
-    try:
-        from mino_nexus.casework.case_source_transport import read_source
-        result = read_source(snapshot)
-    except Exception as exc:
-        code = str(exc)
-        return finish(snapshot, error_code=code if isinstance(exc, ValueError) and code.startswith("source_") else "source_node_read_failed")
-    return finish(snapshot, result)
+    return finish(snapshot, error_code="source_node_retired")

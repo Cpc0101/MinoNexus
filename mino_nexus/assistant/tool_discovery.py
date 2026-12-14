@@ -4,34 +4,10 @@ import hashlib
 import json
 import re
 
-CORE_TOOLS = frozenset({'agent_guide', 'agent_workflow_get', 'task_snapshot', 'task_wait'})
+CORE_TOOLS = frozenset({'agent_guide', 'agent_workflow_get', 'fabric_devices', 'fabric_run', 'fabric_run_status', 'fabric_runs_list'})
 SEARCH_BYTES = 32768
 SEARCH_TERMS = {
-    'session_events': 'session events log logs read notes stdout assertions evidence 事件 日志 输出 证据',
-    'session_record': 'session record summary assertions evidence read 记录 摘要 断言 证据',
-    'session_artifact': 'session artifact evidence json stdout nodes read 产物 文件 完整输出',
-    'session_screenshot': 'session screenshot image capture visual 截图 画面',
-    'session_network': 'session network http request response curl 网络 请求 抓包',
-    'session_list': 'session list history runs 会话 列表',
-    'debug_case': 'debug case start open authoring session 调试 启动 会话',
-    'debug_case_execute': 'debug case execute run code script fragment 调试 执行 代码 片段',
-    'debug_case_status': 'debug case status command result read 调试 状态 结果',
-    'debug_case_wait': 'debug case wait poll terminal 调试 等待',
-    'debug_case_reset': 'debug case reset clean fresh context 调试 重置',
-    'debug_case_close': 'debug case close stop release 调试 关闭 停止',
-    'debug_case_cancel': 'debug case cancel abort stop 调试 取消',
-    'debug_case_checkpoint': 'debug case checkpoint milestone 调试 检查点',
-    'case_run': 'case run dispatch execute formal batch matrix 用例 执行 派单 跑批',
     'case_list': 'case list scripts tests 用例 列表 脚本',
-    'task_get': 'task get detail observability receipts 任务 详情 回执',
-    'task_list': 'task list history runs 任务 列表',
-    'task_cancel': 'task cancel stop abort 任务 取消 停止',
-    'task_admission': 'task admission client_request_id lookup reconcile 准入 查询 原请求',
-    'task_resource_reconcile': 'task resource reconcile recover release isolation 恢复 释放 隔离 资源',
-    'task_resource_force_release': 'task resource force release lease 强制 释放 租约',
-    'task_receipt_closure_get': 'task receipt closure inspect timed out missing 人工 收口 回执 缺失 超时',
-    'task_receipt_closure_submit': 'task receipt closure submit evidence stop write 人工 收口 提交 证据',
-    'task_receipt_closure_approve': 'task receipt closure approve release reservation 人工 收口 审批 释放 预约',
     'agent_task_start': 'agent task start register board 任务 启动 注册 看板',
     'agent_task_event': 'agent task event phase progress startup_delivered 事件 阶段 进展',
     'agent_task_events': 'agent task events registration timeline read 任务 事件 时间线',
@@ -44,10 +20,6 @@ SEARCH_TERMS = {
     'agent_workflow_execution': 'agent workflow execution rerun managed notify 工作流 执行 重跑',
     'agent_workflow_report': 'agent workflow report final delivery summary 工作流 报告 交付',
     'source_deliver': 'source deliver feishu lark meego snapshot 来源 飞书 交付 快照',
-    'scout_list': 'scout list nodes online busy status 节点 在线 状态',
-    'scout_update': 'scout update upgrade maintenance fixed 节点 升级 更新',
-    'scout_update_status': 'scout update status progress receipt 节点 升级 状态',
-    'device_list': 'device list android ios web mac win 设备 列表 手机 浏览器',
     'resource_account_list': 'resource account list pool 账号 号池 列表',
     'resource_account_select': 'resource account select choose candidate 选号 账号 筛选',
     'resource_account_create': 'resource account create add pool 补号 新增 账号',

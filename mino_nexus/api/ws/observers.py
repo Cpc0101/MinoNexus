@@ -7,13 +7,12 @@ from typing import Any
 
 from fastapi import Query, WebSocket, WebSocketDisconnect
 
-from mino_nexus.api.ws.observer_dispatch import ObserverDispatcher, SHARED_DEVICE
+from mino_nexus.api.ws.observer_dispatch import ObserverDispatcher
 from mino_nexus.platform import auth_store
 from mino_nexus.core.log import SLog
 from mino_nexus.core.mdns import mdns_status, public_urls
-from mino_nexus.resources.node_registry import get_registry
-from mino_nexus.resources.ui_devices import ui_devices, ui_nodes
-from mino_nexus.api.ws.node import NEXUS_VERSION
+from mino_nexus.core.version import VERSION as NEXUS_VERSION
+from mino_nexus.resources import ccg_fabric
 
 TAG = "Observers"
 
@@ -54,20 +53,14 @@ register_event_sink(broadcast_sync)
 
 
 def _event_owner(route: tuple[str, str, str, str]) -> str | object:
-    from mino_nexus.casework import run_store
-    from mino_nexus.resources.access_scope import device_owner_id, is_physical_device, node_owner_id
+    from mino_nexus.casework import fabric_run_store
 
-    rid, node_id, sn, publisher = route
+    rid, _node_id, _sn, publisher = route
     if rid:
-        doc = run_store.get(rid)
+        doc = fabric_run_store.get_run(rid)
         owner = str((doc or {}).get("owner_user_id") or "")
-        return owner if not publisher or owner == publisher else ""
-    if sn and is_physical_device(sn):
-        return SHARED_DEVICE
-    if node_id:
-        return node_owner_id(node_id)
-    if sn:
-        return device_owner_id(sn)
+        if owner:
+            return owner if not publisher or owner == publisher else ""
     return publisher
 
 
@@ -81,8 +74,6 @@ def _reply(req_id: str, action: str, data: Any = None, *, code: int = 200, msg: 
 
 
 def _server_info() -> dict[str, Any]:
-    from mino_nexus.platform.identity import current_user_id
-    nodes = [n for n in get_registry().nodes() if n.owner_user_id == current_user_id()]
     urls = public_urls()
     return {
         "hostname": platform.node(),
@@ -91,20 +82,18 @@ def _server_info() -> dict[str, Any]:
         "role": "nexus",
         "lan_host": urls["lan_host"],
         "http_url": urls["http_url"],
-        "node_ws_url": urls["node_ws_url"],
         "candidate_urls": [urls["http_url"]] if urls["http_url"] else [],
         "token": "",
         "mdns": mdns_status(),
-        "node_count": len(nodes),
-        "nodes_alive": sum(1 for n in nodes if n.alive),
+        "fabric_enabled": ccg_fabric.is_configured(),
+        "node_count": 0,
+        "nodes_alive": 0,
     }
 
 
-def _node_status(sess: dict[str, Any]) -> dict[str, Any]:
-    from mino_nexus.resources.node_store import filter_nodes
-    nodes = filter_nodes(ui_nodes(), sess)
+def _node_status(_sess: dict[str, Any]) -> dict[str, Any]:
     return {"role": "nexus", "connected": True, "is_master": True, "candidates": [], "sn": "",
-            "node_count": len(nodes), "nodes_alive": sum(bool(n.get("online")) for n in nodes), "nodes": nodes}
+            "node_count": 0, "nodes_alive": 0, "nodes": []}
 
 
 def handle_action(action: str, payload: dict[str, Any], sess: dict[str, Any]) -> dict[str, Any]:
@@ -113,7 +102,11 @@ def handle_action(action: str, payload: dict[str, Any], sess: dict[str, Any]) ->
     if action == "get_node_status":
         return {"code": 200, "data": _node_status(sess)}
     if action == "get_device_list":
-        return {"code": 200, "data": ui_devices()}
+        try:
+            devices = ccg_fabric.list_devices() if ccg_fabric.is_configured() else []
+        except Exception:
+            devices = []
+        return {"code": 200, "data": devices}
     if action in ("join_cluster", "leave_cluster", "update_server_config"):
         return {"code": 400, "msg": "本版本不支持集群配网。Nexus 地址在构建时写死。"}
     return {"code": 404, "msg": f"未实现的动作：{action}"}

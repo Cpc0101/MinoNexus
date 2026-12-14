@@ -210,10 +210,11 @@ def install(directory, root):
     changes = render(active, templates)
     restored = []
     try:
-        for path, content in changes.items():
-            replace(path, content)
-            restored.append(path)
-        reload()
+        if changes:
+            for path, content in changes.items():
+                replace(path, content)
+                restored.append(path)
+            reload()
         probe(HOSTS[0], "/BUILD.json", (root / "BUILD.json").read_bytes())
         probe(HOSTS[1], "/health")
         compat = Path(str(root) + "-compat") / "assets"

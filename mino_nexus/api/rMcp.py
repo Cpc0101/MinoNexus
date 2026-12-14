@@ -39,15 +39,12 @@ _CANCEL_WORKERS = BoundedWorkers("mcp-cancel", 2)
 _TOOL_WORKERS = BoundedWorkers("mcp-tools", 8)
 _CONTROL_TOOLS = frozenset({
     "agent_guide", "tool_search", "agent_task_get", "agent_task_list", "agent_task_inbox",
-    "task_get", "task_list", "task_snapshot", "task_admission", "session_list",
     "fabric_devices", "fabric_run_status", "fabric_runs_list",
 })
-_DURABLE_CANCEL_TOOLS = frozenset({"task_cancel", "fabric_run_cancel"})
-_EVIDENCE_TOOLS = frozenset({
-    "debug_case_status", "session_record", "session_events", "session_artifact", "session_screenshot",
-})
-_CANCEL_TOOLS = frozenset({"debug_case_cancel", "debug_case_close"})
-_ASYNC_WAIT_TOOLS = frozenset({"task_wait", "debug_case_wait"})
+_DURABLE_CANCEL_TOOLS = frozenset({"fabric_run_cancel"})
+_EVIDENCE_TOOLS = frozenset()
+_CANCEL_TOOLS = frozenset()
+_ASYNC_WAIT_TOOLS = frozenset()
 _WAIT_ADMISSION = WaitSignals()
 
 
@@ -201,9 +198,7 @@ def _task_schema(spec):
 
 
 def _catalog_payload() -> list[dict[str, Any]]:
-    from mino_nexus.assistant.assistant_tools import forward_tool_specs
-
-    rows = [
+    return [
         {
             "name": function_name(t["id"]),
             "title": str(t.get("title") or t["id"]),
@@ -214,11 +209,6 @@ def _catalog_payload() -> list[dict[str, Any]]:
         for t in all_tools()
         if "mcp" in (t.get("surfaces") or ["mcp"])
     ]
-    forwarded = forward_tool_specs()
-    for item in forwarded:
-        item["inputSchema"] = _task_schema({"params_schema": item.get("inputSchema", {})})
-
-    return rows + forwarded
 
 
 def _tools_payload() -> list[dict[str, Any]]:
@@ -262,7 +252,7 @@ def _discovery_error(name, args, exc):
         "code": code, "retryable": False,
         "operation_executed": False,
         "legal_arguments": entry_tools()[0]["inputSchema"] if name == "tool_search" else entry_tools()[1]["inputSchema"],
-        "example": {"name": "debug_case_wait"} if name == "tool_search" else {"name": "task_snapshot", "arguments": {"task_id": "<original-task-id>"}},
+        "example": {"name": "fabric_run_status"} if name == "tool_search" else {"name": "fabric_run_status", "arguments": {"run_id": "<run-id>"}},
         "hint": "按返回的合法范围修正参数；本次未执行，不是产品 FAIL 或永久 BLOCKED。",
     }
     if code == "tool_schema_changed" and isinstance(args.get("name"), str):
@@ -276,47 +266,6 @@ def _discovery_error(name, args, exc):
                 err_body["refreshed_input_schema"] = refreshed["inputSchema"]
                 err_body["hint"] = "工具 schema 已更新，已附最新 schema_hash 与 inputSchema；核对参数后直接用新 schema_hash 重试，无需重搜。"
     return {"isError": True, "content": [{"type": "text", "text": json.dumps(err_body, ensure_ascii=False)}]}
-
-def _call_forward(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
-    import time
-
-    from mino_nexus.assistant.assistant_tools import call_forward_tool
-
-    started = time.time()
-    from mino_nexus.assistant.agent_task_runtime import tracked_tool
-    out = tracked_tool(lambda: call_forward_tool(name, args, user_id=uid),
-                       {"id": name, "title": name}, args, owner=uid)
-    code = "" if out.ok else _error_code(out.status)
-    body = {"ok": out.ok, "summary": out.summary, "data": out.data}
-    if code:
-        body["code"] = code
-        body["retryable"] = code in {"conflict", "rate_limited"} or (code == "result_uncertain" and name == "nexus_resolve")
-        body["hint"] = _error_hint(code)
-    if code == 'rate_limited':
-        _rate_hint(body, out.data)
-    if not out.ok and isinstance(out.data, dict) and out.data.get("code"):
-        body["code"] = str(out.data["code"])
-    body["context_usage"] = _context_usage(args, body)
-    try:
-        assistant_store.save_turn({
-            "turn_id": assistant_store.new_turn_id(), "user_id": uid, "surface": "mcp", "channel": "mcp",
-            "status": "ok" if out.ok else "error",
-            "intent": str(args.get("capability_id") or name),
-            "steps": [{"tool": name, "label": str(args.get("capability_id") or name),
-                       "status": "ok" if out.ok else "error",
-                       "ms": int((time.time() - started) * 1000),
-                       "context_usage": body["context_usage"],
-                       "args_brief": json.dumps({k: v for k, v in args.items() if k != "params"},
-                                                 ensure_ascii=False)[:180]}],
-            "elapsed_ms": int((time.time() - started) * 1000),
-        })
-    except Exception:
-        logging.getLogger(__name__).exception("MCP history recording failed: %s", name)
-    payload = json.dumps(body, ensure_ascii=False, default=str)
-    budget = _result_budget(name)
-    if len(payload.encode("utf-8")) > budget:
-        return _oversized_result(body, write=name != "nexus_resolve", budget=budget)
-    return {"isError": not out.ok, "content": [{"type": "text", "text": payload}]}
 
 
 def _oversized_result(body: dict[str, Any], *, write: bool, budget: int = RESPONSE_BYTES) -> dict[str, Any]:
@@ -378,15 +327,11 @@ from mino_nexus.assistant.agent_task_runtime import tracked_mcp, tracked_mcp_wai
 def _call(uid: str, name: str, args: dict[str, Any]) -> dict[str, Any]:
     import time
 
-    if name in {"nexus_forward", "nexus_resolve"}:
-        return _call_forward(uid, name, args if isinstance(args, dict) else {})
     spec = tool_by_function_name(name)
     if spec is None or "mcp" not in (spec.get("surfaces") or ["mcp"]):
         return {"isError": True, "content": [{"type": "text", "text": f"没有这个工具：{name}"}]}
     if spec['id'] == 'agent.task.list':
         args = {**(args if isinstance(args, dict) else {}), 'detail': (args or {}).get('detail', 'summary')}
-    if spec["id"] == "session.events":
-        args = {**(args if isinstance(args, dict) else {}), "max_bytes": SESSION_EVENTS_BYTES}
     profile = assistant_store.get_profile(uid)
     started = time.time()
     out = run_tool(spec, args if isinstance(args, dict) else {}, user_id=uid, profile=profile, surface="mcp")

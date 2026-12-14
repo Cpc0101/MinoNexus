@@ -10,7 +10,6 @@ from mino_nexus.core.http_util import ok
 from mino_nexus.api.deps import current_session
 from mino_nexus.assistant import store as store
 from mino_nexus.assistant import store as assistant_store
-from mino_nexus.resources.node_registry import get_registry
 
 router = APIRouter(prefix="/assistant", tags=["Assistant"])
 
@@ -273,27 +272,6 @@ def _mcp_url(request: Request) -> str:
     return str(request.base_url).rstrip("/") + "/mcp"
 
 
-def _im_nodes(sess: dict[str, Any]) -> list[dict[str, Any]]:
-    from mino_nexus.assistant.im_status import identity_channel
-    from mino_nexus.resources.node_store import filter_nodes
-    from mino_nexus.resources.ui_devices import ui_nodes
-
-    bound = {(row["node_id"], identity_channel(row["channel"]), row["instance_id"])
-             for row in store.list_identities(_uid(sess))}
-    out: list[dict[str, Any]] = []
-    for node in filter_nodes(ui_nodes(), sess):
-        channels = [{**row, "bound": (node["node_id"], identity_channel(row["channel"]), row.get("instance_id") or "") in bound}
-                    for row in node.get("im_channels") or []]
-        if channels:
-            out.append({
-                "node_id": node["node_id"],
-                "name": node.get("hostname") or node["node_id"],
-                "alive": bool(node.get("alive")),
-                "channels": channels,
-            })
-    return out
-
-
 @router.get("/status")
 def status(request: Request, sess: dict = Depends(current_session)):
     uid = _uid(sess)
@@ -331,15 +309,7 @@ def put_profile(body: ProfileBody, sess: dict = Depends(current_session)):
 
 @router.post("/bind/code")
 def bind_code(body: BindCodeBody, sess: dict = Depends(current_session)):
-    uid = _uid(sess)
-    from mino_nexus.platform.identity import execution_user
-    from mino_nexus.assistant.im_status import identity_channel
-    if not any(n["node_id"] == body.node_id and any(
-            identity_channel(c["channel"]) == body.channel and c.get("instance_id") == body.instance_id
-            for c in n["channels"]) for n in _im_nodes(sess)):
-        raise HTTPException(status_code=409, detail="渠道实例已变化或不可用，请刷新节点后重试")
-    with execution_user(uid):
-        return ok(store.create_bind_code(uid, **body.model_dump()))
+    raise HTTPException(status_code=410, detail="IM 渠道绑定已移除")
 
 
 @router.get("/identities")
@@ -476,45 +446,6 @@ class ImHandoffBody(BaseModel):
 
     enabled: bool = False
     channels: list[str] = []
-
-
-def _im_conversation_text(uid: str, item: dict[str, Any], *, limit: int) -> tuple[list[dict[str, Any]], str]:
-    from mino_nexus.platform.identity import execution_user
-    from mino_nexus.platform.im_channels import im_route
-    from mino_nexus.resources.node_plugin_call import PluginCallError, call_plugin
-
-    channel, node_id = str(item.get("channel") or ""), str(item.get("node_id") or "")
-    ctx = dict(item.get("reply_ctx") or {})
-    try:
-        store.require_im_binding(uid, channel, node_id, ctx)
-    except PermissionError:
-        return [], "binding_missing"
-    try:
-        kind, plugin_id, _row, _scout = im_route(channel)
-    except ValueError:
-        return [], "channel_unsupported"
-    with execution_user(uid):
-        try:
-            data = call_plugin(
-                kind=kind,
-                plugin_id=plugin_id,
-                node_id=node_id,
-                capability_id="plugin.im.history",
-                params={"channel": channel, "chat_id": str(item.get("chat_id") or ""),
-                        "sender_id": str(item.get("sender_id") or ""), "reply_ctx": ctx,
-                        "after_ts": max(0, int(item.get("created_at") or 0) - 180), "limit": limit},
-                timeout=15,
-            )
-        except PluginCallError as exc:
-            return [], str(exc)[:160]
-    raw = data.get("messages") if isinstance(data.get("messages"), list) else []
-    messages: list[dict[str, Any]] = []
-    for row in raw[-limit:]:
-        if not isinstance(row, dict):
-            continue
-        messages.append({"role": str(row.get("role") or ""), "text": str(row.get("text") or "")[:1500],
-                         "ts": int(row.get("ts") or 0)})
-    return messages, ""
 
 
 @router.post("/im/inbox")

@@ -6,7 +6,7 @@ set -Eeuo pipefail
 : "${CNB_API_TOKEN:?CNB_API_TOKEN is required}"
 
 timeout_seconds=${CNB_BUILD_TIMEOUT_SECONDS:-7200}
-poll_seconds=${CNB_BUILD_POLL_SECONDS:-15}
+poll_seconds=${CNB_BUILD_POLL_SECONDS:-5}
 case "$timeout_seconds" in
   ''|*[!0-9]*) echo "Invalid CNB_BUILD_TIMEOUT_SECONDS: $timeout_seconds" >&2; exit 1 ;;
 esac

@@ -721,13 +721,8 @@ def link(owner, task_id, kind, reference, relation=None, event_id=None, expected
             if obj.get("kind") != "design":
                 raise ValueError("Linked baseline is not a design baseline")
         elif kind == "execution":
-            from mino_nexus.casework import run_store
-            obj = run_store.get(reference)
-        elif kind == "debug":
-            from mino_nexus.resources.scout_record_store import get as record_get
-            obj = record_get(reference)
-            if obj:
-                obj = {**obj, "project_id": (obj.get("payload") or {}).get("project_id", "")}
+            from mino_nexus.casework import fabric_run_store
+            obj = fabric_run_store.get_run(reference)
         else:
             raise ValueError("Invalid agent link kind")
     if obj is None:

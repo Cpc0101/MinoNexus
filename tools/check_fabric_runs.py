@@ -43,6 +43,9 @@ class FabricMock(ThreadingHTTPServer):
         self.released = set()
         self.cancelled = set()
         self.renewed = set()
+        self.get_job_calls = {}
+        self.overloaded_devices = set()
+        self.lease_history = []
 
 
 class FabricHandler(BaseHTTPRequestHandler):
@@ -72,10 +75,21 @@ class FabricHandler(BaseHTTPRequestHandler):
         if (method, path) == ("GET", "/devices"):
             return 200, {"devices": [{"device_id": "fixture-device", "platform": "android"}]}
         if (method, path) == ("POST", "/leases"):
+            dev_id = body.get("device_id")
+            if dev_id in server.overloaded_devices:
+                return 429, {
+                    "ok": False,
+                    "code": "host_overloaded",
+                    "error": "Host load above safety threshold (CPU 89.0% / limit 85%); waiting for slot release",
+                    "retry_after_seconds": 1,
+                }
             lease_id = f"lease-{len(server.leases) + 1}"
             server.leases[lease_id] = body
-            if body.get("device_id") == "federated-no-sn":
+            server.lease_history.append((lease_id, body.get("client_request_id")))
+            if dev_id == "federated-no-sn":
                 return 201, {"lease_id": lease_id}
+            if dev_id == "local:web-auto":
+                return 201, {"lease_id": lease_id, "device_id": f"local:web-slot-{len(server.leases)}", "sn": f"web-slot-{len(server.leases)}"}
             return 201, {"lease_id": lease_id, "sn": "device-123"}
         if (method, path) == ("POST", "/jobs"):
             revision = body["argv"][body["argv"].index("--sha") + 1]
@@ -106,6 +120,7 @@ class FabricHandler(BaseHTTPRequestHandler):
                     return 200, {"job": {"status": "cancelled"}}
                 return 204, None
             if method == "GET":
+                server.get_job_calls[job_id] = server.get_job_calls.get(job_id, 0) + 1
                 return 200, {key: value for key, value in server.jobs[job_id].items() if key != "request"}
         return 404, {"error": {"code": "not_found", "message": "Unknown fixture route"}}
 
@@ -902,6 +917,345 @@ def exercise_p0_linkage_hooks_and_mcp(client, server, owner, member, outsider, a
     with server.lock:
         server.jobs[mcp_desk_run["fabric_job_id"]].update(status="succeeded", stdout_tail=RESULT_LINE)
     wait_for(lambda: mcp_desk_run["fabric_lease_id"] in server.released, "mcp desktop run settle")
+    return app_id, account_id
+
+
+def exercise_callback_reconciler_and_storage(client, server, owner, linked_project_id, app_id, account_id):
+    from sqlalchemy import text
+    from mino_nexus.core import database
+    from mino_nexus.loop import fabric_dispatch
+    from mino_nexus.models.case import ProjectCase
+    from mino_nexus.resources import pool_account_store
+
+    lark_pushes: list[dict] = []
+
+    class _MockLarkResp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self, *_args):
+            return b'{"code":0}'
+
+    def _fake_urlopen(req, **_kwargs):
+        lark_pushes.append(json.loads(req.data.decode("utf-8")))
+        return _MockLarkResp()
+
+    cb_secret = "fixture-callback-hmac-secret"
+    with patch.dict(os.environ, {
+        "CCG_FABRIC_RECONCILE_INTERVAL": "60",
+        "CCG_FABRIC_CALLBACK_SECRET": cb_secret,
+        "MINO_LARK_WEBHOOK_URL": "https://open.feishu.cn/open-apis/bot/v2/hook/cb",
+        "MINO_WORKBENCH_PUBLIC_URL": "https://workbench.example.test",
+    }), patch.object(fabric_dispatch, "urlopen", side_effect=_fake_urlopen):
+        cb_run = data(client.post(RUNS, headers=owner, json={
+            "client_request_id": "callback-bearer-1",
+            "project_id": linked_project_id,
+            "app_id": app_id,
+            "env_name": "test",
+            "revision": "33445566" * 5,
+            "platform": "web",
+            "device_id": "fixture-device",
+            "cases": ["case_one"],
+            "account_id": account_id,
+            "notify_lark": True,
+        }))["run"]
+        cb_rid = cb_run["run_id"]
+        cb_job_id = cb_run["fabric_job_id"]
+        with server.lock:
+            cb_env = server.jobs[cb_job_id]["request"]["env"]
+        assert cb_env["MINO_CALLBACK_URL"] == f"http://testserver{RUNS}/{cb_rid}/callback"
+        cb_token = cb_env["MINO_UPLOAD_TOKEN"]
+        cb_path = f"{RUNS}/{cb_rid}/callback"
+
+        assert client.post(cb_path, json={"status": "completed"}).status_code == 401
+        assert client.post(
+            cb_path,
+            headers={"Authorization": "Bearer wrong-token"},
+            json={"status": "completed"},
+        ).status_code == 401
+        assert client.post(
+            cb_path,
+            headers={"Authorization": f"Bearer {cb_token}"},
+            json={"job_id": "wrong-job-id", "status": "completed"},
+        ).status_code == 409
+
+        hb = data(client.post(
+            cb_path,
+            headers={"Authorization": f"Bearer {cb_token}"},
+            json={"job_id": cb_job_id, "status": "running"},
+        ))
+        assert hb["settled"] is False and hb["already_settled"] is False
+        assert hb["run"]["status"] == "running"
+
+        inline_receipt = {
+            "framework_status": "completed",
+            "summary": {"total": 1, "passed": 1, "failed": 0, "error": 0, "skipped": 0},
+            "result": {
+                "cases": [
+                    {"case_id": "case_one", "status": "passed", "note": "leaked SuperSecretPassword!"},
+                ],
+            },
+        }
+        settled_resp = data(client.post(
+            cb_path,
+            headers={"Authorization": f"Bearer {cb_token}"},
+            json={"job_id": cb_job_id, "status": "completed", "exit_code": 0, "receipt": inline_receipt},
+        ))
+        assert settled_resp["settled"] is True and settled_resp["already_settled"] is False
+        assert settled_resp["run"]["status"] == "passed"
+        assert settled_resp["run"]["framework_status"] == "completed"
+        assert "SuperSecretPassword!" not in json.dumps(settled_resp["run"])
+        assert "[redacted]" in json.dumps(settled_resp["run"]["result"])
+        assert cb_run["fabric_lease_id"] in server.released
+        assert server.get_job_calls.get(cb_job_id, 0) == 0
+        acc_after = pool_account_store.get_account(linked_project_id, account_id)
+        assert not (acc_after.get("lease") or {}).get("run_id")
+        wait_for(lambda: len(lark_pushes) == 1, "callback lark notification")
+        with database.session_scope() as db:
+            c1 = db.query(ProjectCase).filter_by(project_id=linked_project_id, case_id="case_one").one()
+            assert c1.extra["last_fabric_run"]["run_id"] == cb_rid
+            assert c1.extra["last_fabric_run"]["status"] == "passed"
+
+        dup = data(client.post(
+            cb_path,
+            headers={"Authorization": f"Bearer {cb_token}"},
+            json={"job_id": cb_job_id, "status": "completed", "exit_code": 0, "receipt": inline_receipt},
+        ))
+        assert dup["settled"] is False and dup["already_settled"] is True
+        time.sleep(0.05)
+        assert len(lark_pushes) == 1
+
+        hmac_run = data(client.post(RUNS, headers=owner, json={
+            "client_request_id": "callback-hmac-1",
+            "project_id": linked_project_id,
+            "revision": "44556677" * 5,
+            "platform": "web",
+            "device_id": "fixture-device",
+            "cases": ["case_one"],
+            "notify_lark": False,
+        }))["run"]
+        hmac_rid = hmac_run["run_id"]
+        hmac_job_id = hmac_run["fabric_job_id"]
+        hmac_path = f"{RUNS}/{hmac_rid}/callback"
+        raw_payload = json.dumps({
+            "job_id": hmac_job_id,
+            "status": "failed",
+            "exit_code": 2,
+            "error_message": "Runner crashed on node",
+        }).encode("utf-8")
+        stale_ts = str(int(time.time()) - 600)
+        stale_sig = "sha256=" + hmac.new(
+            cb_secret.encode("utf-8"), f"{stale_ts}.".encode("utf-8") + raw_payload, hashlib.sha256,
+        ).hexdigest()
+        assert client.post(
+            hmac_path,
+            content=raw_payload,
+            headers={"Content-Type": "application/json", "X-Fabric-Timestamp": stale_ts, "X-Fabric-Signature": stale_sig},
+        ).status_code == 401
+        now_ts = str(int(time.time()))
+        assert client.post(
+            hmac_path,
+            content=raw_payload,
+            headers={"Content-Type": "application/json", "X-Fabric-Timestamp": now_ts, "X-Fabric-Signature": "sha256=deadbeef"},
+        ).status_code == 401
+        valid_sig = "sha256=" + hmac.new(
+            cb_secret.encode("utf-8"), f"{now_ts}.".encode("utf-8") + raw_payload, hashlib.sha256,
+        ).hexdigest()
+        hmac_res = data(client.post(
+            hmac_path,
+            content=raw_payload,
+            headers={"Content-Type": "application/json", "X-Fabric-Timestamp": now_ts, "X-Fabric-Signature": valid_sig},
+        ))
+        assert hmac_res["settled"] is True
+        assert hmac_res["run"]["status"] == "failed"
+        assert hmac_res["run"]["error_message"] == "Runner crashed on node"
+        assert hmac_run["fabric_lease_id"] in server.released
+        assert server.get_job_calls.get(hmac_job_id, 0) == 0
+
+    concurrent_runs = []
+    for idx in range(4):
+        run = data(client.post(RUNS, headers=owner, json={
+            "client_request_id": f"shared-reconciler-{idx}",
+            "project_id": linked_project_id,
+            "revision": "55667788" * 5,
+            "platform": "web",
+            "device_id": "fixture-device",
+            "cases": ["case_one"],
+            "notify_lark": False,
+        }))["run"]
+        concurrent_runs.append(run)
+    stats = fabric_dispatch.reconciler_stats()
+    assert stats["tracked_runs"] == 4 and stats["thread_alive"] is True
+    reconciler_threads = [t for t in threading.enumerate() if t.name == "fabric-reconciler" and t.is_alive()]
+    assert len(reconciler_threads) == 1
+    for idx, run in enumerate(concurrent_runs):
+        jid = run["fabric_job_id"]
+        if idx % 2 == 0:
+            with server.lock:
+                tok = server.jobs[jid]["request"]["env"]["MINO_UPLOAD_TOKEN"]
+            data(client.post(
+                f"{RUNS}/{run['run_id']}/callback",
+                headers={"Authorization": f"Bearer {tok}"},
+                json={"job_id": jid, "status": "succeeded", "receipt": RECEIPT},
+            ))
+        else:
+            with server.lock:
+                server.jobs[jid].update(status="succeeded", stdout_tail=RESULT_LINE)
+    for run in concurrent_runs:
+        wait_for(lambda lid=run["fabric_lease_id"]: lid in server.released, f"shared reconciler settle {run['run_id']}")
+    wait_for(lambda: fabric_dispatch.reconciler_stats()["tracked_runs"] == 0, "reconciler drained")
+
+    assert database.is_sqlite() is True
+    assert database.database_backend() == "sqlite"
+    with patch.dict(os.environ, {"MINO_DATABASE_URL": "postgres://user:pass@db.internal:5432/mino"}):
+        assert database._resolve_database_url() == "postgresql://user:pass@db.internal:5432/mino"
+    with database.session_scope(immediate=True) as db:
+        run_cols = database.table_columns(db, "fabric_runs")
+        art_cols = database.table_columns(db, "fabric_artifacts")
+        assert {"run_id", "status", "upload_token_hash", "app_path", "desktop_driver"} <= run_cols
+        assert {"run_id", "artifact_id", "storage_backend", "status"} <= art_cols
+        assert db.execute(text("SELECT 1")).scalar_one() == 1
+
+    # Queueing on 429 host_overloaded + release-triggered FIFO dequeue + cancel + timeout.
+    with patch.dict(os.environ, {
+        "CCG_FABRIC_QUEUE_POLL_INTERVAL": "10",
+        "CCG_FABRIC_QUEUE_TIMEOUT": "30",
+    }):
+        # Start an active web run first so releasing it wakes up the queue immediately (well before 10s poll).
+        active_web = data(client.post(RUNS, headers=owner, json={
+            "client_request_id": "queue-active-1",
+            "project_id": linked_project_id,
+            "revision": "66778899" * 5,
+            "platform": "web",
+            "device_id": "local:web-auto",
+            "cases": ["case_one"],
+            "notify_lark": False,
+        }))["run"]
+        assert active_web["status"] == "running" and active_web["device_id"] == "local:web-auto"
+
+        with server.lock:
+            server.overloaded_devices.add("local:web-auto")
+            history_before = len(server.lease_history)
+
+        queued_1 = data(client.post(RUNS, headers=owner, json={
+            "client_request_id": "queue-wait-1",
+            "project_id": linked_project_id,
+            "revision": "66778899" * 5,
+            "platform": "web",
+            "device_id": "local:web-auto",
+            "cases": ["case_one"],
+            "account_id": account_id,
+            "notify_lark": False,
+        }))["run"]
+        queued_2 = data(client.post(RUNS, headers=owner, json={
+            "client_request_id": "queue-wait-2",
+            "project_id": linked_project_id,
+            "revision": "66778899" * 5,
+            "platform": "web",
+            "device_id": "local:web-auto",
+            "cases": ["case_one"],
+            "notify_lark": False,
+        }))["run"]
+        queued_cancel = data(client.post(RUNS, headers=owner, json={
+            "client_request_id": "queue-cancel-3",
+            "project_id": linked_project_id,
+            "revision": "66778899" * 5,
+            "platform": "web",
+            "device_id": "local:web-auto",
+            "cases": ["case_one"],
+            "notify_lark": False,
+        }))["run"]
+        assert queued_1["status"] == "queued" and "85%" in (queued_1["error_message"] or "")
+        assert queued_2["status"] == "queued" and queued_cancel["status"] == "queued"
+        # Account lease must NOT be held while waiting in queue!
+        acc_queued = pool_account_store.get_account(linked_project_id, account_id)
+        assert not (acc_queued.get("lease") or {}).get("run_id")
+        # Oversized callback (>2MiB) rejected with 413, and callback on a queued run rejected with 409.
+        assert client.post(
+            f"{RUNS}/{queued_1['run_id']}/callback",
+            content=b"x" * (2 * 1024 * 1024 + 16),
+            headers={"Content-Type": "application/json"},
+        ).status_code == 413
+        with patch.dict(os.environ, {"CCG_FABRIC_CALLBACK_SECRET": cb_secret}):
+            q_raw = json.dumps({"status": "completed"}).encode("utf-8")
+            q_ts = str(int(time.time()))
+            q_sig = "sha256=" + hmac.new(
+                cb_secret.encode("utf-8"), f"{q_ts}.".encode("utf-8") + q_raw, hashlib.sha256,
+            ).hexdigest()
+            assert client.post(
+                f"{RUNS}/{queued_1['run_id']}/callback",
+                content=q_raw,
+                headers={"Content-Type": "application/json", "X-Fabric-Timestamp": q_ts, "X-Fabric-Signature": q_sig},
+            ).status_code == 409
+        assert fabric_dispatch.reconciler_stats()["queued_runs"] == 3
+
+        # Cancel a queued run directly without remote RPC.
+        cancelled_q = data(client.post(f"{RUNS}/{queued_cancel['run_id']}/cancel", headers=owner))["run"]
+        assert cancelled_q["status"] == "cancelled"
+        assert fabric_dispatch.reconciler_stats()["queued_runs"] == 2
+
+        # Clear overload and settle active_web via callback -> release immediately wakes FIFO queue!
+        with server.lock:
+            server.overloaded_devices.discard("local:web-auto")
+            active_tok = server.jobs[active_web["fabric_job_id"]]["request"]["env"]["MINO_UPLOAD_TOKEN"]
+        data(client.post(
+            f"{RUNS}/{active_web['run_id']}/callback",
+            headers={"Authorization": f"Bearer {active_tok}"},
+            json={"job_id": active_web["fabric_job_id"], "status": "succeeded", "receipt": RECEIPT},
+        ))
+
+        wait_for(
+            lambda: (
+                data(client.get(f"{RUNS}/{queued_1['run_id']}", headers=owner))["run"]["status"] == "running"
+                and data(client.get(f"{RUNS}/{queued_2['run_id']}", headers=owner))["run"]["status"] == "running"
+            ),
+            "FIFO queued runs auto-dispatched on slot release",
+        )
+        with server.lock:
+            new_leases = server.lease_history[history_before:]
+        assert [cid for _, cid in new_leases[:2]] == [queued_1["run_id"], queued_2["run_id"]]
+        for q_run in (queued_1, queued_2):
+            cur = data(client.get(f"{RUNS}/{q_run['run_id']}", headers=owner))["run"]
+            with server.lock:
+                tok = server.jobs[cur["fabric_job_id"]]["request"]["env"]["MINO_UPLOAD_TOKEN"]
+            data(client.post(
+                f"{RUNS}/{q_run['run_id']}/callback",
+                headers={"Authorization": f"Bearer {tok}"},
+                json={"job_id": cur["fabric_job_id"], "status": "succeeded", "receipt": RECEIPT},
+            ))
+            wait_for(lambda lid=cur["fabric_lease_id"]: lid in server.released, f"queued run settle {q_run['run_id']}")
+
+    # Queue timeout check.
+    with patch.dict(os.environ, {
+        "CCG_FABRIC_QUEUE_POLL_INTERVAL": "0.05",
+        "CCG_FABRIC_QUEUE_TIMEOUT": "0.12",
+    }):
+        with server.lock:
+            server.overloaded_devices.add("local:web-auto")
+        try:
+            q_timeout = data(client.post(RUNS, headers=owner, json={
+                "client_request_id": "queue-timeout-1",
+                "project_id": linked_project_id,
+                "revision": "66778899" * 5,
+                "platform": "web",
+                "device_id": "local:web-auto",
+                "cases": ["case_one"],
+                "notify_lark": False,
+            }))["run"]
+            assert q_timeout["status"] == "queued"
+            wait_for(
+                lambda: data(client.get(f"{RUNS}/{q_timeout['run_id']}", headers=owner))["run"]["status"] == "timed_out",
+                "queued run timeout",
+            )
+        finally:
+            with server.lock:
+                server.overloaded_devices.discard("local:web-auto")
+    wait_for(
+        lambda: fabric_dispatch.reconciler_stats()["queued_runs"] == 0
+        and fabric_dispatch.reconciler_stats()["tracked_runs"] == 0,
+        "reconciler completely drained after queue checks",
+    )
 
 
 def main():
@@ -916,7 +1270,11 @@ def main():
         for key in list(os.environ):
             if key.startswith(("MINO_S3_", "MINO_ARTIFACT_")) and key != "MINO_ARTIFACT_DIR":
                 os.environ.pop(key)
-        for key in ("CCG_FABRIC_URL", "MINO_PUBLIC_URL", "MINO_FABRIC_ALLOWED_REPOS", "MINO_FABRIC_ALLOW_LOCAL_REPOS",
+        for key in ("CCG_FABRIC_URL", "CCG_FABRIC_CALLBACK_SECRET", "CCG_FABRIC_RECONCILE_INTERVAL",
+                    "CCG_FABRIC_CALLBACK_MODE", "CCG_FABRIC_DISCOVERY_INTERVAL",
+                    "CCG_FABRIC_QUEUE_POLL_INTERVAL", "CCG_FABRIC_QUEUE_TIMEOUT", "CCG_FABRIC_QUEUE_ON_BUSY",
+                    "MINO_DATABASE_URL", "DATABASE_URL",
+                    "MINO_PUBLIC_URL", "MINO_FABRIC_ALLOWED_REPOS", "MINO_FABRIC_ALLOW_LOCAL_REPOS",
                     "MINO_LARK_WEBHOOK_URL", "MINO_LARK_WEBHOOK_SECRET", "MINO_WORKBENCH_PUBLIC_URL",
                     "MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE", "MINO_NEXUS_CREDENTIAL_KEYS_JSON"):
             os.environ.pop(key, None)
@@ -948,8 +1306,11 @@ def main():
                 assert data(client.get("/fabric/devices", headers=owner)) == {"enabled": False, "devices": []}
                 with mock_fabric() as server:
                     artifacts, token, run_id = exercise(client, server, owner, outsider, project_id)
-                    exercise_p0_linkage_hooks_and_mcp(
+                    app_id, account_id = exercise_p0_linkage_hooks_and_mcp(
                         client, server, owner, member, outsider, actor, outsider_actor, linked_project_id,
+                    )
+                    exercise_callback_reconciler_and_storage(
+                        client, server, owner, linked_project_id, app_id, account_id,
                     )
                 for artifact, blob in artifacts:
                     for suffix, disposition in (("", "attachment"), ("?inline=1", "inline")):

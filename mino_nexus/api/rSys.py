@@ -4,9 +4,8 @@ from fastapi import APIRouter, Request
 
 from mino_nexus.core.http_util import ok
 from mino_nexus.core.mdns import mdns_status, public_urls
-from mino_nexus.resources.node_registry import get_registry
-from mino_nexus.resources.ui_devices import ui_nodes
 from mino_nexus.core.version import VERSION as NEXUS_VERSION
+from mino_nexus.resources import ccg_fabric
 
 router = APIRouter(tags=["Sys"])
 
@@ -28,8 +27,6 @@ def sys_server_info():
 def sys_runtime(request: Request):
     from mino_nexus.core.runtime_mode import is_development
     urls = public_urls()
-    nodes = get_registry().nodes()
-    alive = sum(1 for n in nodes if n.alive)
     from mino_nexus.ai.job_store import startup_health
 
     jobs_health = startup_health()
@@ -40,19 +37,19 @@ def sys_runtime(request: Request):
         "isLocalGateway": is_development(),
         "lan_host": urls["lan_host"],
         "http_url": urls["http_url"],
-        "node_ws_url": urls["node_ws_url"],
         "mdns": mdns_status(),
+        "fabric_enabled": ccg_fabric.is_configured(),
         "node": {
             "role": "nexus",
             "connected": True,
             "sn": "",
             "is_master": True,
             "candidates": [],
-            "node_count": len(nodes),
-            "nodes_alive": alive,
+            "node_count": 0,
+            "nodes_alive": 0,
         },
-        "nodes": ui_nodes(),
-        "node_count": len(nodes),
+        "nodes": [],
+        "node_count": 0,
         "nexus_version": NEXUS_VERSION,
         "jobs": jobs_health,
     })

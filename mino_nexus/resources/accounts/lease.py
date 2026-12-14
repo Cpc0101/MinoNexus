@@ -2015,9 +2015,6 @@ def release_ctx_account(ctx: Any, account_id: str = "", *, slot: str = "") -> No
     rid = str(selected.get("run_id") or getattr(ctx, "run_id", "") or "").strip()
     if not pid or not selected_id:
         return
-    from mino_nexus.records.write_state import protected
-    if protected(rid, sn=str(selected.get("sn") or getattr(ctx, "sn", "") or "")):
-        return
     try:
         _clear_leased(
             pid,
@@ -2081,9 +2078,6 @@ def release_ctx_lease(ctx: Any) -> None:
         if not pid or not aid or key in seen:
             continue
         seen.add(key)
-        from mino_nexus.records.write_state import protected
-        if protected(rid, sn=str(lease.get("sn") or getattr(ctx, "sn", "") or "")):
-            continue
         try:
             _clear_leased(pid, aid, rid, account_slot=slot)
         except Exception as exc:

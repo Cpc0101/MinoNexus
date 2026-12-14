@@ -65,9 +65,9 @@ def main() -> int:
             checks.append("deployed-release database gains new tables and keeps rows")
 
             with engine.begin() as conn:
-                conn.exec_driver_sql('DROP TABLE "defect_creation_claims"')
+                conn.exec_driver_sql('DROP TABLE "quality_artifacts"')
             initialize_current_schema(engine, Base.metadata)
-            assert "defect_creation_claims" in _tables(engine), "same-generation table was not recreated"
+            assert "quality_artifacts" in _tables(engine), "same-generation table was not recreated"
             checks.append("same-generation database repairs missing additive tables")
 
             with sqlite3.connect(engine.url.database) as conn:

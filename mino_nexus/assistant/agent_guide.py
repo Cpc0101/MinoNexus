@@ -253,7 +253,6 @@ def _readiness_snapshot() -> dict[str, Any]:
         uid = str(current_user_id() or "").strip()
     except Exception:
         uid = ""
-    scouts: list[dict[str, Any]] = []
     fabric_enabled = False
     fabric_devices_out: list[dict[str, Any]] = []
     devices: list[dict[str, Any]] = []
@@ -283,36 +282,6 @@ def _readiness_snapshot() -> dict[str, Any]:
                     fabric_devices_out.append(item)
                 if online and len(devices) < 12:
                     devices.append(item)
-    except Exception:
-        pass
-    try:
-        from mino_nexus.resources.node_registry import get_registry
-
-        for node in get_registry().nodes():
-            if not getattr(node, "alive", False):
-                continue
-            owner = str(getattr(node, "owner_user_id", "") or "").strip()
-            if uid and owner and owner != uid:
-                continue
-            node_devices = getattr(node, "devices", None) or {}
-            scouts.append({
-                "node_id": str(getattr(node, "node_id", "") or ""),
-                "version": str(getattr(node, "version", "") or ""),
-                "busy": bool(getattr(node, "busy", False)),
-                "draining": bool(getattr(node, "draining", False)),
-                "device_count": len(node_devices),
-            })
-            for sn, manifest in sorted(node_devices.items()):
-                platform = str(getattr(manifest, "platform", "") or "unknown")
-                devices_by_platform[platform] = devices_by_platform.get(platform, 0) + 1
-                if len(devices) < 12:
-                    devices.append({
-                        "sn": str(sn),
-                        "platform": platform,
-                        "node_id": str(getattr(node, "node_id", "") or ""),
-                        "online": True,
-                        "source": "legacy_scout",
-                    })
     except Exception:
         pass
 
@@ -366,8 +335,6 @@ def _readiness_snapshot() -> dict[str, Any]:
         "fabric_enabled": fabric_enabled,
         "fabric_device_count": len(fabric_devices_out),
         "fabric_devices": fabric_devices_out,
-        "online_scout_count": len(scouts),
-        "online_scouts": scouts[:10],
         "devices_by_platform": devices_by_platform,
         "devices": devices,
         "open_agent_tasks": open_tasks,

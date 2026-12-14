@@ -48,12 +48,12 @@ def main():
         ascii_content(_tools_payload(), 'default MCP tools/list')
         ascii_content(openai_tools(), 'native Agent tool schemas')
         tools = {item['name']: item for item in catalog}
-        assert 'agent_task_id' in tools['case_run']['inputSchema']['required']
-        assert 'agent_task_id' not in tools['task_get']['inputSchema'].get('required', [])
+        assert 'fabric_run' in tools and 'fabric_run_status' in tools
+        assert 'agent_task_id' not in tools['fabric_run_status']['inputSchema'].get('required', [])
         assert tools['agent_task_event']['inputSchema']['properties']['status']['enum'] == [
             'running', 'waiting_tool', 'waiting_user', 'paused', 'completed', 'failed', 'cancelled']
-        page = search(catalog, {'group': 'cli', 'query': 'Feishu', 'limit': 10})
-        assert not {'cli_query', 'cli_execute', 'cli_capabilities', 'figma_read'} & tools.keys()
+        page = search(catalog, {'group': 'fabric', 'query': 'devices', 'limit': 10})
+        assert not {'cli_query', 'cli_execute', 'cli_capabilities', 'figma_read', 'case_run', 'debug_case', 'scout_list'} & tools.keys()
         assert {'integration_entries', 'source_deliver', 'source_write_receipt', 'quality_standard_list', 'agent_task_inbox'} <= tools.keys()
         ascii_content(page['items'], 'English tool discovery results')
         exact = search(catalog, {'name': 'agent_task_start'})['items'][0]

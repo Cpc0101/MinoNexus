@@ -10,6 +10,23 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  static:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check layering, static AST, and Workbench bundle contracts
+        run: |
+          python -B tools/arch_report.py --check
+          python -B tools/check_globals.py
+          python -B tools/check_calls.py
+          python -B tools/check_returns.py
+          python -B tools/check_workbench_deploy_bundle.py
+          python -B tools/check_workbench_asset_retention.py
+          python -B tools/check_workbench_routing_syntax.py
+
   build:
     runs-on: ubuntu-22.04
     steps:
@@ -18,111 +35,22 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - name: Check layering rules
-        run: python tools/arch_report.py --check
-      - name: Check deferred imports
-        run: python -m pip install .
+      - name: Install package
+        run: python -m pip install --prefer-binary -e .
       - name: Resolve deferred imports
-        run: python tools/check_lazy_imports.py
-      - name: Check batch progress and phase capability admission
+        run: python -B tools/check_lazy_imports.py
+      - name: Check Fabric runs, artifact storage, and asset store
         run: |
-          python -B tools/check_batch_progress.py
-          python -B tools/check_execution_dispatch.py
-      - name: Check execution admission contracts
-        run: |
-          python -B tools/check_execution_contracts.py
-          python -B tools/check_account_lease_diagnostics.py
-          python -B tools/check_atomic_dynamic_accounts.py
-          python -B tools/check_account_claim_receipts.py
-          python -B tools/check_dynamic_account_requeue.py
-          python -B tools/check_dynamic_queue_restart.py
-          python -B tools/check_durable_run_reconciliation.py
-          python -B tools/check_restart_recovery.py
-          python -B tools/check_194_worker_lock_integration.py
-          python -B tools/check_case_worker_sqlite_lock.py
-          python -B tools/check_sqlite_writer_observation.py
-          python -B tools/check_sqlite_pool.py
-          python -B tools/check_resident_limits.py
-          python -B tools/check_heartbeat_dispatch.py
-          python -B tools/check_im_notification_dispatch.py
-          python -B tools/check_allure_report_work.py
-          python -B tools/check_scout_receipt_verification.py
-          python -B tools/check_legacy_receipt_reconciliation.py
-          python -B tools/check_admission_concurrency.py
-          python -B tools/check_admission_writer_scan.py
-          python -B tools/check_device_queue.py
-          python -B tools/check_declared_account_queue.py
-          python -B tools/check_atomic_resource_bundles.py
-          python -B tools/check_scout_capacity_admission.py
-      - name: Check agent quality contracts
-        run: python -B tools/check_agent_quality_contracts.py
-      - name: Check task-column execution and debug writeback
-        run: |
-          python -B tools/check_task_sheet_results.py
-          python -B tools/check_sheet_output_binding.py
+          python -B tools/check_fabric_runs.py
+          python -B tools/check_artifact_storage.py
+          python -B tools/check_asset_store.py
       - name: Check English tool metadata and catalog loading
         run: python -B tools/check_tool_language.py
-      - name: Check versioned quality assets and schema migration
+      - name: Check schema migration and SQLite writer observation
         run: |
-          python -B tools/check_versioned_quality.py
           python -B tools/check_schema_migrations.py
-      - name: Check environment boundary isolation
-        run: python -B tools/check_environment_boundaries.py
-      - name: Check Workbench deployment bundle
+          python -B tools/check_sqlite_writer_observation.py
+      - name: Check authentication and OAuth proxy contracts
         run: |
-          python -B tools/check_workbench_deploy_bundle.py
-          python -B tools/check_workbench_asset_retention.py
-          python -B tools/check_workbench_routing_syntax.py
-          python -B tools/check_oauth_proxy_peers.py
-      - name: Check MCP public origins and response contracts
-        run: |
-          python -B tools/check_mcp_discovery_readiness.py
-          python -B tools/check_mcp_boundaries.py
-          python -B tools/check_mcp_identity_concurrency.py
-          python -B tools/check_scout_maintenance.py
-          python -B tools/check_scout_update_worker.py
-          python -B tools/check_scout_update_diagnostic_lock.py
-          python -B tools/check_progressive_mcp.py
-          python -B tools/check_mcp_worker_isolation.py
-          python -B tools/check_async_waits.py
-          python -B tools/check_p0_recovery.py
-          python -B tools/check_nexus_callback_lifecycle.py
-          python -B tools/check_node_transport_boundaries.py
-      - name: Check Wave 2 lifecycle, concurrent sessions and MCP receipt producer
-        run: |
-          python -B tools/check_wave2_runtime.py
-          python -B tools/check_wave2_mcp_mix.py
-          python -B tools/capture_case_run_contract.py "$RUNNER_TEMP/nexus-case-run.json"
-      - name: Check Agent task board contracts
-        run: |
-          python -B tools/check_agent_task_board.py
-          python -B tools/check_resume_discovery.py
-          python -B tools/check_task_recovery.py
-          python -B tools/check_exec_startup_contract.py
-          python -B tools/check_testing_plan.py
-          python -B tools/check_hi3d_recovery_contracts.py
-      - name: Check requirement progress contracts
-        run: python -B tools/check_requirement_board.py
-      - name: Check authentication contracts
-        run: |
-          python -B tools/check_web_auth_contracts.py
           python -B tools/check_auth_store_concurrency.py
-      - name: Check Web execution stability contracts
-        run: python -B tools/check_web_execution_stability.py
-      - name: Check callback connection fences and terminal projection
-        run: |
-          python -B tools/check_nexus_record_sync.py
-          python -B tools/check_observation_transport.py
-          python -B tools/check_observer_broadcast.py
-      - name: Check debug resource recovery
-        run: |
-          python -B tools/check_debug_resource_recovery.py
-          python -B tools/check_account_lease_recovery.py
-          python -B tools/check_resource_settlement.py
-          python -B tools/check_debug_resource_recovery.py --terminated-attempt
-      - name: Check undefined globals
-        run: python tools/check_globals.py
-      - name: Check call signatures
-        run: python tools/check_calls.py
-      - name: Check fall-through returns
-        run: python tools/check_returns.py
+          python -B tools/check_oauth_proxy_peers.py

@@ -406,15 +406,8 @@ def set_account_lease(project_id: str, account_id: str, lease: dict[str, Any] | 
         )
         if row is None:
             return False
-        from mino_nexus.records.write_state import protected
         old_lease = row.lease if isinstance(row.lease, dict) else {}
         if expected_lease is not None and old_lease != expected_lease:
-            return False
-        from mino_nexus.resources.resource_settlement import durable_release_block
-        if not payload and durable_release_block(db, str(old_lease.get("run_id") or ""),
-                str(old_lease.get("sn") or ""), session_id=str(old_lease.get("session_id") or "")):
-            return False
-        if protected(str(old_lease.get("run_id") or ""), db=db, sn=str(old_lease.get("sn") or "")):
             return False
         row.lease = payload
         row.updated_at = _now()
@@ -479,32 +472,19 @@ def try_claim_account_lease(
             if not match_requirements(values, requirements, field_defs=field_defs)[0]:
                 return False
         existing = row.lease if isinstance(row.lease, dict) else {}
-        from mino_nexus.records.write_state import protected
-        from mino_nexus.resources.resource_claim_tx import deny_claim, holder_reason
+        from mino_nexus.resources.resource_claim_tx import deny_claim
         holder = str(existing.get("run_id") or "")
-        holder_sn = str(existing.get("sn") or "")
         if not holder:
             from mino_nexus.resources.accounts.admission import older_bundle
             if older_bundle(db, pid, {aid}, rid, payload.get("admission_unit_id")):
                 return deny_claim("resource_busy", "account_queue_ahead", retryable=True)
         def lease_detail():
-            from mino_nexus.models.scout_record import ScoutRecord
-            def session_id(value):
-                if value.get("session_id"):
-                    return str(value["session_id"])
-                rows = db.query(ScoutRecord).filter_by(task_id=str(value.get("run_id") or ""),
-                    sn=str(value.get("sn") or ""), case_id=str(value.get("case_id") or "")).all()
-                return rows[0].session_id if len(rows) == 1 else ""
-            return {"account_id": aid, "holder_run_id": holder, "holder_session_id": session_id(existing),
+            return {"account_id": aid, "holder_run_id": holder,
+                    "holder_session_id": str(existing.get("session_id") or ""),
                     "holder_slot": str(existing.get("slot") or "default"),
-                    "request_run_id": rid, "request_session_id": session_id(payload),
+                    "request_run_id": rid, "request_session_id": str(payload.get("session_id") or ""),
                     "request_slot": str(payload.get("slot") or "default"),
                     "recommended_action": "复用持有者执行会话；需新会话时显式结束旧会话并核验停止及租约释放，或显式使用其他账号。租约到期不证明停止。"}
-        if protected(holder, db=db, sn=holder_sn):
-            info = holder_reason(db, holder, holder_sn)
-            deny_claim("resource_isolated", info.get("reason_code") or "write_safety_isolated",
-                       **{**{key: value for key, value in info.items() if key != "reason_code"}, **lease_detail()})
-            return False
         slot_changed = bool(holder) and str(existing.get("slot") or "default") != str(payload.get("slot") or "default")
         scope_changed = bool(holder) and any(existing.get(key) and payload.get(key) and existing[key] != payload[key]
             for key in ("case_id", "session_id", "app_id", "env", "platform", "target_package", "env_surface"))
@@ -533,9 +513,6 @@ def try_claim_account_lease(
                     if payload.get(field) not in (None, "", existing[field]):
                         return deny_claim("resource_busy", "account_slot_scope_mismatch", **lease_detail())
                     payload[field] = existing[field]
-        from mino_nexus.resources.resource_claim_tx import claim_account_in_transaction
-        if not claim_account_in_transaction(db, row, payload):
-            return False
         row.lease = payload
         row.updated_at = _now()
         return True
@@ -550,18 +527,12 @@ def clear_leases_for_run(project_id: str, run_id: str) -> int:
     n = 0
     audit_rows = []
     with session_scope() as db:
-        from mino_nexus.records.write_state import protected
         from sqlalchemy import text
         db.execute(text("BEGIN IMMEDIATE"))
         rows = db.query(PoolAccount).filter(PoolAccount.project_id == pid).all()
         for row in rows:
             lease = row.lease if isinstance(row.lease, dict) else {}
             if str(lease.get("run_id") or "").strip() != rid:
-                continue
-            from mino_nexus.resources.resource_settlement import durable_release_block
-            if (protected(rid, db=db, sn=str(lease.get("sn") or "")) or
-                    durable_release_block(db, rid, str(lease.get("sn") or ""),
-                        session_id=str(lease.get("session_id") or ""))):
                 continue
             try:
                 from mino_nexus.resources.resource_allocation_log import append_allocation_log

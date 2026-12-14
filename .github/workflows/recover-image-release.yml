@@ -21,6 +21,7 @@ concurrency:
 
 env:
   CNB_REPOSITORY: MinoNexusCI/mino-nexus-ci
+  CNB_BUILD_POLL_SECONDS: '5'
 
 jobs:
   recover:

@@ -1,6 +1,6 @@
 id: fabric.run
 title: "Start a Fabric test run"
-description: "Start a test run on a CCG Fabric device. Auto-generates client_request_id if omitted. Enforces project authorization when project_id is supplied, and resolves bound project repo_url and environment base_url when omitted."
+description: "Start a test run on a CCG Fabric device. Auto-generates client_request_id if omitted. Enforces project authorization when project_id is supplied, and resolves bound project repo_url and environment base_url when omitted. May return status='queued' when the target host exceeds safety resource limits and automatically dispatches once capacity frees up."
 route: POST /fabric/runs
 risk: write
 async: true
@@ -33,7 +33,7 @@ params_schema:
       description: "Target platform (web, ios, android, desktop)."
     device_id:
       type: string
-      description: "Target CCG Fabric device ID from fabric_devices."
+      description: "Target CCG Fabric device ID from fabric_devices (for example 'local:web-auto' for auto-scaling web slots with overload queueing, or '<node>:<sn>')."
     cases:
       type: array
       minItems: 1

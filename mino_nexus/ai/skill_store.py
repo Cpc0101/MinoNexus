@@ -5,7 +5,8 @@ from typing import Any
 
 from mino_nexus.platform.llm.repo import get_skill as _get_skill
 from mino_nexus.platform.llm.repo import list_skills as _list_skills
-from mino_nexus.catalog.exec_classes import ALL_KINDS
+
+ALL_KINDS = ("check", "generic", "recovery", "base")
 
 _SLUG = re.compile(r"[^a-z0-9_-]+")
 

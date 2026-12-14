@@ -29,5 +29,5 @@ chat_jobs:
 - draft_sign
 tools:
 - case.list
-- task.list
-- task.get
+- fabric.runs.list
+- fabric.run.status

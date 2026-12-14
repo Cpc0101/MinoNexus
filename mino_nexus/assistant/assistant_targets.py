@@ -95,22 +95,23 @@ def channel_candidates(args: dict[str, Any], user_id: str, *, require_available:
 
 
 def compatible_devices(args: dict[str, Any], devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    from mino_nexus.resources import project_store as ps
-    from mino_nexus.resources.device_targets import apply_target_identity, evaluate, target_channel
-
-    app = ps.require_app(str(args["app_id"])) if args.get("app_id") else None
+    wanted_platform = str(args.get("platform") or "").strip().lower()
     out = []
     for device in devices:
-        if app is not None:
-            try:
-                target_channel(app, device, surface=str(args.get("env_surface") or ""), profile=str(args.get("env_profile") or ""))
-            except (ValueError, KeyError):
-                continue
-        row = evaluate(device, app=app, surface=str(args.get("env_surface") or ""),
-            profile=str(args.get("env_profile") or ""), action_scheme=str(args.get("action_scheme") or "dom_preferred"),
-            headless=bool(args.get("playwright_headless", True)))
-        out.append(apply_target_identity(row, app=app, surface=str(args.get("env_surface") or ""),
-            profile=str(args.get("env_profile") or "")))
+        if not isinstance(device, dict):
+            continue
+        plat = str(device.get("platform") or "").strip().lower()
+        if wanted_platform and plat and plat != wanted_platform:
+            continue
+        online = bool(device.get("online", True))
+        busy = bool(device.get("busy", False))
+        out.append({
+            **device,
+            "sn": str(device.get("sn") or device.get("device_id") or ""),
+            "status": "online" if online else "offline",
+            "executable": online and not busy,
+            "blocked_reason": "" if (online and not busy) else ("设备忙碌" if busy else "设备离线"),
+        })
     return out
 
 

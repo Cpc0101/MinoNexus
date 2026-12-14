@@ -821,7 +821,6 @@ def put_case_import_settings_route(body: CaseImportSettingsBody, _sess: dict = D
 
 @router.get("/case-resource-key/registry")
 def get_case_resource_key_registry(app_id: str = "", _sess: dict = Depends(current_session)):
-    from mino_nexus.navigation.atlas.nav_key_refs import default_block_key_ref, default_screen_key_ref
     from mino_nexus.resources.case_resource_key_catalog import catalog_payload
 
     payload = catalog_payload()
@@ -830,9 +829,7 @@ def get_case_resource_key_registry(app_id: str = "", _sess: dict = Depends(curre
         "app_id": str(app_id or "").strip(),
         "catalog_version": payload.get("version") or payload.get("catalog_version") or 0,
         "entries": entries,
-        "counts": {"catalog": len(entries),
-                   "sample_screen_key_ref": default_screen_key_ref("screen"),
-                   "sample_block_key_ref": default_block_key_ref("block")},
+        "counts": {"catalog": len(entries)},
     })
 
 

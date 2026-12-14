@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import json
 
 from sqlalchemy import text as sql
-from mino_nexus.casework.run_store import get_persisted
+from mino_nexus.casework import fabric_run_store
 from mino_nexus.contract.agent_workflow import text, transition, unit_list, workflow_source
 from mino_nexus.core.database import session_scope
 from mino_nexus.models.agent_workflow import AgentWorkflow, WorkflowReport, WorkflowWake
@@ -27,15 +27,7 @@ def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *
         from mino_nexus.casework.workflow_wakes import register
         return {'wake': register(owner, workflow_id, args.get('wake'))}
     if operation == 'execution' and (args.get('execution') or {}).get('action') == 'notify' and (args.get('execution') or {}).get('enabled'):
-        destination = (args.get('execution') or {}).get('destination') or {}
-        from mino_nexus.assistant.store import require_im_binding
-        try:
-            require_im_binding(owner, str(destination.get('channel') or ''), str(destination.get('node_id') or ''), destination.get('reply_ctx') or {})
-        except PermissionError as exc:
-            raise ValueError('testing_notification_binding_invalid') from exc
-        from mino_nexus.assistant.assistant_gateway import validated_source
-        if validated_source({**destination, 'instance_id': str((destination.get('reply_ctx') or {}).get('instance_id') or (destination.get('reply_ctx') or {}).get('bot_uuid') or '')}) != owner:
-            raise ValueError('testing_notification_binding_invalid')
+        raise ValueError('testing_notification_binding_invalid')
     live_projection = operation == 'get' and args.get('section') in {'execution', 'work_package'}
     execution_query = operation == 'execution' and (args.get('execution') or {}).get('action') == 'query'
     read_only = (operation == 'get' and not sync) or execution_query
@@ -102,7 +94,7 @@ def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *
             from mino_nexus.platform.identity import execution_user
             old = deepcopy(old)
             with execution_user(owner):
-                tasks = {tid: get_persisted(db, tid, owner_user_id=owner) for tid in old.get("task_contexts", {})}
+                tasks = {tid: fabric_run_store.get_run(tid) for tid in old.get("task_contexts", {})}
                 dispositions, executions = reduce_receipts(old, tasks, owner=owner)
                 old["observed_dispositions"] = dispositions
                 old["execution_receipts"] = executions
@@ -133,13 +125,13 @@ def _operate(owner_user_id: str, workflow_id: str, operation: str, args: dict, *
             from mino_nexus.contract.case_receipts import project
             from mino_nexus.contract.execution_evidence import bound
             tid = (args.get('execution') or {}).get('task_id', '')
-            preparation_task = get_persisted(db, tid, owner_user_id=owner)
+            preparation_task = fabric_run_store.get_run(tid)
             if not preparation_task or preparation_task.get('owner_user_id') != owner or preparation_task.get('project_id') != old.get('project_id'):
                 raise ValueError('testing_preparation_task_scope_mismatch')
             entries = project(preparation_task)['case_receipts']
             old['_preparation_receipts'] = []
             for case in preparation_task.get('cases', []):
-                if not case.get('finished_at') or case.get('record_source') != 'scout' or not bound(case, preparation_task):
+                if not case.get('finished_at') or not bound(case, preparation_task):
                     continue
                 receipt = next((r for r in entries if r.get('attempt_id') == case.get('attempt_id')), {})
                 contract = case['execution_contract']

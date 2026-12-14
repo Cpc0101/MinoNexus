@@ -26,5 +26,5 @@ chat_jobs:
 - draft_gate
 - classify_fail
 tools:
-- task.list
-- task.get
+- fabric.runs.list
+- fabric.run.status

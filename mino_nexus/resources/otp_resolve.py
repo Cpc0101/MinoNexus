@@ -39,44 +39,10 @@ def resolve_effective_secrets(
     return env_secrets(doc, env_key)
 
 
-def _inbox_from_scout(*, plugin_user_id: str = "", node_id: str = "", sn: str = "") -> str:
-    from mino_nexus.platform.identity import require_user_id
-    from mino_nexus.resources.node_registry import get_registry
-    from mino_nexus.resources.execution_dependencies import plugin_fact
-
-    uid = require_user_id(plugin_user_id or None)
-    reg = get_registry()
-    nid = str(node_id or "").strip()
-    if sn:
-        node, _ = getattr(reg, "resolve_inflight", reg.resolve)(sn)
-        if node is None or (nid and nid != node.node_id):
-            return ""
-        nid = node.node_id
-    spec = {"kind": "plugin", "class": "mail", "plugin_id": "gmail"}
-    if nid:
-        spec["node_id"] = nid
-    result = plugin_fact(reg.nodes(), spec, uid)
-    if result["status"] != "ready":
-        return ""
-    node = reg.get_node(result["node_id"])
-    if (node is None or node.owner_user_id != uid or not node.alive or node.send is None
-            or node.node_connection_generation != result["node_connection_generation"]
-            or node.scout_process_generation != result["scout_process_generation"]):
-        return ""
-    for row in node.plugins or []:
-        if row.get("class") == "mail" and row.get("id") == "gmail" and row.get("configured") is True:
-            values = row.get("values") if isinstance(row.get("values"), dict) else {}
-            inbox = str(values.get("inbox_address") or "").strip()
-            return inbox if "@" in inbox else ""
-    return ""
-
-
 def gmail_inbox_address(env_doc: dict | None, *, plugin_user_id: str = "", node_id: str = "", sn: str = "") -> str:
     doc = env_doc if isinstance(env_doc, dict) else {}
     inbox = _norm_gmail_inbox(doc.get("gmail_inbox")).get("address", "")
-    if inbox and "@" in inbox:
-        return inbox
-    return _inbox_from_scout(plugin_user_id=plugin_user_id, node_id=node_id, sn=sn)
+    return inbox if inbox and "@" in inbox else ""
 
 
 def plugin_user_id_from_ctx(ctx: Any) -> str:

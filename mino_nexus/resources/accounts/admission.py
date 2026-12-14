@@ -4,7 +4,6 @@ import time
 
 from mino_nexus.models.pool_account import PoolAccount
 from mino_nexus.models.execution_resource import ExecutionResource
-from mino_nexus.records.write_state import protected
 from mino_nexus.resources.accounts.app_scope import account_matches_app
 from mino_nexus.resources.accounts.env_scope import account_matches_env
 from mino_nexus.resources.accounts.runtime_wait import fact_scope, selectors_for_retry
@@ -199,7 +198,7 @@ def account_gate(db, doc, case):
             return "account_occupied"
     if lease.get("run_id") and (lease.get("run_id"), lease.get("admission_unit_id")) != (
             doc["run_id"], case.get("execution_unit_id")):
-        return "account_isolated" if protected(lease["run_id"], db=db, sn=lease.get("sn") or "") else "account_occupied"
+        return "account_occupied"
     return ""
 
 

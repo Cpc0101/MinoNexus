@@ -59,12 +59,7 @@ def create_bind_code(user_id: str, *, node_id: str, channel: str, instance_id: s
 
 
 def _route_args(channel: str, instance_id: str, node_id: str) -> str:
-    from mino_nexus.platform.identity import require_user_id
-    from mino_nexus.resources.access_scope import node_owner_id
-    uid = require_user_id()
-    if not channel or not instance_id or not node_id or node_owner_id(node_id) != uid:
-        raise PermissionError("渠道来源或归属无效")
-    return uid
+    raise PermissionError("IM 渠道绑定已移除")
 
 
 def consume_bind_code(code: str, *, channel: str, tenant: str, sender_id: str,
@@ -140,25 +135,7 @@ class ImBindingError(PermissionError):
 
 
 def require_im_binding(user_id: str, channel: str, node_id: str, reply_ctx: dict[str, Any]) -> None:
-    from mino_nexus.platform.identity import require_user_id
-    from mino_nexus.resources.node_source import source_validation as _source_validation
-    require_user_id(user_id)
-    instance = str(reply_ctx.get("instance_id") or "")
-    row = find_route_identity(channel, str(reply_ctx.get("tenant") or ""),
-        str(reply_ctx.get("sender_id") or ""), instance_id=instance, node_id=node_id)
-    if not row:
-        raise ImBindingError("binding_missing")
-    if row["user_id"] != user_id:
-        raise ImBindingError("binding_owner_mismatch")
-    if not reply_ctx.get("binding_key") or row["binding_key"] != reply_ctx["binding_key"]:
-        raise ImBindingError("binding_changed")
-    source_ctx = dict(reply_ctx)
-    if channel == "feishu_cli" and source_ctx.get("transport") in (None, ""):
-        source_ctx["transport"] = "feishu_cli"
-    source_owner, reason = _source_validation({"channel": channel, "node_id": node_id,
-        "instance_id": instance, "reply_ctx": source_ctx})
-    if source_owner != user_id:
-        raise ImBindingError(reason or "source_owner_mismatch")
+    raise ImBindingError("im_channel_retired")
 
 
 def legacy_inbound_claimed(key: str) -> bool:

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import text
 
-from mino_nexus.core.database import ensure_store_schema, session_scope
+from mino_nexus.core.database import ensure_store_schema, session_scope, table_columns
 
 _REQUEST_FIELDS = (
     "client_request_id", "project_id", "app_id", "env_name", "repo_url", "revision",
@@ -17,7 +17,7 @@ _REQUEST_FIELDS = (
 _JSON_COLUMNS = {"cases_json": "cases", "summary_json": "summary", "result_json": "result"}
 _UPDATABLE = frozenset({
     "status", "framework_status", "fabric_lease_id", "fabric_job_id",
-    "summary", "result", "error_message", "finished_at",
+    "upload_token_hash", "summary", "result", "error_message", "finished_at",
 })
 _SCHEMA = text("""
 CREATE TABLE IF NOT EXISTS fabric_runs (
@@ -82,7 +82,7 @@ def _ensure_schema():
 
 def _migrate(db):
     db.execute(_SCHEMA)
-    existing = {row.name for row in db.execute(text("PRAGMA table_info(fabric_runs)"))}
+    existing = table_columns(db, "fabric_runs")
     for column, ddl in _MIGRATIONS:
         if column not in existing:
             db.execute(text(ddl))
@@ -152,7 +152,20 @@ def list_in_flight_runs() -> list[dict]:
     _ensure_schema()
     with session_scope() as db:
         rows = db.execute(text("""
-            SELECT * FROM fabric_runs WHERE status IN ('starting', 'running', 'cancelling')
+            SELECT * FROM fabric_runs
+            WHERE status IN ('starting', 'queued', 'running', 'cancelling')
+            ORDER BY created_at ASC, run_id ASC
+        """)).mappings()
+        return [_public(row) for row in rows]
+
+
+def list_queued_runs() -> list[dict]:
+    _ensure_schema()
+    with session_scope() as db:
+        rows = db.execute(text("""
+            SELECT * FROM fabric_runs
+            WHERE status = 'queued'
+            ORDER BY created_at ASC, run_id ASC
         """)).mappings()
         return [_public(row) for row in rows]
 
@@ -201,6 +214,17 @@ def verify_upload_token(run_id: str, token: str) -> bool:
         stored = db.execute(text("""
             SELECT upload_token_hash FROM fabric_runs WHERE run_id = :run_id
             AND status IN ('starting', 'running', 'cancelling')
+        """), {"run_id": run_id}).scalar_one_or_none()
+    return stored is not None and hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), stored)
+
+
+def verify_callback_token(run_id: str, token: str) -> bool:
+    if not token:
+        return False
+    _ensure_schema()
+    with session_scope() as db:
+        stored = db.execute(text("""
+            SELECT upload_token_hash FROM fabric_runs WHERE run_id = :run_id
         """), {"run_id": run_id}).scalar_one_or_none()
     return stored is not None and hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), stored)
 
@@ -288,3 +312,35 @@ def record_case_results(project_id: str, run: dict) -> int:
             row.extra = extra
             updated += 1
     return updated
+
+
+def last_case_results(app_id: str, case_ids: list[str]) -> dict[str, dict]:
+    aid = str(app_id or "").strip()
+    ids = [str(cid or "").strip() for cid in (case_ids or []) if str(cid or "").strip()]
+    if not aid or not ids:
+        return {}
+    from mino_nexus.models.case import ProjectCase
+    from mino_nexus.resources import project_store as ps
+
+    app = ps.find_app(aid)
+    pid = str((app or {}).get("project_id") or "").strip()
+    if not pid:
+        return {}
+    out: dict[str, dict] = {}
+    with session_scope() as db:
+        rows = (
+            db.query(ProjectCase)
+            .filter(ProjectCase.project_id == pid, ProjectCase.case_id.in_(ids))
+            .all()
+        )
+        for row in rows:
+            extra = row.extra if isinstance(row.extra, dict) else {}
+            last = extra.get("last_fabric_run")
+            if isinstance(last, dict) and last.get("status"):
+                out[row.case_id] = {
+                    "status": str(last.get("status") or ""),
+                    "reason": str(last.get("error") or ""),
+                    "at": str(last.get("finished_at") or ""),
+                    "run_id": str(last.get("run_id") or ""),
+                }
+    return out

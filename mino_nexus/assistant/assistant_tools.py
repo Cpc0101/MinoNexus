@@ -131,8 +131,6 @@ def route_allowed(method: str, path: str) -> bool:
     path = path.split("?", 1)[0]
     if method == "POST" and path == "/mcp":
         return True
-    if path in _FORWARD_PATHS:
-        return True
     for spec in all_tools():
         for rmethod, rpath in _tool_routes(spec):
             if rmethod != method:
@@ -204,22 +202,20 @@ def _match_name(rows: list[dict[str, Any]], text: str, *keys: str) -> list[dict[
     return exact or partial
 
 
-def _visible_devices(user_id: str) -> list[dict[str, Any]]:
-    from mino_nexus.platform import auth_store
-    from mino_nexus.contract.execution.device import is_physical_platform
-    from mino_nexus.resources.node_registry import get_registry
-    from mino_nexus.resources.node_store import get_node, node_visible
-    from mino_nexus.resources.ui_devices import ui_devices
+def _visible_devices(_user_id: str) -> list[dict[str, Any]]:
+    from mino_nexus.resources import ccg_fabric
 
-    sess = auth_store.api_session_for(user_id) or {}
-    rows = []
-    for device in ui_devices():
-        node_id = str(device.get("node_id") or device.get("current_scout_id") or "")
-        node = get_registry().get_node(node_id)
-        snapshot = node.brief() if node else (get_node(node_id) or {})
-        if is_physical_platform(device.get("platform"), device.get("device_kind")) or node_visible(snapshot, sess):
-            rows.append(device)
-    return rows
+    if not ccg_fabric.is_configured():
+        return []
+    try:
+        rows = list(ccg_fabric.list_devices() or [])
+    except Exception:
+        return []
+    return [
+        {**row, "sn": str(row.get("sn") or row.get("device_id") or "")}
+        for row in rows
+        if isinstance(row, dict)
+    ]
 
 
 def _resolve_one(resolver: str, value: str, *, user_id: str = "", scope: dict[str, Any] | None = None) -> tuple[str, str, list[str], bool]:
@@ -567,12 +563,6 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
         rid = str(args.get("run_id") or "")
         if rid in {".", ".."} or re.search(r"[\\/?#%\x00-\x1f\x7f]", rid):
             return ToolOutcome(ok=False, status=422, summary="run_id 格式无效", tool_id=str(spec.get("id") or ""), args=args)
-    if spec.get("id") in {"scout.list", "scout.update", "scout.update_status", "scout.update_cancel", "scout.update_reconcile_unstarted", "scout.update_diagnostics"}:
-        if set(args) - set(props):
-            return ToolOutcome(ok=False, status=400, summary="Scout 工具含不支持的参数；更新须指定固定 release_tag/build_id，仅使用节点配置的发布源，不接受任意下载地址。", tool_id=str(spec["id"]))
-        node_id = args.get("node_id")
-        if node_id is not None and (not isinstance(node_id, str) or not re.fullmatch(r"[a-z0-9]+", node_id)):
-            return ToolOutcome(ok=False, status=400, summary="请使用 scout_list 返回的准确 node_id，不是设备 SN 或路径。", tool_id=str(spec["id"]))
     if target:
         try:
             canonical_target, target_problem, _, _ = resolve_args(spec, target, user_id=user_id)
@@ -857,151 +847,4 @@ def _tool_exchange(spec: dict[str, Any], args: dict[str, Any], *, user_id: str, 
         elapsed_ms=elapsed,
         tool_id=str(spec.get("id") or ""),
         args=args,
-    )
-
-
-_FORWARD_PATH_CALL = "/forward/call"
-_FORWARD_PATH_RESOLVE = "/forward/resolve"
-_FORWARD_PATHS = frozenset({_FORWARD_PATH_CALL, _FORWARD_PATH_RESOLVE})
-
-
-def forward_call(
-    *,
-    capability_id: str,
-    params: dict[str, Any] | None = None,
-    sn: str = "",
-    node_id: str = "",
-    platform: str = "",
-    timeout_sec: float = 60.0,
-    executor_order: list[str] | None = None,
-    selected_impl: dict[str, Any] | None = None,
-    user_id: str = "",
-) -> ToolOutcome:
-    from mino_nexus.resources import node_forward
-
-    cap = str(capability_id or "").strip()
-    if not cap:
-        return ToolOutcome(ok=False, status=400, summary="capability_id 不能为空", tool_id="")
-    started = time.time()
-    body = {
-        "capability_id": cap,
-        "params": dict(params or {}),
-        "sn": str(sn or ""),
-        "node_id": str(node_id or ""),
-        "platform": str(platform or ""),
-        "timeout_sec": float(timeout_sec),
-        "executor_order": list(executor_order or []),
-        "selected_impl": dict(selected_impl or {}),
-    }
-    try:
-        data = node_forward.forward_sync(
-            capability_id=cap,
-            params=dict(params or {}),
-            sn=str(sn or ""),
-            node_id=str(node_id or ""),
-            platform=str(platform or ""),
-            timeout_sec=float(timeout_sec),
-            executor_order=list(executor_order or []),
-            selected_impl=dict(selected_impl or {}),
-            user_id=user_id,
-        )
-    except node_forward.ForwardError as exc:
-        detail = {"code": exc.code, "message": exc.message, **exc.detail}
-        return ToolOutcome(ok=False, status=exc.status, summary=exc.message,
-                           data=detail, elapsed_ms=int((time.time() - started) * 1000),
-                           tool_id=cap, args=body)
-    elapsed = int((time.time() - started) * 1000)
-    merged = dict(data if isinstance(data, dict) else {"data": data})
-    merged.setdefault("capability_id", cap)
-    return ToolOutcome(ok=True, status=200, data=merged,
-                       summary=str(merged.get("summary") or ""), elapsed_ms=elapsed,
-                       tool_id=cap, args=body)
-
-
-def forward_resolve(*, sn: str = "", node_id: str = "", user_id: str = "") -> ToolOutcome:
-    from mino_nexus.resources import node_forward
-
-    started = time.time()
-    try:
-        data = node_forward.resolve_sync(sn=str(sn or ""), node_id=str(node_id or ""), user_id=user_id)
-    except node_forward.ForwardError as exc:
-        return ToolOutcome(ok=False, status=exc.status, summary=exc.message,
-                           data={"code": exc.code, "message": exc.message},
-                           elapsed_ms=int((time.time() - started) * 1000), tool_id="forward.resolve")
-    return ToolOutcome(ok=True, status=200, data=data, summary="",
-                       elapsed_ms=int((time.time() - started) * 1000), tool_id="forward.resolve")
-
-
-def forward_tool_specs() -> list[dict[str, Any]]:
-    return [
-        {
-            "name": "nexus_forward",
-            "title": "Forward a capability call to Scout",
-            "description": (
-                "Forward one capability call unchanged to the Scout holding the target and return its result. "
-                "Nexus has no capability allowlist: use a Scout protocol capability_id, such as "
-                "hierarchy / screenshot / sample / tap_element / input_text / launch_app / "
-                "plugin.gmail.fetch_otp / node.plugin_config / node.tools / node.log_tail / "
-                "node.sleep / node.wake / script.run. "
-                "IM messaging, history, and conversation attachments have been removed; do not call or retry them. "
-                "Device actions require sn; node-only operations require node_id. "
-                "Offline targets return 409 with device_offline / node_offline / target_unresolved. "
-                "Scout rejection returns 502 with code=scout_rejected; read its message instead of treating it as a Nexus failure."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "capability_id": {"type": "string", "minLength": 1, "maxLength": 128},
-                    "params": {"type": "object", "default": {}},
-                    "sn": {"type": "string", "description": "Physical SN or application-level logical SN from device.list; required for device actions."},
-                    "node_id": {"type": "string", "description": "Target node; resolve from sn if omitted."},
-                    "platform": {"type": "string", "enum": ["android", "ios", "web", "mac", "win", "api", ""]},
-                    "timeout_sec": {"type": "number", "minimum": 1, "maximum": 1800, "default": 60},
-                    "executor_order": {"type": "array", "items": {"type": "string"},
-                                       "description": "Device actions require exactly one executor; Scout selects by platform if omitted."},
-                    "selected_impl": {"type": "object", "default": {}},
-                },
-                "required": ["capability_id"],
-            },
-            "annotations": {"title": "Forward capability", "readOnlyHint": False, "destructiveHint": False,
-                            "idempotentHint": False, "openWorldHint": True},
-        },
-        {
-            "name": "nexus_resolve",
-            "title": "Resolve a target node",
-            "description": (
-                "Resolve without execution: provide sn or node_id to read the current node and online status. "
-                "Use before forwarding to check target availability."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "sn": {"type": "string", "description": "Physical SN or application-level logical SN from device.list."},
-                    "node_id": {"type": "string"},
-                },
-            },
-            "annotations": {"title": "Resolve target", "readOnlyHint": True, "destructiveHint": False,
-                            "idempotentHint": True, "openWorldHint": False},
-        },
-    ]
-
-
-def call_forward_tool(name: str, args: dict[str, Any], *, user_id: str) -> ToolOutcome:
-    if name == "nexus_resolve":
-        return forward_resolve(sn=str(args.get("sn") or ""), node_id=str(args.get("node_id") or ""),
-                               user_id=user_id)
-    try:
-        timeout = float(args.get("timeout_sec") or 60.0)
-    except (TypeError, ValueError):
-        timeout = 60.0
-    return forward_call(
-        capability_id=str(args.get("capability_id") or ""),
-        params=args.get("params") if isinstance(args.get("params"), dict) else {},
-        sn=str(args.get("sn") or ""),
-        node_id=str(args.get("node_id") or ""),
-        platform=str(args.get("platform") or ""),
-        timeout_sec=max(1.0, min(timeout, 1800.0)),
-        executor_order=args.get("executor_order") if isinstance(args.get("executor_order"), list) else [],
-        selected_impl=args.get("selected_impl") if isinstance(args.get("selected_impl"), dict) else {},
-        user_id=user_id,
     )

@@ -10,10 +10,10 @@ def timestamp():
 
 
 def _refresh(db, state, owner):
-    from mino_nexus.casework.run_store import get_persisted
+    from mino_nexus.casework import fabric_run_store
     from mino_nexus.contract.workflow_receipts import reduce_receipts
     state = deepcopy(state)
-    tasks = {tid: get_persisted(db, tid, owner_user_id=owner) for tid in state.get('task_contexts', {})}
+    tasks = {tid: fabric_run_store.get_run(tid) for tid in state.get('task_contexts', {})}
     _, state['execution_receipts'] = reduce_receipts(state, tasks, owner=owner)
     return state
 

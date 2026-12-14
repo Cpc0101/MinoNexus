@@ -89,8 +89,8 @@ def focus(origin: dict, request_id: str | None = None, task_id: str | None = Non
             if row is None or row.user_id != uid:
                 raise ValueError('请求不存在')
         if task_id:
-            from mino_nexus.casework.run_store import get
-            if not get(task_id):
+            from mino_nexus.casework import fabric_run_store
+            if not fabric_run_store.get_run(task_id):
                 raise ValueError('任务不存在或无权访问')
         _set_focus(db, uid, lane_for(uid, origin), request_id, task_id)
 
@@ -111,7 +111,7 @@ def list_requests(user_id: str, *, node_id: str = "") -> dict:
         items = [{**_view(row), 'origin': {'channel': row.origin.get('channel'),
                   'chat_id_masked': mask_id(row.origin.get('chat_id') or '')}} for row in rows]
         from mino_nexus.platform.identity import execution_user
-        from mino_nexus.casework.run_store import get
+        from mino_nexus.casework import fabric_run_store
         with execution_user(user_id):
             for item in items:
                 from mino_nexus.resources.project_store import require_app, project_env
@@ -123,7 +123,7 @@ def list_requests(user_id: str, *, node_id: str = "") -> dict:
                 except (ValueError, KeyError):
                     item['display'] = {}
                 if item['task_id']:
-                    task = get(item['task_id']) or {}
+                    task = fabric_run_store.get_run(item['task_id']) or {}
                     item['task_status'] = task.get('status') or 'unknown'
         return {'items': items, 'focuses': [{'lane': row.lane, 'request_id': row.request_id, 'task_id': row.task_id} for row in focuses if not node_id or row.lane in {item['lane'] for item in items}]}
 
@@ -405,11 +405,11 @@ def cancel_source(origin: dict, source_id: str) -> bool:
 
 
 def focus_request(request_id: str) -> dict:
-    from mino_nexus.casework.run_store import get
+    from mino_nexus.casework import fabric_run_store
     uid = require_user_id()
     with session_scope() as db:
         row = db.get(Pending, request_id)
-        if row is None or row.user_id != uid or not row.task_id or not get(row.task_id):
+        if row is None or row.user_id != uid or not row.task_id or not fabric_run_store.get_run(row.task_id):
             raise ValueError('任务不存在或无权访问')
         _set_focus(db, uid, row.lane, task_id=row.task_id)
         return {'task_id': row.task_id}

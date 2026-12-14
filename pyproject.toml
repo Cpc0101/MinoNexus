@@ -15,17 +15,15 @@ dependencies = [
   "litellm==1.105.0",
   "requests>=2.32",
   "websockets>=15.0",
-  "APScheduler>=3.11",
-  "pillow>=12.0",
   "python-multipart>=0.0.20",
   "openpyxl>=3.1",
   "pypdf>=5.0",
-  "lark-oapi>=1.7",
-  "zeroconf>=0.148",
   "pyyaml>=6.0",
-  "langgraph>=0.2.60,<0.4",
-  "langchain-core>=0.3,<0.4",
-  "agentscope>=2.0,<3",
+]
+
+[project.optional-dependencies]
+lan = [
+  "zeroconf>=0.148",
 ]
 
 [project.scripts]
@@ -45,6 +43,5 @@ version = {file = "mino_nexus/VERSION"}
 mino_nexus = [
   "VERSION",
   "BUILD.json",
-  "catalog/*",
   "prompts/**",
 ]

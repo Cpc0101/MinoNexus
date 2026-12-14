@@ -1,6 +1,17 @@
 name: Deploy Workbench static release
 
 on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Published Workbench release tag (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+    secrets:
+      TENCENT_SSH_PRIVATE_KEY:
+        required: true
+      WORKBENCH_RELEASE_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       release_tag:
@@ -42,19 +53,29 @@ jobs:
           gh release download "$RELEASE_TAG" --repo Cpc0101/MinoWorkbench \
             --pattern "workbench-web-$version.tar.gz" \
             --pattern SHA256SUMS.txt \
-            --dir workbench-package
+            --dir workbench-package &
+          p_dl=$!
+          gh api "repos/Cpc0101/MinoWorkbench/releases/tags/$RELEASE_TAG" > workbench-package/release.json &
+          p_rel=$!
+          gh api "repos/Cpc0101/MinoWorkbench/commits/$RELEASE_TAG" --jq .sha > workbench-package/commit.txt &
+          p_sha=$!
+          wait "$p_dl" "$p_rel" "$p_sha"
+
           cd workbench-package
           sha256sum -c SHA256SUMS.txt
-          gh api "repos/Cpc0101/MinoWorkbench/releases/tags/$RELEASE_TAG" > release.json
           python3 -c 'import json; r=json.load(open("release.json")); assert r["draft"] is False and r["prerelease"] is False, "Only published stable releases may deploy"'
-          source_commit=$(gh api "repos/Cpc0101/MinoWorkbench/commits/$RELEASE_TAG" --jq .sha)
-          for name in mino-workbench.conf mino-nexus.conf; do
-            gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/Cpc0101/MinoWorkbench/contents/deploy/nginx/$name?ref=$source_commit" > "$name"
-          done
+          source_commit=$(cat commit.txt)
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/Cpc0101/MinoWorkbench/contents/deploy/nginx/mino-workbench.conf?ref=$source_commit" > mino-workbench.conf &
+          p_wb=$!
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/Cpc0101/MinoWorkbench/contents/deploy/nginx/mino-nexus.conf?ref=$source_commit" > mino-nexus.conf &
+          p_nx=$!
           mkdir validated
           python3 "$GITHUB_WORKSPACE/scripts/validate-workbench-release.py" package \
-            "workbench-web-$version.tar.gz" "$version" "$source_commit" validated
+            "workbench-web-$version.tar.gz" "$version" "$source_commit" validated &
+          p_val=$!
+          wait "$p_wb" "$p_nx" "$p_val"
           cp validated/BUILD.json BUILD.json
           echo "WORKBENCH_VERSION=$version" >> "$GITHUB_ENV"
           echo "WORKBENCH_SOURCE_COMMIT=$source_commit" >> "$GITHUB_ENV"
@@ -70,6 +91,17 @@ jobs:
           chmod 700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/mino-workbench-deploy
           chmod 600 ~/.ssh/mino-workbench-deploy
+          cat > ~/.ssh/config <<EOF
+          Host $TENCENT_HOST
+            ControlMaster auto
+            ControlPersist 60
+            ControlPath $RUNNER_TEMP/mino-wb-deploy-%C
+            ConnectTimeout 20
+            ConnectionAttempts 3
+            ServerAliveInterval 15
+            ServerAliveCountMax 3
+          EOF
+          chmod 600 ~/.ssh/config
           ssh-keyscan -T 15 -t ed25519 "$TENCENT_HOST" > ~/.ssh/known_hosts
           actual=$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}')
           test "$actual" = "$TENCENT_HOST_KEY_FINGERPRINT"
@@ -78,24 +110,26 @@ jobs:
         run: |
           set -euo pipefail
           remote_dir="/tmp/mino-workbench-deploy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          package="workbench-package/workbench-web-$WORKBENCH_VERSION.tar.gz"
-          transport=(ssh -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes)
-          "${transport[@]}" "$TENCENT_USER@$TENCENT_HOST" "mkdir -p '$remote_dir'"
-          scp -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes "$package" \
-            "$TENCENT_USER@$TENCENT_HOST:$remote_dir/package.tar.gz"
-          scp -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes scripts/deploy-workbench-static.sh \
-            "$TENCENT_USER@$TENCENT_HOST:$remote_dir/deploy.sh"
-          scp -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes scripts/validate-workbench-release.py \
-            "$TENCENT_USER@$TENCENT_HOST:$remote_dir/validate-workbench-release.py"
-          scp -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes scripts/retain-workbench-assets.py \
-            "$TENCENT_USER@$TENCENT_HOST:$remote_dir/retain-workbench-assets.py"
-          scp -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes scripts/install-workbench-routing.py \
-            "$TENCENT_USER@$TENCENT_HOST:$remote_dir/install-workbench-routing.py"
-          scp -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes workbench-package/mino-{workbench,nexus}.conf \
-            "$TENCENT_USER@$TENCENT_HOST:$remote_dir/"
-          "${transport[@]}" "$TENCENT_USER@$TENCENT_HOST" \
-            "bash '$remote_dir/deploy.sh' '$WORKBENCH_VERSION' '$remote_dir/package.tar.gz' '$WORKBENCH_RELEASES_DIR' '$WORKBENCH_ROOT' '$WORKBENCH_SOURCE_COMMIT'"
-          "${transport[@]}" "$TENCENT_USER@$TENCENT_HOST" "rm -rf '$remote_dir'"
+          bundle_dir="$RUNNER_TEMP/wb-bundle"
+          mkdir -p "$bundle_dir"
+          cp "workbench-package/workbench-web-$WORKBENCH_VERSION.tar.gz" "$bundle_dir/package.tar.gz"
+          cp scripts/deploy-workbench-static.sh "$bundle_dir/deploy.sh"
+          cp scripts/validate-workbench-release.py "$bundle_dir/validate-workbench-release.py"
+          cp scripts/retain-workbench-assets.py "$bundle_dir/retain-workbench-assets.py"
+          cp scripts/install-workbench-routing.py "$bundle_dir/install-workbench-routing.py"
+          cp workbench-package/mino-workbench.conf workbench-package/mino-nexus.conf "$bundle_dir/"
+
+          tar -C "$bundle_dir" -cf - . | ssh -i ~/.ssh/mino-workbench-deploy -o BatchMode=yes \
+            "$TENCENT_USER@$TENCENT_HOST" "
+              set -euo pipefail
+              mkdir -p '$remote_dir'
+              trap 'rm -rf -- \"$remote_dir\"' EXIT
+              tar -C '$remote_dir' -xf -
+              test -f '$remote_dir/validate-workbench-release.py'
+              test -f '$remote_dir/retain-workbench-assets.py'
+              test -f '$remote_dir/install-workbench-routing.py'
+              bash '$remote_dir/deploy.sh' '$WORKBENCH_VERSION' '$remote_dir/package.tar.gz' '$WORKBENCH_RELEASES_DIR' '$WORKBENCH_ROOT' '$WORKBENCH_SOURCE_COMMIT'
+            "
 
       - name: Verify public Workbench entry
         run: |

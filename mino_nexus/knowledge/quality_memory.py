@@ -81,15 +81,13 @@ def validate_refs(db, project_id, refs):
                 if ref.get('quote') and ref['quote'] not in str(document.table_json[row_index][column-1]):
                     raise ValueError('memory_quote_mismatch')
         elif kind == 'execution':
-            from mino_nexus.models.scout_record import ScoutRecord
-            record = db.get(ScoutRecord, ref.get('session_id', ''))
-            if record is None or (record.context or {}).get('project_id', (record.payload or {}).get('project_id')) != project_id:
+            from sqlalchemy import text as _sql
+            run_key = str(ref.get('run_id') or ref.get('task_id') or ref.get('session_id') or '').strip()
+            row = db.execute(_sql("SELECT project_id, updated_at FROM fabric_runs WHERE run_id = :rid"), {"rid": run_key}).mappings().first() if run_key else None
+            if row is None or str(row.get('project_id') or '') != project_id:
                 raise ValueError('memory_evidence_missing')
-            if ref.get('task_id') and ref['task_id'] != record.task_id:
-                raise ValueError('memory_evidence_mismatch')
             ref['verification'] = 'index_reference_only'
-            ref['index_updated_at'] = _normalize_time(record.updated_at)
-            ref['index_summary_version'] = record.summary_version
+            ref['index_updated_at'] = _normalize_time(row.get('updated_at'))
         elif kind == 'case':
             from mino_nexus.models.case_revision import CaseRevision
             case = db.get(CaseRevision, ref.get('revision_id', ''))

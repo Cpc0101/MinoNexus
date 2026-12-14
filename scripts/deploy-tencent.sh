@@ -28,6 +28,8 @@ flock -n 9 || { echo "Another Nexus deployment is active" >&2; exit 1; }
 stamp=$(date -u +%Y%m%dT%H%M%SZ)-$$
 backup_dir="$deploy_dir/backups"
 backup_file="$backup_dir/mino-data-$stamp.tar.gz"
+backup_raw="$backup_dir/mino-data-$stamp.tar"
+health_file=$(mktemp)
 previous_env=""
 previous_compose=""
 previous_version=""
@@ -36,7 +38,27 @@ previous_schema=""
 previous_image=""
 container=""
 updated=0
-trap 'test -n "${backup_file:-}" && [ -f "$backup_file" ] && echo "Data backup: $backup_file"' EXIT
+
+finalize_backup_archive() {
+  if [ -f "$backup_raw" ] && [ ! -f "$backup_file" ]; then
+    if gzip -1 < "$backup_raw" > "$backup_file.partial" && [ -s "$backup_file.partial" ] && gzip -t "$backup_file.partial" && mv -- "$backup_file.partial" "$backup_file"; then
+      rm -f -- "$backup_raw"
+    else
+      rm -f -- "$backup_file.partial"
+      echo "Warning: unable to gzip pre-upgrade snapshot; raw tar retained at $backup_raw" >&2
+    fi
+  fi
+}
+
+cleanup_exit() {
+  rm -f -- "$health_file"
+  if [ -n "${backup_file:-}" ] && [ -f "$backup_file" ]; then
+    echo "Data backup: $backup_file"
+  elif [ -n "${backup_raw:-}" ] && [ -f "$backup_raw" ]; then
+    echo "Data backup (uncompressed tar): $backup_raw"
+  fi
+}
+trap cleanup_exit EXIT
 
 available_kb() {
   df -Pk "$1" | awk 'NR == 2 { print $4 }'
@@ -102,46 +124,6 @@ else
   printf 'MINO_BIND_ADDRESS=127.0.0.1\n' >> .env.next
 fi
 
-set_public_env() {
-  key=$1
-  value=$2
-  value=$(python3 - "$key" "$value" <<'PUBLIC_URL'
-import ipaddress
-import sys
-from urllib.parse import urlsplit
-
-key, raw = sys.argv[1:]
-values = raw.split(',') if key == 'MINO_WORKBENCH_ORIGINS' else [raw]
-normalized = []
-for value in values:
-    try:
-        parts = urlsplit(value)
-        port = parts.port
-        host = parts.hostname or ''
-        valid = (parts.scheme == 'https' and bool(host) and port in (None, 443)
-                 and parts.username is None and parts.password is None
-                 and not parts.query and not parts.fragment
-                 and not any(c.isspace() or ord(c) < 32 for c in value))
-        try:
-            valid = valid and ipaddress.ip_address(host).is_global
-        except ValueError:
-            valid = valid and host != 'localhost' and not host.endswith('.localhost')
-        if key != 'MINO_SCOUT_MANIFEST_URL':
-            valid = valid and parts.path in ('', '/')
-        if not valid:
-            raise ValueError()
-    except ValueError:
-        raise SystemExit(f'{key} must use a public HTTPS URL on standard port 443')
-    host = f'[{host}]' if ':' in host else host
-    path = parts.path if key == 'MINO_SCOUT_MANIFEST_URL' else ''
-    normalized.append(f'https://{host}{path}')
-print(','.join(dict.fromkeys(normalized)))
-PUBLIC_URL
-  ) || return 1
-  sed -i "/^${key}=/d" .env.next
-  printf '%s=%s\n' "$key" "$value" >> .env.next
-}
-
 proxy_ips=${MINO_PROXY_IPS:-}
 if [ -z "$proxy_ips" ]; then
   proxy_ips=$(sed -n 's/^MINO_PROXY_IPS=//p' .env.next | tail -n 1)
@@ -154,28 +136,80 @@ if [ -z "$proxy_ips" ]; then
   test -n "$gateway" || { echo 'First deployment requires MINO_PROXY_IPS (exact host proxy peer addresses)' >&2; exit 1; }
   proxy_ips="127.0.0.1,$gateway"
 fi
-proxy_ips=$(python3 - "$proxy_ips" <<'PEERS'
-import ipaddress, sys
-peers = [ipaddress.ip_address(text.strip()) for text in sys.argv[1].split(",")]
+
+eval "$(
+  python3 - \
+    "$proxy_ips" \
+    "${MINO_NEXUS_PUBLIC_URL:-https://nexus.minocc.top}" \
+    "${MINO_WORKBENCH_PUBLIC_URL:-https://workbench.minocc.top}" \
+    "${MINO_SCOUT_MANIFEST_URL:-https://nexus.minocc.top/scout-release/manifest.json}" \
+    "${MINO_WORKBENCH_ORIGINS:-https://workbench.minocc.top}" <<'NORMALIZE_ENV'
+import ipaddress
+import shlex
+import sys
+from urllib.parse import urlsplit
+
+raw_peers, nexus_url, workbench_url, scout_url, origins_url = sys.argv[1:]
+peers = [ipaddress.ip_address(text.strip()) for text in raw_peers.split(",")]
 if any(p.is_unspecified or p.is_multicast or getattr(p, "scope_id", None) for p in peers):
     raise SystemExit("Invalid proxy peer address")
-print(",".join(dict.fromkeys(map(str, peers))))
-PEERS
-)
-export MINO_PROXY_IPS="$proxy_ips"
-sed -i '/^MINO_PROXY_IPS=/d' .env.next
-printf 'MINO_PROXY_IPS=%s\n' "$proxy_ips" >> .env.next
+norm_peers = ",".join(dict.fromkeys(map(str, peers)))
 
-set_public_env MINO_NEXUS_PUBLIC_URL "${MINO_NEXUS_PUBLIC_URL:-https://nexus.minocc.top}"
-set_public_env MINO_WORKBENCH_PUBLIC_URL "${MINO_WORKBENCH_PUBLIC_URL:-https://workbench.minocc.top}"
-set_public_env MINO_SCOUT_MANIFEST_URL "${MINO_SCOUT_MANIFEST_URL:-https://nexus.minocc.top/scout-release/manifest.json}"
-set_public_env MINO_WORKBENCH_ORIGINS "${MINO_WORKBENCH_ORIGINS:-https://workbench.minocc.top}"
+def normalize_url(key, raw):
+    values = raw.split(',') if key == 'MINO_WORKBENCH_ORIGINS' else [raw]
+    normalized = []
+    for value in values:
+        try:
+            parts = urlsplit(value)
+            port = parts.port
+            host = parts.hostname or ''
+            valid = (parts.scheme == 'https' and bool(host) and port in (None, 443)
+                     and parts.username is None and parts.password is None
+                     and not parts.query and not parts.fragment
+                     and not any(c.isspace() or ord(c) < 32 for c in value))
+            try:
+                valid = valid and ipaddress.ip_address(host).is_global
+            except ValueError:
+                valid = valid and host != 'localhost' and not host.endswith('.localhost')
+            if key != 'MINO_SCOUT_MANIFEST_URL':
+                valid = valid and parts.path in ('', '/')
+            if not valid:
+                raise ValueError()
+        except ValueError:
+            raise SystemExit(f'{key} must use a public HTTPS URL on standard port 443')
+        host = f'[{host}]' if ':' in host else host
+        path = parts.path if key == 'MINO_SCOUT_MANIFEST_URL' else ''
+        normalized.append(f'https://{host}{path}')
+    return ','.join(dict.fromkeys(normalized))
+
+resolved = {
+    "proxy_ips": norm_peers,
+    "norm_nexus_public_url": normalize_url("MINO_NEXUS_PUBLIC_URL", nexus_url),
+    "norm_workbench_public_url": normalize_url("MINO_WORKBENCH_PUBLIC_URL", workbench_url),
+    "norm_scout_manifest_url": normalize_url("MINO_SCOUT_MANIFEST_URL", scout_url),
+    "norm_workbench_origins": normalize_url("MINO_WORKBENCH_ORIGINS", origins_url),
+}
+for k, v in resolved.items():
+    print(f"{k}={shlex.quote(v)}")
+NORMALIZE_ENV
+)"
+
+export MINO_PROXY_IPS="$proxy_ips"
+set_env_kv() {
+  sed -i "/^${1}=/d" .env.next
+  printf '%s=%s\n' "$1" "$2" >> .env.next
+}
+set_env_kv MINO_PROXY_IPS "$proxy_ips"
+set_env_kv MINO_NEXUS_PUBLIC_URL "$norm_nexus_public_url"
+set_env_kv MINO_WORKBENCH_PUBLIC_URL "$norm_workbench_public_url"
+set_env_kv MINO_SCOUT_MANIFEST_URL "$norm_scout_manifest_url"
+set_env_kv MINO_WORKBENCH_ORIGINS "$norm_workbench_origins"
 
 credential_key_file=${MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE:-$deploy_dir/.secrets/credential-master.key}
 case "$credential_key_file" in
   /*) ;;
   *) echo "MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE must be an absolute path" >&2; exit 1 ;;
- esac
+esac
 case "$credential_key_file" in
   *[[:space:]]*|*[\"\']*) echo "Unsafe credential key file path" >&2; exit 1 ;;
 esac
@@ -183,8 +217,7 @@ if [ ! -r "$credential_key_file" ]; then
   echo "Credential key file is missing or unreadable: $credential_key_file" >&2
   exit 1
 fi
-sed -i '/^MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=/d' .env.next
-printf 'MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=%s\n' "$credential_key_file" >> .env.next
+set_env_kv MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE "$credential_key_file"
 
 s3_env_file=${MINO_S3_ENV_FILE:-$deploy_dir/.secrets/cos-artifacts.env}
 case "$s3_env_file" in
@@ -199,8 +232,7 @@ if [ ! -e "$s3_env_file" ]; then
   umask 077
   : > "$s3_env_file"
 fi
-sed -i '/^MINO_S3_ENV_FILE=/d' .env.next
-printf 'MINO_S3_ENV_FILE=%s\n' "$s3_env_file" >> .env.next
+set_env_kv MINO_S3_ENV_FILE "$s3_env_file"
 
 fabric_env_file=${CCG_FABRIC_ENV_FILE:-$deploy_dir/.secrets/ccg-fabric.env}
 case "$fabric_env_file" in
@@ -215,8 +247,7 @@ if [ ! -e "$fabric_env_file" ]; then
   umask 077
   : > "$fabric_env_file"
 fi
-sed -i '/^CCG_FABRIC_ENV_FILE=/d' .env.next
-printf 'CCG_FABRIC_ENV_FILE=%s\n' "$fabric_env_file" >> .env.next
+set_env_kv CCG_FABRIC_ENV_FILE "$fabric_env_file"
 
 MINO_NEXUS_IMAGE_TAG="$image_tag" docker compose --env-file .env.next -f docker-compose.yml.next.validated config > /dev/null
 if [ "${MINO_DEPLOY_SKIP_PULL:-0}" = "1" ]; then
@@ -247,7 +278,9 @@ capture_failure_diagnostics() {
 
 wait_for_nexus() {
   timeout_seconds=${1:-180}
-  deadline=$((SECONDS + timeout_seconds))
+  out_file=${2:-}
+  started_at=$SECONDS
+  deadline=$((started_at + timeout_seconds))
   restarting_count=0
   while [ "$SECONDS" -lt "$deadline" ]; do
     current_container=$(docker compose ps -q nexus 2>/dev/null | head -n 1 || true)
@@ -264,11 +297,18 @@ wait_for_nexus() {
           ;;
         *) restarting_count=0 ;;
       esac
-      if curl --fail --silent --max-time 5 http://127.0.0.1:50104/health > /dev/null; then
+      if payload=$(curl --fail --silent --max-time 5 http://127.0.0.1:50104/health 2>/dev/null); then
+        if [ -n "$out_file" ]; then
+          printf '%s' "$payload" > "$out_file"
+        fi
         return 0
       fi
     fi
-    sleep 3
+    if [ $((SECONDS - started_at)) -lt 15 ]; then
+      sleep 0.5
+    else
+      sleep 2
+    fi
   done
   return 1
 }
@@ -280,13 +320,19 @@ from pathlib import Path
 path = Path("/data/mino.db")
 if not path.is_file():
     raise SystemExit("Production database is missing")
-with tempfile.TemporaryDirectory(prefix="mino-schema-probe-") as root:
-    target = Path(root) / path.name
-    for suffix in ("", "-wal", "-shm"):
-        source = Path(str(path) + suffix)
-        if source.is_file():
-            shutil.copyfile(source, str(target) + suffix)
-    with sqlite3.connect(target) as db:
+wal = Path(str(path) + "-wal")
+if wal.is_file() and wal.stat().st_size > 0:
+    with tempfile.TemporaryDirectory(prefix="mino-schema-probe-") as root:
+        target = Path(root) / path.name
+        for suffix in ("", "-wal", "-shm"):
+            source = Path(str(path) + suffix)
+            if source.is_file():
+                shutil.copyfile(source, str(target) + suffix)
+        with sqlite3.connect(target) as db:
+            assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "Database integrity check failed"
+            print(db.execute("PRAGMA user_version").fetchone()[0])
+else:
+    with sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True) as db:
         assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "Database integrity check failed"
         print(db.execute("PRAGMA user_version").fetchone()[0])
 '
@@ -297,6 +343,7 @@ rollback() {
   trap - ERR
   set +e
   capture_failure_diagnostics
+  finalize_backup_archive
   current_container=$(docker compose ps -aq nexus 2>/dev/null | head -n 1)
   if [ "$updated" -eq 1 ]; then
     if [ -z "$current_container" ]; then
@@ -309,7 +356,7 @@ rollback() {
       echo "Automatic rollback refused: schema ${previous_schema:-unknown} -> ${current_schema:-unknown}." >&2
       failed_backup="$backup_dir/mino-data-failed-$stamp.tar.gz"
       if docker run --rm --volumes-from "$current_container:ro" --entrypoint tar "$previous_image" \
-        -czf - -C /data . > "$failed_backup.partial" && gzip -t "$failed_backup.partial" && mv "$failed_backup.partial" "$failed_backup"; then
+        -cf - -C /data . | gzip -1 > "$failed_backup.partial" && gzip -t "$failed_backup.partial" && mv "$failed_backup.partial" "$failed_backup"; then
         echo "Post-failure data backup: $failed_backup" >&2
       else
         echo "Post-failure backup did not complete; original data volume and partial archive are retained." >&2
@@ -362,40 +409,52 @@ if [ -n "$container" ]; then
     test -z "$writers" || { echo "Production data volume has unexpected running containers while Nexus is stopped; refusing upgrade" >&2; false; }
   fi
   require_deployment_free_space "Deployment blocked before stopping Nexus: insufficient disk space"
+  mkdir -p "$backup_dir"
   if [ "$was_running" = "true" ]; then
     downtime_started=$(date +%s)
     docker compose stop nexus
   fi
-  previous_schema=$(data_schema "$container" "$previous_image")
-  if docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$container" | grep -q .; then
-    mkdir -p "$backup_dir"
-    if ! require_deployment_free_space "backup failed: insufficient disk space"; then
-      rm -f -- "$backup_file.partial"
-      false
-    fi
-    if ! docker run --rm --volumes-from "$container:ro" --entrypoint tar "$(docker inspect -f '{{.Config.Image}}' "$container")" \
-      -czf - -C /data . > "$backup_file.partial"; then
-      echo "backup failed: data archive command failed" >&2
-      rm -f -- "$backup_file.partial"
-      false
-    fi
-    if [ ! -s "$backup_file.partial" ]; then
-      echo "backup failed: data archive is empty" >&2
-      rm -f -- "$backup_file.partial"
-      false
-    fi
-    if ! gzip -t "$backup_file.partial"; then
-      echo "backup failed: data archive failed gzip validation" >&2
-      rm -f -- "$backup_file.partial"
-      false
-    fi
-    if ! mv -- "$backup_file.partial" "$backup_file"; then
-      echo "backup failed: unable to finalize data archive" >&2
-      rm -f -- "$backup_file.partial"
-      false
-    fi
-    printf 'previous_image=%s\nprevious_schema=%s\nnext_image=%s\n' "$previous_image" "$previous_schema" "$image" > "$backup_dir/release-$stamp.txt"
+  schema_log="$backup_dir/.schema-$stamp.log"
+  if ! docker run --rm --volumes-from "$container:ro" --entrypoint python "$previous_image" -c '
+import shutil, sqlite3, sys, tarfile, tempfile
+from pathlib import Path
+data = Path("/data")
+path = data / "mino.db"
+if not path.is_file():
+    raise SystemExit("Production database is missing")
+wal = Path(str(path) + "-wal")
+if wal.is_file() and wal.stat().st_size > 0:
+    with tempfile.TemporaryDirectory(prefix="mino-schema-probe-") as root:
+        target = Path(root) / path.name
+        for suffix in ("", "-wal", "-shm"):
+            source = Path(str(path) + suffix)
+            if source.is_file():
+                shutil.copyfile(source, str(target) + suffix)
+        with sqlite3.connect(target) as db:
+            assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "Database integrity check failed"
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+else:
+    with sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True) as db:
+        assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "Database integrity check failed"
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+sys.stderr.write(f"MINO_SCHEMA_VERSION={version}\n")
+sys.stderr.flush()
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
+    tar.add(data, arcname=".")
+' > "$backup_raw" 2> "$schema_log"; then
+    cat "$schema_log" >&2 || true
+    rm -f -- "$backup_raw" "$schema_log"
+    echo "backup failed: pre-upgrade schema check or snapshot failed" >&2
+    false
   fi
+  previous_schema=$(sed -n 's/^MINO_SCHEMA_VERSION=//p' "$schema_log" | tail -n 1)
+  rm -f -- "$schema_log"
+  if [ -z "$previous_schema" ] || [ ! -s "$backup_raw" ]; then
+    rm -f -- "$backup_raw"
+    echo "backup failed: missing schema version or empty snapshot archive" >&2
+    false
+  fi
+  printf 'previous_image=%s\nprevious_schema=%s\nnext_image=%s\n' "$previous_image" "$previous_schema" "$image" > "$backup_dir/release-$stamp.txt"
 else
   mkdir -p "$backup_dir"
 fi
@@ -405,25 +464,34 @@ mv .env.next .env
 updated=1
 
 MINO_NEXUS_IMAGE_TAG="$image_tag" docker compose up -d --no-build --pull never
-wait_for_nexus 180
-test "$(docker compose ps -q nexus | xargs -r docker inspect --format '{{.Config.Image}}')" = "$image"
-health=$(curl --fail --silent --show-error --retry 10 --retry-delay 3 --max-time 10 http://127.0.0.1:50104/health)
+wait_for_nexus 180 "$health_file"
+new_container=$(docker compose ps -q nexus | head -n 1)
+test -n "$new_container"
+health=$(cat "$health_file")
 printf '%s' "$health" | grep -Fq "\"nexus_version\":\"$version\""
-test "$(docker compose ps --status running --services | grep -c '^nexus$')" -eq 1
-port_mapping=$(docker compose port nexus 50104 2>/dev/null | head -n 1)
-test "$port_mapping" = "127.0.0.1:50104" || {
-  echo "Refusing deployment: Nexus port mapping is '$port_mapping', expected 127.0.0.1:50104" >&2
-  false
-}
-test "$(docker compose exec -T nexus printenv FORWARDED_ALLOW_IPS)" = "$proxy_ips" || {
-  echo "Nexus runtime proxy peers do not match the normalized deployment allow-list" >&2
-  false
-}
+docker inspect "$new_container" | python3 - "$image" "$proxy_ips" <<'VERIFY_CONTAINER'
+import json, sys
+expected_image, expected_proxy = sys.argv[1:]
+rows = json.load(sys.stdin)
+assert len(rows) == 1, f"Expected 1 nexus container, got {len(rows)}"
+c = rows[0]
+assert c["State"]["Status"] == "running", c["State"]
+assert c["Config"]["Image"] == expected_image, (c["Config"]["Image"], expected_image)
+bindings = (c["NetworkSettings"]["Ports"] or {}).get("50104/tcp") or []
+mapped = [f"{b.get('HostIp')}:{b.get('HostPort')}" for b in bindings]
+assert mapped == ["127.0.0.1:50104"], f"Refusing deployment: unexpected Nexus port mapping {mapped}"
+env_map = dict(item.split("=", 1) for item in (c["Config"]["Env"] or []) if "=" in item)
+assert env_map.get("FORWARDED_ALLOW_IPS") == expected_proxy, (
+    f"Nexus runtime proxy peers mismatch: {env_map.get('FORWARDED_ALLOW_IPS')} != {expected_proxy}"
+)
+VERIFY_CONTAINER
 updated=0
 trap - ERR
 if [ -n "$downtime_started" ]; then
   echo "Nexus upgrade downtime: $(( $(date +%s) - downtime_started ))s"
 fi
+
+finalize_backup_archive
 
 prune_old_nexus_images() {
   repository="hkccr.ccs.tencentyun.com/mino/mino-nexus"

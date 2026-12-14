@@ -6,11 +6,10 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from mino_nexus.core.redact import is_secret_key, mask_ident, redact, scrub_text, text
-from mino_nexus.resources import project_store as ps
+from mino_nexus.resources import ccg_fabric, project_store as ps
 from mino_nexus.resources.accounts.lease import _clear_leased, _mark_leased, _lease_ttl_sec
 from mino_nexus.resources.accounts.env_scope import account_envs, account_matches_env
 from mino_nexus.resources.credential_safety import sanitize_credentials, scrub_credential_text
-from mino_nexus.resources.device_app_session_catalog import list_project_device_app_matrix
 from mino_nexus.resources.project_env import (
     account_ident,
     list_test_accounts,
@@ -18,7 +17,29 @@ from mino_nexus.resources.project_env import (
 )
 from mino_nexus.resources.resource_allocation_log import list_allocation_logs
 from mino_nexus.resources.resource_pool import account_facets, lease_expired, lease_display
-from mino_nexus.resources.ui_devices import ui_devices
+
+
+def _fabric_devices() -> list[dict[str, Any]]:
+    if not ccg_fabric.is_configured():
+        return []
+    try:
+        rows = list(ccg_fabric.list_devices() or [])
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        sn = str(row.get("sn") or row.get("device_id") or "")
+        online = bool(row.get("online", True))
+        out.append({
+            **row,
+            "sn": sn,
+            "id": str(row.get("device_id") or sn),
+            "online": online,
+            "ready": online and not bool(row.get("busy", False)),
+        })
+    return out
 
 MAX_PAGE = 200
 DEFAULT_PAGE = 50
@@ -261,18 +282,7 @@ def account_otp(
         raise ValueError("account_environment_mismatch")
     surface = str(env_surface or "").strip()
     requested_sn = str(sn or "").strip()
-    physical_sn = ""
-    if requested_sn:
-        from mino_nexus.resources.device_targets import normalize_target_sns
-
-        app = ps.require_app(app_id)
-        physical_sns, resolved_surface = normalize_target_sns(
-            app, [requested_sn], surface=surface, profile=env_key,
-        )
-        if len(physical_sns) != 1:
-            raise ValueError("device_target_invalid")
-        physical_sn = physical_sns[0]
-        surface = resolved_surface
+    physical_sn = requested_sn
     secrets = resolve_effective_secrets(
         doc,
         env_profile=env_key,
@@ -501,11 +511,7 @@ def devices(
     offset: int = 0,
 ) -> dict[str, Any]:
     ps.require_project(project_id)
-    rows = []
-    try:
-        rows = list(ui_devices() or [])
-    except Exception:
-        rows = []
+    rows = _fabric_devices()
     status_q = str(status or "").strip().lower()
     platform_q = str(platform or "").strip().lower()
     sn_q = str(sn or "").strip()
@@ -524,19 +530,9 @@ def devices(
     lim = max(1, min(int(limit or DEFAULT_PAGE), MAX_PAGE))
     off = max(0, int(offset or 0))
     page = filtered[off: off + lim]
-    sessions_by_sn: dict[str, list[dict[str, Any]]] = {}
     if include_sessions:
-        try:
-            matrix = list_project_device_app_matrix(project_id, limit=500)
-            for sess in matrix.get("sessions") or []:
-                key = str(sess.get("sn") or "")
-                bucket = sessions_by_sn.setdefault(key, [])
-                if len(bucket) < 5:
-                    bucket.append(_public_session(sess))
-        except Exception:
-            sessions_by_sn = {}
         for item in page:
-            item["sessions"] = sessions_by_sn.get(str(item.get("sn") or ""), [])
+            item["sessions"] = []
     return {
         "items": page,
         "total": total,
@@ -656,11 +652,7 @@ def overview(project_id: str, *, env: str = "") -> dict[str, Any]:
             by_env[key] = by_env.get(key, 0) + 1
         by_lifecycle[item["lifecycle"]] = by_lifecycle.get(item["lifecycle"], 0) + 1
 
-    device_rows = []
-    try:
-        device_rows = list(ui_devices() or [])
-    except Exception:
-        device_rows = []
+    device_rows = _fabric_devices()
     online = sum(1 for row in device_rows if bool(row.get("online")))
     ready = sum(1 for row in device_rows if bool(row.get("online")) and bool(row.get("ready")))
 

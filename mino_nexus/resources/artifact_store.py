@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from mino_nexus.core.database import ensure_store_schema, session_scope
+from mino_nexus.core.database import ensure_store_schema, session_scope, table_columns
 from mino_nexus.core.paths import data_dir
 from mino_nexus.resources import s3_store
 
@@ -72,7 +72,7 @@ def _ensure_schema():
 
 def _migrate(db):
     db.execute(_SCHEMA)
-    columns = {row.name for row in db.execute(text("PRAGMA table_info(fabric_artifacts)"))}
+    columns = table_columns(db, "fabric_artifacts")
     for name, definition in _COLUMNS.items():
         if name not in columns:
             db.execute(text(f"ALTER TABLE fabric_artifacts ADD COLUMN {name} {definition}"))

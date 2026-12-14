@@ -33,12 +33,7 @@ chat_jobs:
 - test-engineer-chat
 tools:
 - case.list
-- device.list
-- case.run
-- task.list
-- task.get
-- task.resource_recovery_preview
-- task.resource_recovery_observe
-- task.resource_recovery_commit
-- session.list
-- session.events
+- fabric.devices
+- fabric.run
+- fabric.runs.list
+- fabric.run.status

@@ -60,16 +60,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Validate deployment configuration
+      - name: Validate deployment configuration and configure SSH
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
           REQUESTED_IMAGE_TAG: ${{ inputs.image_tag }}
           CREDENTIAL_MASTER_KEY: ${{ secrets.MINO_NEXUS_CREDENTIAL_MASTER_KEY }}
           TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
           TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
+          DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           [[ "$MINO_PROXY_IPS" =~ ^[a-fA-F0-9:.,]*$ ]] || { echo 'Invalid proxy IP list' >&2; exit 1; }
+          case "$MINO_DEPLOY_MIN_FREE_KB" in
+            ''|*[!0-9]*) echo "Invalid MINO_DEPLOY_MIN_FREE_KB: $MINO_DEPLOY_MIN_FREE_KB" >&2; exit 1 ;;
+          esac
           version=${REQUESTED_VERSION#v}
           image_tag=$REQUESTED_IMAGE_TAG
           case "$version" in
@@ -87,17 +91,14 @@ jobs:
           test -n "$TCR_USERNAME" || { echo 'Missing repository secret TCR_USERNAME' >&2; exit 1; }
           test -n "$TCR_PASSWORD" || { echo 'Missing repository secret TCR_PASSWORD' >&2; exit 1; }
           test -n "$CREDENTIAL_MASTER_KEY" || { echo 'Missing repository secret MINO_NEXUS_CREDENTIAL_MASTER_KEY' >&2; exit 1; }
-          MINO_NEXUS_CREDENTIAL_MASTER_KEY="$CREDENTIAL_MASTER_KEY" python3 -c 'import base64, os; value = os.environ["MINO_NEXUS_CREDENTIAL_MASTER_KEY"].strip(); raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)); assert len(raw) == 32, "MINO_NEXUS_CREDENTIAL_MASTER_KEY must decode to exactly 32 bytes"'
           test -n "$TENCENT_HOST" || { echo 'Missing repository variable TENCENT_HOST' >&2; exit 1; }
           test -n "$TENCENT_USER" || { echo 'Missing repository variable TENCENT_USER' >&2; exit 1; }
+          test -n "$TENCENT_HOST_KEY_FINGERPRINT" || { echo 'Missing repository variable TENCENT_HOST_KEY_FINGERPRINT' >&2; exit 1; }
           if [ -n "$TENCENT_DEPLOY_DIR" ]; then
             case "$TENCENT_DEPLOY_DIR" in
               /|*/|*[!A-Za-z0-9._/-]*) echo "Unsafe TENCENT_DEPLOY_DIR: $TENCENT_DEPLOY_DIR" >&2; exit 1 ;;
             esac
-          else
-            echo 'TENCENT_DEPLOY_DIR is not set; it will be resolved from the live mino-production container.'
           fi
-          test -n "$TENCENT_HOST_KEY_FINGERPRINT" || { echo 'Missing repository variable TENCENT_HOST_KEY_FINGERPRINT' >&2; exit 1; }
 
           nexus_public_url=${MINO_NEXUS_PUBLIC_URL%/}
           workbench_public_url=${MINO_WORKBENCH_PUBLIC_URL%/}
@@ -105,62 +106,56 @@ jobs:
           workbench_url=${MINO_WORKBENCH_URL}
           scout_manifest_url=${MINO_SCOUT_MANIFEST_URL}
           workbench_origins=${MINO_WORKBENCH_ORIGINS%/}
-          for origin in "$nexus_public_url" "$workbench_public_url"; do
-            case "$origin" in
-              https://*/*) echo "Public origin must not contain a path: $origin" >&2; exit 1 ;;
-              https://*) ;;
-              *) echo "Public origin must use https://: $origin" >&2; exit 1 ;;
-            esac
-            host=${origin#https://}
-            case "$host" in
-              ''|*/*|*[!A-Za-z0-9.:-]*) echo "Invalid public origin host: $host" >&2; exit 1 ;;
-            esac
-          done
-          case "$nexus_health_url" in "$nexus_public_url"/*) ;; *) echo "Nexus health URL is outside $nexus_public_url: $nexus_health_url" >&2; exit 1 ;; esac
-          case "$workbench_url" in "$workbench_public_url"/*) ;; *) echo "Workbench URL is outside $workbench_public_url: $workbench_url" >&2; exit 1 ;; esac
-          case "$scout_manifest_url" in "$nexus_public_url"/*) ;; *) echo "Scout manifest URL is outside $nexus_public_url: $scout_manifest_url" >&2; exit 1 ;; esac
-          python3 - "$nexus_public_url" "$workbench_public_url" "$workbench_origins" <<'PY'
-          import sys
+
+          MINO_NEXUS_CREDENTIAL_MASTER_KEY="$CREDENTIAL_MASTER_KEY" python3 - \
+            "$nexus_public_url" "$workbench_public_url" "$nexus_health_url" "$workbench_url" "$scout_manifest_url" "$workbench_origins" "$GITHUB_ENV" <<'PY'
+          import base64, os, sys
           from urllib.parse import urlsplit
-          nexus, workbench, origins = sys.argv[1:]
-          allowed = origins.split(',')
+
+          raw_key = os.environ["MINO_NEXUS_CREDENTIAL_MASTER_KEY"].strip()
+          raw = base64.urlsafe_b64decode(raw_key + "=" * (-len(raw_key) % 4))
+          assert len(raw) == 32, "MINO_NEXUS_CREDENTIAL_MASTER_KEY must decode to exactly 32 bytes"
+
+          nexus, workbench, health_url, wb_url, scout_url, origins, env_path = sys.argv[1:]
+          allowed = origins.split(",")
           if workbench not in allowed or len(allowed) != len(set(allowed)):
               raise SystemExit("Workbench CORS origins must include the public Workbench origin, without duplicates")
           for value in [nexus, workbench, *allowed]:
               parsed = urlsplit(value)
-              if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
+              if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                       or parsed.port not in (None, 443) or parsed.path or parsed.query or parsed.fragment):
                   raise SystemExit(f"Invalid HTTPS origin: {value}")
               if value in allowed and parsed.hostname != urlsplit(workbench).hostname:
                   raise SystemExit(f"CORS origin must belong to the Workbench host: {value}")
+          if not health_url.startswith(nexus + "/"):
+              raise SystemExit(f"Nexus health URL is outside {nexus}: {health_url}")
+          if not wb_url.startswith(workbench + "/"):
+              raise SystemExit(f"Workbench URL is outside {workbench}: {wb_url}")
+          if scout_url and not scout_url.startswith(nexus + "/"):
+              raise SystemExit(f"Scout manifest URL is outside {nexus}: {scout_url}")
+          nx_u = urlsplit(nexus)
+          wb_u = urlsplit(workbench)
+          with open(env_path, "a", encoding="utf-8") as out:
+              out.write(f"MINO_NEXUS_PUBLIC_URL={nexus}\n")
+              out.write(f"MINO_WORKBENCH_PUBLIC_URL={workbench}\n")
+              out.write(f"MINO_NEXUS_HEALTH_URL={health_url}\n")
+              out.write(f"MINO_WORKBENCH_URL={wb_url}\n")
+              out.write(f"MINO_SCOUT_MANIFEST_URL={scout_url}\n")
+              out.write(f"MINO_WORKBENCH_ORIGINS={origins}\n")
+              out.write(f"NEXUS_PUBLIC_HOST={nx_u.hostname}:{nx_u.port or 443}\n")
+              out.write(f"WORKBENCH_PUBLIC_HOST={wb_u.hostname}:{wb_u.port or 443}\n")
           PY
           echo "NEXUS_VERSION=$version" >> "$GITHUB_ENV"
           echo "NEXUS_IMAGE_TAG=$image_tag" >> "$GITHUB_ENV"
-          echo "MINO_NEXUS_PUBLIC_URL=$nexus_public_url" >> "$GITHUB_ENV"
-          echo "MINO_WORKBENCH_PUBLIC_URL=$workbench_public_url" >> "$GITHUB_ENV"
-          echo "MINO_NEXUS_HEALTH_URL=$nexus_health_url" >> "$GITHUB_ENV"
-          echo "MINO_WORKBENCH_URL=$workbench_url" >> "$GITHUB_ENV"
-          echo "MINO_SCOUT_MANIFEST_URL=$scout_manifest_url" >> "$GITHUB_ENV"
-          echo "MINO_WORKBENCH_ORIGINS=$workbench_origins" >> "$GITHUB_ENV"
-          nexus_public_host=$(python3 -c 'import sys; from urllib.parse import urlsplit; u=urlsplit(sys.argv[1]); print(f"{u.hostname}:{u.port or 443}")' "$nexus_public_url")
-          echo "NEXUS_PUBLIC_HOST=$nexus_public_host" >> "$GITHUB_ENV"
-          workbench_public_host=$(python3 -c 'import sys; from urllib.parse import urlsplit; u=urlsplit(sys.argv[1]); print(f"{u.hostname}:{u.port or 443}")' "$workbench_public_url")
-          echo "WORKBENCH_PUBLIC_HOST=$workbench_public_host" >> "$GITHUB_ENV"
 
-      - name: Configure SSH
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.TENCENT_SSH_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
           install -d -m 0700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/mino-nexus-deploy
           chmod 0600 ~/.ssh/mino-nexus-deploy
           ssh-keygen -y -f ~/.ssh/mino-nexus-deploy > /dev/null
-          # Reuse the verified host connection for post-deploy read-only checks.
           cat > ~/.ssh/config <<EOF
           Host $TENCENT_HOST
             ControlMaster auto
-            ControlPersist 60
+            ControlPersist 120
             ControlPath $RUNNER_TEMP/mino-deploy-%C
             ConnectTimeout 20
             ConnectionAttempts 3
@@ -175,21 +170,14 @@ jobs:
             exit 1
           }
 
-      - name: Verify remote Docker
+      - name: Preflight Tencent host and resolve deploy dir
         run: |
           set -euo pipefail
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "docker version --format '{{.Server.Version}}' && docker compose version"
-
-      - name: Preflight Tencent host disk
-        run: |
+          out=$(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+            "MINO_DEPLOY_MIN_FREE_KB='$MINO_DEPLOY_MIN_FREE_KB' CONFIGURED_DEPLOY_DIR='$TENCENT_DEPLOY_DIR' bash -s" <<'REMOTE'
           set -euo pipefail
-          case "$MINO_DEPLOY_MIN_FREE_KB" in
-            ''|*[!0-9]*) echo "Invalid MINO_DEPLOY_MIN_FREE_KB: $MINO_DEPLOY_MIN_FREE_KB" >&2; exit 1 ;;
-          esac
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "MINO_DEPLOY_MIN_FREE_KB='$MINO_DEPLOY_MIN_FREE_KB' bash -s" <<'REMOTE'
-          set -euo pipefail
+          docker version --format 'Docker={{.Server.Version}}' >&2
+          docker compose version >&2
           docker_root=$(docker info --format '{{.DockerRootDir}}')
           tmp_requirement_kb=524288
           if [ "$tmp_requirement_kb" -gt "$MINO_DEPLOY_MIN_FREE_KB" ]; then
@@ -210,8 +198,31 @@ jobs:
               exit 1
             fi
           done
-          echo "Tencent host disk preflight passed: ${MINO_DEPLOY_MIN_FREE_KB} KiB on / and $docker_root, ${tmp_requirement_kb} KiB on /tmp."
+          echo "Tencent host disk preflight passed: ${MINO_DEPLOY_MIN_FREE_KB} KiB on / and $docker_root, ${tmp_requirement_kb} KiB on /tmp." >&2
+          if [ -n "$CONFIGURED_DEPLOY_DIR" ]; then
+            printf 'RESOLVED_DEPLOY_DIR=%s\n' "$CONFIGURED_DEPLOY_DIR"
+            exit 0
+          fi
+          container_id=$(docker ps -aq --filter volume=mino-production_mino-data | head -n 1)
+          test -n "$container_id" || {
+            echo 'Cannot resolve TENCENT_DEPLOY_DIR: no container uses volume mino-production_mino-data.' >&2
+            exit 1
+          }
+          project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$container_id")
+          deploy_dir=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container_id")
+          test "$project" = mino-production || {
+            echo "Refusing deployment: live volume belongs to Compose project '$project', not mino-production." >&2
+            exit 1
+          }
+          printf 'RESOLVED_DEPLOY_DIR=%s\n' "$deploy_dir"
           REMOTE
+          )
+          deploy_dir=$(printf '%s\n' "$out" | sed -n 's/^RESOLVED_DEPLOY_DIR=//p' | tail -n 1)
+          case "$deploy_dir" in
+            ''|/|*/|*[!A-Za-z0-9._/-]*) echo "Unsafe resolved deployment directory: $deploy_dir" >&2; exit 1 ;;
+          esac
+          echo "TENCENT_DEPLOY_DIR=$deploy_dir" >> "$GITHUB_ENV"
+          echo "Using deployment directory: $deploy_dir"
 
       - name: Ensure immutable Nexus image on Tencent
         env:
@@ -226,27 +237,22 @@ jobs:
         run: |
           set -euo pipefail
           image="$TCR_IMAGE:$NEXUS_IMAGE_TAG"
-          if ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes \
-            "$TENCENT_USER@$TENCENT_HOST" "docker image inspect '$image' > /dev/null 2>&1"; then
-            echo "Nexus image already exists on Tencent: $image"
-            exit 0
-          fi
-
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "rm -f /var/tmp/nexus-image-*.tar.gz"
           if ! printf '%s' "$TCR_PASSWORD" | ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes \
             "$TENCENT_USER@$TENCENT_HOST" "
               set -euo pipefail
+              if docker image inspect '$image' > /dev/null 2>&1; then
+                echo \"Nexus image already exists on Tencent: $image\"
+                exit 0
+              fi
+              rm -f /var/tmp/nexus-image-*.tar.gz
               export DOCKER_CONFIG=\$(mktemp -d)
               trap 'rm -rf -- \"\$DOCKER_CONFIG\"' EXIT
               docker login '$TCR_REGISTRY' --username '$TCR_USERNAME' --password-stdin > /dev/null
-              for attempt in 1; do
-                echo \"Direct registry pull attempt \$attempt for $image\"
-                if timeout 2m docker pull --platform linux/amd64 '$image'; then
-                  exit 0
-                fi
-                echo \"Direct registry pull attempt \$attempt failed\" >&2
-              done
+              echo \"Direct registry pull attempt 1 for $image\"
+              if timeout 2m docker pull --platform linux/amd64 '$image'; then
+                exit 0
+              fi
+              echo \"Direct registry pull attempt 1 failed\" >&2
               exit 1
             "; then
             echo 'Direct registry pull failed; staging the same immutable image from GitHub runner.'
@@ -254,42 +260,54 @@ jobs:
             DOCKER_CONFIG=$(mktemp -d)
             local_file="$RUNNER_TEMP/nexus-image.tar.gz"
             remote_file="/var/tmp/nexus-image-${NEXUS_IMAGE_TAG}.tar.gz"
-            trap 'rm -rf -- "$DOCKER_CONFIG" "$local_file"' EXIT
+            put_cfg="$RUNNER_TEMP/cos-put-url.txt"
+            get_cfg="$RUNNER_TEMP/cos-get-url.txt"
+            cos_key=""
+            cos_uploaded=0
+            cleanup_relay() {
+              if [ "$cos_uploaded" -eq 1 ] && [ -n "$cos_key" ]; then
+                cos_uploaded=0
+                PYTHONPATH=. python3 - "$cos_key" <<'PY' || true
+          import sys
+          from mino_nexus.resources import s3_store
+          try:
+              s3_store.delete_object(sys.argv[1])
+          except Exception as exc:
+              print(f"Warning: COS temp object cleanup skipped ({exc})", file=sys.stderr)
+          PY
+              fi
+              rm -rf -- "$DOCKER_CONFIG" "$local_file" "$put_cfg" "$get_cfg"
+            }
+            trap cleanup_relay EXIT
             printf '%s' "$TCR_PASSWORD" | docker login "$TCR_REGISTRY" --username "$TCR_USERNAME" --password-stdin > /dev/null
             timeout 10m docker pull --platform linux/amd64 "$image"
             expected_id=$(docker image inspect --format '{{.Id}}' "$image")
-            docker image save "$image" | gzip -6 > "$local_file"
+            docker image save "$image" | gzip -1 > "$local_file"
             local_size=$(stat -c%s "$local_file")
             local_sha=$(sha256sum "$local_file" | awk '{print $1}')
             echo "Prepared immutable image archive: ${local_size} bytes (sha256=${local_sha})"
             transferred=0
             if [ -n "$MINO_S3_ENDPOINT" ] && [ -n "$MINO_S3_BUCKET" ] && [ -n "$MINO_S3_ACCESS_KEY" ] && [ -n "$MINO_S3_SECRET_KEY" ]; then
-              cos_key="_deploy-tmp/nexus-image-${NEXUS_IMAGE_TAG}-${GITHUB_RUN_ID}.tar.gz"
-              echo "Uploading immutable archive to Tencent COS (${MINO_S3_BUCKET}) for fast intranet pull on Tencent CVM..."
-              presigned_file="$RUNNER_TEMP/cos-image-url.txt"
-              cleanup_cos() {
-                PYTHONPATH=. python3 - "$cos_key" <<'PY' || true
-          import sys
-          from mino_nexus.resources import s3_store
-          s3_store.delete_object(sys.argv[1])
-          PY
-                rm -f "$presigned_file"
-              }
-              trap 'cleanup_cos; rm -rf -- "$DOCKER_CONFIG" "$local_file"' EXIT
-              if PYTHONPATH=. python3 - "$local_file" "$cos_key" "$local_size" "$local_sha" "$presigned_file" <<'PY'
+              cos_key=$(PYTHONPATH=. python3 - "$NEXUS_IMAGE_TAG" "$GITHUB_RUN_ID" "$put_cfg" "$get_cfg" <<'PY'
           import sys
           from pathlib import Path
           from mino_nexus.resources import s3_store
-          local_file, key, size_str, sha_hex, out_path = sys.argv[1:]
-          with open(local_file, "rb") as stream:
-              s3_store.put_object(key, stream, int(size_str), "application/gzip", sha_hex)
-          url = s3_store.presign_get(key, "nexus-image.tar.gz", ttl_seconds=600)
-          Path(out_path).write_text(f'url = "{url}"\n', encoding="utf-8")
+          tag, run_id, put_out, get_out = sys.argv[1:]
+          key = s3_store.object_key("_deploy-tmp", f"run-{run_id}", f"nexus-image-{tag}.tar.gz")
+          put_info = s3_store.presign_put(key, "application/gzip", ttl_seconds=600)
+          get_url = s3_store.presign_get(key, "nexus-image.tar.gz", ttl_seconds=600)
+          Path(put_out).write_text(f'url = "{put_info["url"]}"\n', encoding="utf-8")
+          Path(get_out).write_text(f'url = "{get_url}"\n', encoding="utf-8")
+          print(key)
           PY
-              then
+              )
+              echo "Uploading immutable archive to Tencent COS (${MINO_S3_BUCKET}/${cos_key}) for fast intranet pull on Tencent CVM..."
+              if curl --fail-with-body --silent --show-error --retry 3 --retry-delay 3 --max-time 300 \
+                --upload-file "$local_file" -H 'Content-Type: application/gzip' -K "$put_cfg" > /dev/null; then
+                cos_uploaded=1
                 echo 'Uploaded to COS; downloading archive over Tencent Cloud intranet...'
                 if ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-                  "curl --fail --silent --show-error --retry 3 --max-time 300 -o '$remote_file' -K -" < "$presigned_file"; then
+                  "curl --fail --silent --show-error --retry 3 --max-time 300 -o '$remote_file' -K -" < "$get_cfg"; then
                   transferred=1
                   echo 'Downloaded immutable archive on Tencent CVM via COS intranet.'
                 else
@@ -298,10 +316,20 @@ jobs:
               else
                 echo 'COS upload from GitHub runner failed; falling back to resumable SSH relay.' >&2
               fi
-              cleanup_cos
+              if [ "$cos_uploaded" -eq 1 ]; then
+                cos_uploaded=0
+                PYTHONPATH=. python3 - "$cos_key" <<'PY' || true
+          import sys
+          from mino_nexus.resources import s3_store
+          try:
+              s3_store.delete_object(sys.argv[1])
+          except Exception as exc:
+              print(f"Warning: COS temp object cleanup skipped ({exc})", file=sys.stderr)
+          PY
+              fi
             fi
             if [ "$transferred" -ne 1 ]; then
-              for attempt in $(seq 1 6); do
+              for attempt in $(seq 1 4); do
                 remote_size=$(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
                   "stat -c%s '$remote_file' 2>/dev/null || echo 0")
                 echo "SSH relay attempt $attempt: remote=${remote_size}/${local_size} bytes"
@@ -314,16 +342,28 @@ jobs:
                   remote_size=0
                 fi
                 tail -c "+$((remote_size + 1))" "$local_file" | \
-                  timeout 4m ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes -o ControlMaster=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+                  timeout 2m ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes -o ControlMaster=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
                   "$TENCENT_USER@$TENCENT_HOST" "cat >> '$remote_file'" || true
+                new_size=$(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
+                  "stat -c%s '$remote_file' 2>/dev/null || echo 0")
+                if [ "$new_size" -eq "$local_size" ]; then
+                  transferred=1
+                  break
+                fi
+                delta=$((new_size - remote_size))
+                remaining=$((local_size - new_size))
+                if [ "$delta" -lt 10485760 ] && [ "$remaining" -gt 20971520 ]; then
+                  echo "SSH relay too slow (${delta} bytes in attempt $attempt, ${remaining} bytes remaining); aborting early instead of timing out." >&2
+                  break
+                fi
               done
             fi
             if [ "$transferred" -ne 1 ]; then
               ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" "rm -f '$remote_file'" || true
-              echo "Image staging relay did not complete." >&2
+              echo "Image staging relay did not complete. Run stage-nexus-image.yml on Tencent or check COS/TCR connectivity." >&2
               exit 1
             fi
-            ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" "
+            actual_id=$(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" "
               set -euo pipefail
               trap 'rm -f \"$remote_file\"' EXIT
               actual_sha=\$(sha256sum '$remote_file' | awk '{print \$1}')
@@ -331,65 +371,63 @@ jobs:
                 echo \"Archive SHA256 mismatch: expected $local_sha, got \$actual_sha\" >&2
                 exit 1
               }
-              timeout 5m docker image load -i '$remote_file'
-            "
-            actual_id=$(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-              "docker image inspect --format '{{.Id}}' '$image'")
+              timeout 5m docker image load -i '$remote_file' >&2
+              docker image inspect --format '{{.Id}}' '$image'
+            ")
             test "$actual_id" = "$expected_id"
           fi
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "docker image inspect '$image' > /dev/null"
           echo "Immutable Nexus image available on Tencent: $image"
 
-      - name: Resolve deployment directory
-        run: |
-          set -euo pipefail
-          if [ -n "$TENCENT_DEPLOY_DIR" ]; then
-            echo "Using configured deployment directory: $TENCENT_DEPLOY_DIR"
-            exit 0
-          fi
-          ssh_cmd=(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST")
-          container_id=$("${ssh_cmd[@]}" "docker ps -aq --filter volume=mino-production_mino-data | head -n 1")
-          test -n "$container_id" || {
-            echo 'Cannot resolve TENCENT_DEPLOY_DIR: no container uses volume mino-production_mino-data.' >&2
-            exit 1
-          }
-          project=$("${ssh_cmd[@]}" "docker inspect --format '{{index .Config.Labels \"com.docker.compose.project\"}}' '$container_id'")
-          deploy_dir=$("${ssh_cmd[@]}" "docker inspect --format '{{index .Config.Labels \"com.docker.compose.project.working_dir\"}}' '$container_id'")
-          test "$project" = mino-production || {
-            echo "Refusing deployment: live volume belongs to Compose project '$project', not mino-production." >&2
-            exit 1
-          }
-          case "$deploy_dir" in
-            ''|/|*/|*[!A-Za-z0-9._/-]*) echo "Unsafe resolved deployment directory: $deploy_dir" >&2; exit 1 ;;
-          esac
-          echo "TENCENT_DEPLOY_DIR=$deploy_dir" >> "$GITHUB_ENV"
-          echo "Resolved deployment directory from live volume: $deploy_dir"
-
-      - name: Install production credential key
+      - name: Stage deployment files, secrets, and pre-deploy HTTPS checks
         env:
           CREDENTIAL_MASTER_KEY: ${{ secrets.MINO_NEXUS_CREDENTIAL_MASTER_KEY }}
-        run: |
-          set -euo pipefail
-          remote_script="/tmp/mino-install-key-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.py"
-          scp -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes scripts/install-credential-key.py \
-            "$TENCENT_USER@$TENCENT_HOST:$remote_script"
-          printf '%s\n' "$CREDENTIAL_MASTER_KEY" | \
-            ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-              "trap 'rm -f -- $remote_script' EXIT; python3 '$remote_script' '$TENCENT_DEPLOY_DIR/.secrets'"
-          echo "MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=$TENCENT_DEPLOY_DIR/.secrets/credential-master.key" >> "$GITHUB_ENV"
-          echo 'Validated existing master key or atomically installed the first key; no rotation performed.'
-
-      - name: Install optional S3/COS artifact storage config
-        env:
           MINO_S3_ENDPOINT: ${{ vars.MINO_S3_ENDPOINT }}
           MINO_S3_BUCKET: ${{ vars.MINO_S3_BUCKET }}
           MINO_S3_REGION: ${{ vars.MINO_S3_REGION }}
           MINO_S3_PREFIX: ${{ vars.MINO_S3_PREFIX }}
           MINO_S3_ACCESS_KEY: ${{ secrets.MINO_S3_ACCESS_KEY }}
           MINO_S3_SECRET_KEY: ${{ secrets.MINO_S3_SECRET_KEY }}
+          CCG_FABRIC_URL: ${{ vars.CCG_FABRIC_URL }}
+          CCG_FABRIC_TOKEN: ${{ secrets.CCG_FABRIC_TOKEN }}
+          CCG_FABRIC_E2EE_DEVICE_ID: ${{ secrets.CCG_FABRIC_E2EE_DEVICE_ID }}
+          CCG_FABRIC_E2EE_KEY: ${{ secrets.CCG_FABRIC_E2EE_KEY }}
+          CATALOG: ${{ vars.MINO_NATIVE_CATALOG_JSON }}
         run: |
           set -euo pipefail
+          ssh_cmd=(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST")
+          bundle_dir="$RUNNER_TEMP/deploy-bundle"
+          mkdir -p "$bundle_dir"
+          test -n "$CATALOG" || CATALOG='[]'
+          printf '%s' "$CATALOG" | jq -ce 'if type == "array" and length <= 512 then . else error("expected a release array") end' > "$bundle_dir/catalog.json"
+          cp docker-compose.yml "$bundle_dir/docker-compose.yml.next"
+          cp scripts/deploy-tencent.sh "$bundle_dir/.deploy-tencent.sh"
+          cp scripts/install-credential-key.py "$bundle_dir/install-credential-key.py"
+
+          remote_key_script="/tmp/mino-install-key-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.py"
+          tar -C "$bundle_dir" -cf - . | "${ssh_cmd[@]}" "
+            set -euo pipefail
+            tmp=\$(mktemp -d)
+            trap 'rm -rf -- \"\$tmp\"' EXIT
+            tar -C \"\$tmp\" -xf -
+            mkdir -p '$TENCENT_DEPLOY_DIR/native-releases' '$TENCENT_DEPLOY_DIR/.secrets'
+            chmod 0700 '$TENCENT_DEPLOY_DIR/.secrets'
+            mv -f \"\$tmp/docker-compose.yml.next\" '$TENCENT_DEPLOY_DIR/docker-compose.yml.next'
+            mv -f \"\$tmp/.deploy-tencent.sh\" '$TENCENT_DEPLOY_DIR/.deploy-tencent.sh'
+            chmod 0644 \"\$tmp/catalog.json\"
+            mv -f \"\$tmp/catalog.json\" '$TENCENT_DEPLOY_DIR/native-releases/$NEXUS_IMAGE_TAG.json'
+            mv -f \"\$tmp/install-credential-key.py\" '$remote_key_script'
+            curl --fail --silent --show-error --max-time 20 --resolve '$NEXUS_PUBLIC_HOST:127.0.0.1' '$MINO_NEXUS_HEALTH_URL' > /dev/null &
+            p1=\$!
+            curl --fail --silent --show-error --max-time 20 --resolve '$WORKBENCH_PUBLIC_HOST:127.0.0.1' '$MINO_WORKBENCH_URL' > /dev/null &
+            p2=\$!
+            wait \"\$p1\" \"\$p2\"
+          "
+          echo "Staged deployment bundle and verified pre-deploy production HTTPS routes"
+
+          printf '%s\n' "$CREDENTIAL_MASTER_KEY" | \
+            "${ssh_cmd[@]}" "trap 'rm -f -- $remote_key_script' EXIT; python3 '$remote_key_script' '$TENCENT_DEPLOY_DIR/.secrets'"
+          echo "MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=$TENCENT_DEPLOY_DIR/.secrets/credential-master.key" >> "$GITHUB_ENV"
+
           s3_file="$TENCENT_DEPLOY_DIR/.secrets/cos-artifacts.env"
           echo "MINO_S3_ENV_FILE=$s3_file" >> "$GITHUB_ENV"
           if [ -n "$MINO_S3_ENDPOINT" ] && [ -n "$MINO_S3_BUCKET" ] && [ -n "$MINO_S3_ACCESS_KEY" ] && [ -n "$MINO_S3_SECRET_KEY" ]; then
@@ -400,77 +438,31 @@ jobs:
               printf 'MINO_S3_PREFIX=%s\n' "${MINO_S3_PREFIX:-fabric-artifacts}"
               printf 'MINO_S3_ACCESS_KEY=%s\n' "$MINO_S3_ACCESS_KEY"
               printf 'MINO_S3_SECRET_KEY=%s\n' "$MINO_S3_SECRET_KEY"
-            } | ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; chmod 0700 '$TENCENT_DEPLOY_DIR/.secrets'; umask 077; tmp='$s3_file.next'; cat > \"\$tmp\"; chown 10001:10001 \"\$tmp\"; chmod 0400 \"\$tmp\"; mv -f \"\$tmp\" '$s3_file'"
+            } | "${ssh_cmd[@]}" \
+              "set -eu; umask 077; tmp='$s3_file.next'; cat > \"\$tmp\"; chown 10001:10001 \"\$tmp\"; chmod 0400 \"\$tmp\"; mv -f \"\$tmp\" '$s3_file'"
             echo "Installed S3/COS artifact config for bucket $MINO_S3_BUCKET ($MINO_S3_ENDPOINT)"
           else
-            ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; if [ ! -f '$s3_file' ]; then umask 077; : > '$s3_file'; chown 10001:10001 '$s3_file'; chmod 0400 '$s3_file'; fi"
+            "${ssh_cmd[@]}" \
+              "set -eu; if [ ! -f '$s3_file' ]; then umask 077; : > '$s3_file'; chown 10001:10001 '$s3_file'; chmod 0400 '$s3_file'; fi"
             echo 'No S3/COS secrets set in workflow; preserving existing server cos-artifacts.env or empty placeholder.'
           fi
 
-      - name: Install optional CCG Fabric config
-        env:
-          CCG_FABRIC_URL: ${{ vars.CCG_FABRIC_URL }}
-          CCG_FABRIC_TOKEN: ${{ secrets.CCG_FABRIC_TOKEN }}
-          CCG_FABRIC_E2EE_DEVICE_ID: ${{ secrets.CCG_FABRIC_E2EE_DEVICE_ID }}
-          CCG_FABRIC_E2EE_KEY: ${{ secrets.CCG_FABRIC_E2EE_KEY }}
-        run: |
-          set -euo pipefail
           fabric_file="$TENCENT_DEPLOY_DIR/.secrets/ccg-fabric.env"
           echo "CCG_FABRIC_ENV_FILE=$fabric_file" >> "$GITHUB_ENV"
           if [ -n "$CCG_FABRIC_URL" ]; then
             {
               printf 'CCG_FABRIC_URL=%s\n' "$CCG_FABRIC_URL"
-              if [ -n "$CCG_FABRIC_TOKEN" ]; then
-                printf 'CCG_FABRIC_TOKEN=%s\n' "$CCG_FABRIC_TOKEN"
-              fi
-              if [ -n "$CCG_FABRIC_E2EE_DEVICE_ID" ]; then
-                printf 'CCG_FABRIC_E2EE_DEVICE_ID=%s\n' "$CCG_FABRIC_E2EE_DEVICE_ID"
-              fi
-              if [ -n "$CCG_FABRIC_E2EE_KEY" ]; then
-                printf 'CCG_FABRIC_E2EE_KEY=%s\n' "$CCG_FABRIC_E2EE_KEY"
-              fi
-            } | ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; chmod 0700 '$TENCENT_DEPLOY_DIR/.secrets'; umask 077; tmp='$fabric_file.next'; cat > \"\$tmp\"; chown 10001:10001 \"\$tmp\"; chmod 0400 \"\$tmp\"; mv -f \"\$tmp\" '$fabric_file'"
+              [ -z "$CCG_FABRIC_TOKEN" ] || printf 'CCG_FABRIC_TOKEN=%s\n' "$CCG_FABRIC_TOKEN"
+              [ -z "$CCG_FABRIC_E2EE_DEVICE_ID" ] || printf 'CCG_FABRIC_E2EE_DEVICE_ID=%s\n' "$CCG_FABRIC_E2EE_DEVICE_ID"
+              [ -z "$CCG_FABRIC_E2EE_KEY" ] || printf 'CCG_FABRIC_E2EE_KEY=%s\n' "$CCG_FABRIC_E2EE_KEY"
+            } | "${ssh_cmd[@]}" \
+              "set -eu; umask 077; tmp='$fabric_file.next'; cat > \"\$tmp\"; chown 10001:10001 \"\$tmp\"; chmod 0400 \"\$tmp\"; mv -f \"\$tmp\" '$fabric_file'"
             echo "Installed CCG Fabric config for $CCG_FABRIC_URL (e2ee=$([ -n "$CCG_FABRIC_E2EE_KEY" ] && echo true || echo false))"
           else
-            ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-              "set -eu; mkdir -p '$TENCENT_DEPLOY_DIR/.secrets'; if [ ! -f '$fabric_file' ]; then umask 077; : > '$fabric_file'; chown 10001:10001 '$fabric_file'; chmod 0400 '$fabric_file'; fi"
+            "${ssh_cmd[@]}" \
+              "set -eu; if [ ! -f '$fabric_file' ]; then umask 077; : > '$fabric_file'; chown 10001:10001 '$fabric_file'; chmod 0400 '$fabric_file'; fi"
             echo 'No CCG_FABRIC_URL set in workflow; preserving existing server ccg-fabric.env or empty placeholder.'
           fi
-
-      - name: Stage reviewed native catalog alongside the pinned image
-        env:
-          CATALOG: ${{ vars.MINO_NATIVE_CATALOG_JSON }}
-        run: |
-          set -euo pipefail
-          target="$TENCENT_USER@$TENCENT_HOST"
-          opts=(-i ~/.ssh/mino-nexus-deploy -o BatchMode=yes)
-          release="$TENCENT_DEPLOY_DIR/native-releases"
-          test -n "$CATALOG" || CATALOG='[]'
-          printf '%s' "$CATALOG" | jq -ce 'if type == "array" and length <= 512 then . else error("expected a release array") end' > "$RUNNER_TEMP/catalog.json"
-          ssh "${opts[@]}" "$target" "mkdir -p '$release'"
-          next="$release/$NEXUS_IMAGE_TAG.$GITHUB_RUN_ID.next"
-          scp "${opts[@]}" "$RUNNER_TEMP/catalog.json" "$target:$next"
-          ssh "${opts[@]}" "$target" "set -eu; chmod 0644 '$next'; mv -f '$next' '$release/$NEXUS_IMAGE_TAG.json'"
-
-      - name: Upload deployment files
-        run: |
-          set -euo pipefail
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "mkdir -p '$TENCENT_DEPLOY_DIR'"
-          scp -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes docker-compose.yml \
-            "$TENCENT_USER@$TENCENT_HOST:$TENCENT_DEPLOY_DIR/docker-compose.yml.next"
-          scp -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes scripts/deploy-tencent.sh \
-            "$TENCENT_USER@$TENCENT_HOST:$TENCENT_DEPLOY_DIR/.deploy-tencent.sh"
-
-      - name: Verify production HTTPS endpoints on Tencent
-        run: |
-          set -euo pipefail
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "curl --fail --silent --show-error --max-time 20 --resolve '$NEXUS_PUBLIC_HOST:127.0.0.1' '$MINO_NEXUS_HEALTH_URL' > /dev/null && curl --fail --silent --show-error --max-time 20 --resolve '$WORKBENCH_PUBLIC_HOST:127.0.0.1' '$MINO_WORKBENCH_URL' > /dev/null && curl --fail --silent --show-error --max-time 20 --resolve '$NEXUS_PUBLIC_HOST:127.0.0.1' '$MINO_SCOUT_MANIFEST_URL' > /dev/null"
-          echo "Verified configured production HTTPS routes"
 
       - name: Deploy with backup and rollback
         run: |
@@ -478,36 +470,44 @@ jobs:
           ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
             "MINO_PROXY_IPS='$MINO_PROXY_IPS' MINO_DEPLOY_SKIP_PULL=1 MINO_DEPLOY_MIN_FREE_KB='$MINO_DEPLOY_MIN_FREE_KB' MINO_NEXUS_PUBLIC_URL='$MINO_NEXUS_PUBLIC_URL' MINO_WORKBENCH_PUBLIC_URL='$MINO_WORKBENCH_PUBLIC_URL' MINO_SCOUT_MANIFEST_URL='$MINO_SCOUT_MANIFEST_URL' MINO_WORKBENCH_ORIGINS='$MINO_WORKBENCH_ORIGINS' MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE='$MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE' MINO_S3_ENV_FILE='$MINO_S3_ENV_FILE' CCG_FABRIC_ENV_FILE='$CCG_FABRIC_ENV_FILE' bash '$TENCENT_DEPLOY_DIR/.deploy-tencent.sh' '$NEXUS_VERSION' '$NEXUS_IMAGE_TAG' '$TENCENT_DEPLOY_DIR'"
 
-      - name: Verify deployment from Tencent
-        run: |
-          set -euo pipefail
-          container_id=$(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "cd '$TENCENT_DEPLOY_DIR' && docker compose ps -q nexus")
-          test -n "$container_id" || { echo 'Nexus container is not running' >&2; exit 1; }
-          runtime_image=$(ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "docker inspect --format '{{.Config.Image}}' '$container_id'")
-          test "$runtime_image" = "$TCR_IMAGE:$NEXUS_IMAGE_TAG"
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' '$container_id'" > /tmp/nexus-runtime-env.txt
-          grep -Fx "MINO_NEXUS_PUBLIC_URL=$MINO_NEXUS_PUBLIC_URL" /tmp/nexus-runtime-env.txt
-          grep -Fx "MINO_WORKBENCH_PUBLIC_URL=$MINO_WORKBENCH_PUBLIC_URL" /tmp/nexus-runtime-env.txt
-          grep -Fx "MINO_SCOUT_MANIFEST_URL=$MINO_SCOUT_MANIFEST_URL" /tmp/nexus-runtime-env.txt
-          grep -Fx "MINO_WORKBENCH_ORIGINS=$MINO_WORKBENCH_ORIGINS" /tmp/nexus-runtime-env.txt
-          grep -Fx 'MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=/run/secrets/credential-master.key' /tmp/nexus-runtime-env.txt
-          grep -Fx 'MINO_S3_ENV_FILE=/run/secrets/cos-artifacts.env' /tmp/nexus-runtime-env.txt
-          grep -Fx 'CCG_FABRIC_ENV_FILE=/run/secrets/ccg-fabric.env' /tmp/nexus-runtime-env.txt
-          echo 'Verified Nexus runtime public URLs, credential key mount, S3 env mount, and CCG Fabric env mount'
-
-      - name: Verify live S3/COS artifact storage connectivity
+      - name: Verify deployment, storage, schema, and keyring on Tencent
         env:
           EXPECT_S3_BUCKET: ${{ vars.MINO_S3_BUCKET }}
         run: |
           set -euo pipefail
           ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "cd '$TENCENT_DEPLOY_DIR' && docker compose exec -T -e EXPECT_S3_BUCKET='$EXPECT_S3_BUCKET' nexus python -" <<'PY'
-          import json, os
+            "DEPLOY_DIR='$TENCENT_DEPLOY_DIR' EXPECTED_IMAGE='$TCR_IMAGE:$NEXUS_IMAGE_TAG' NEXUS_VERSION='$NEXUS_VERSION' MINO_NEXUS_PUBLIC_URL='$MINO_NEXUS_PUBLIC_URL' MINO_WORKBENCH_PUBLIC_URL='$MINO_WORKBENCH_PUBLIC_URL' MINO_SCOUT_MANIFEST_URL='$MINO_SCOUT_MANIFEST_URL' MINO_WORKBENCH_ORIGINS='$MINO_WORKBENCH_ORIGINS' NEXUS_PUBLIC_HOST='$NEXUS_PUBLIC_HOST' WORKBENCH_PUBLIC_HOST='$WORKBENCH_PUBLIC_HOST' MINO_NEXUS_HEALTH_URL='$MINO_NEXUS_HEALTH_URL' MINO_WORKBENCH_URL='$MINO_WORKBENCH_URL' EXPECT_S3_BUCKET='$EXPECT_S3_BUCKET' bash -s" <<'REMOTE'
+          set -euo pipefail
+          cd "$DEPLOY_DIR"
+          container_id=$(docker compose ps -q nexus | head -n 1)
+          test -n "$container_id" || { echo 'Nexus container is not running' >&2; exit 1; }
+          docker inspect "$container_id" | python3 - "$EXPECTED_IMAGE" \
+            "$MINO_NEXUS_PUBLIC_URL" "$MINO_WORKBENCH_PUBLIC_URL" "$MINO_SCOUT_MANIFEST_URL" "$MINO_WORKBENCH_ORIGINS" <<'PY'
+          import json, sys
+          expected_image, nexus_url, wb_url, scout_url, wb_origins = sys.argv[1:]
+          c = json.load(sys.stdin)[0]
+          assert c["Config"]["Image"] == expected_image, (c["Config"]["Image"], expected_image)
+          env_set = set(c["Config"]["Env"] or [])
+          for required in (
+              f"MINO_NEXUS_PUBLIC_URL={nexus_url}",
+              f"MINO_WORKBENCH_PUBLIC_URL={wb_url}",
+              f"MINO_SCOUT_MANIFEST_URL={scout_url}",
+              f"MINO_WORKBENCH_ORIGINS={wb_origins}",
+              "MINO_NEXUS_CREDENTIAL_MASTER_KEY_FILE=/run/secrets/credential-master.key",
+              "MINO_S3_ENV_FILE=/run/secrets/cos-artifacts.env",
+              "CCG_FABRIC_ENV_FILE=/run/secrets/ccg-fabric.env",
+          ):
+              assert required in env_set, f"Missing expected container env: {required}"
+          print("Verified Nexus runtime image, public URLs, and secret mounts")
+          PY
+
+          docker compose exec -T -e EXPECT_S3_BUCKET="$EXPECT_S3_BUCKET" nexus python - <<'PY'
+          import json, os, sqlite3
           import mino_nexus.startup  # noqa: F401
-          from mino_nexus.resources import artifact_store, s3_store
+          from mino_nexus.core.schema_migrations import QUALITY_TABLES, SCHEMA_VERSION
+          from mino_nexus.resources import artifact_store, ccg_fabric, s3_store
+          from mino_nexus.resources.credential_cipher import credential_encryption_status
+
           status = artifact_store.storage_status()
           print("STORAGE_STATUS:", json.dumps(status, ensure_ascii=False))
           expected_bucket = os.environ.get("EXPECT_S3_BUCKET", "").strip()
@@ -518,7 +518,7 @@ jobs:
               print("S3_LIVE_PROBE:", json.dumps(probe, ensure_ascii=False))
               if expected_bucket:
                   assert probe["bucket"] == expected_bucket, (probe["bucket"], expected_bucket)
-          from mino_nexus.resources import ccg_fabric
+
           if ccg_fabric.is_configured():
               try:
                   devices = ccg_fabric.list_devices()
@@ -529,73 +529,66 @@ jobs:
                   }, ensure_ascii=False))
               except Exception as exc:
                   print("FABRIC_LIVE_PROBE_WARN:", type(exc).__name__, str(exc))
-          PY
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "grep -rn 'client_max_body_size' /etc/nginx/nginx.conf /etc/nginx/sites-enabled/ 2>/dev/null || echo 'NGINX_BODY_LIMIT: default (1m)'"
 
-      - name: Verify migrated quality schema
-        run: |
-          set -euo pipefail
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "cd '$TENCENT_DEPLOY_DIR' && docker compose exec -T nexus python -" <<'PY'
-          import sqlite3
-          from mino_nexus.core.schema_migrations import SCHEMA_VERSION, QUALITY_TABLES
-          with sqlite3.connect('file:/data/mino.db?mode=ro', uri=True) as db:
-              version = db.execute('PRAGMA user_version').fetchone()[0]
+          with sqlite3.connect("file:/data/mino.db?mode=ro", uri=True) as db:
+              version = db.execute("PRAGMA user_version").fetchone()[0]
               assert version == SCHEMA_VERSION, (version, SCHEMA_VERSION)
               tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
               assert set(QUALITY_TABLES) <= tables, set(QUALITY_TABLES) - tables
-              assert db.execute('PRAGMA quick_check').fetchall() == [('ok',)]
-          print('Verified quality schema:', version, 'tables:', len(QUALITY_TABLES), 'integrity: ok')
+              assert db.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+          print("Verified quality schema:", version, "tables:", len(QUALITY_TABLES), "integrity: ok")
+
+          keyring = credential_encryption_status()
+          assert keyring.get("configured") is True and keyring.get("active_key_version"), keyring
+          print("Credential keyring configured; active version " + keyring["active_key_version"])
           PY
 
-      - name: Verify credential keyring
-        run: |
-          set -euo pipefail
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "cd '$TENCENT_DEPLOY_DIR' && docker compose exec -T nexus python -c 'import json; from mino_nexus.resources.credential_cipher import credential_encryption_status; print(json.dumps(credential_encryption_status()))'" > /tmp/nexus-keyring.json
-          python3 -c 'import json; status = json.load(open("/tmp/nexus-keyring.json")); assert status.get("configured") is True and status.get("active_key_version"), status; print("Credential keyring configured; active version " + status["active_key_version"])'
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "curl --fail --silent --show-error --max-time 20 --resolve '$NEXUS_PUBLIC_HOST:127.0.0.1' '$MINO_NEXUS_HEALTH_URL'" > /tmp/nexus-health.json
-          echo 'Verified Nexus /health through the Tencent HTTPS entry'
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "curl --fail --silent --show-error --max-time 20 --resolve '$NEXUS_PUBLIC_HOST:127.0.0.1' '$MINO_SCOUT_MANIFEST_URL'" > /tmp/nexus-scout-manifest.json
-          echo 'Verified Scout manifest through the Tencent HTTPS entry'
-          ssh -i ~/.ssh/mino-nexus-deploy -o BatchMode=yes "$TENCENT_USER@$TENCENT_HOST" \
-            "curl --fail --silent --show-error --max-time 20 --resolve '$WORKBENCH_PUBLIC_HOST:127.0.0.1' '$MINO_WORKBENCH_URL'" > /tmp/workbench-build.json
-          echo 'Verified Workbench build metadata through the Tencent HTTPS entry'
-          python3 - <<'PY'
-          import json
-          import os
+          grep -rn 'client_max_body_size' /etc/nginx/nginx.conf /etc/nginx/sites-enabled/ 2>/dev/null || echo 'NGINX_BODY_LIMIT: default (1m)'
+
+          tmp_probe=$(mktemp -d)
+          trap 'rm -rf -- "$tmp_probe"' EXIT
+          curl --fail --silent --show-error --max-time 20 --resolve "$NEXUS_PUBLIC_HOST:127.0.0.1" "$MINO_NEXUS_HEALTH_URL" > "$tmp_probe/health.json" &
+          p1=$!
+          curl --fail --silent --show-error --max-time 20 --resolve "$WORKBENCH_PUBLIC_HOST:127.0.0.1" "$MINO_WORKBENCH_URL" > "$tmp_probe/workbench.json" &
+          p2=$!
+          wait "$p1" "$p2"
+          python3 - "$NEXUS_VERSION" "$tmp_probe/health.json" "$tmp_probe/workbench.json" <<'PY'
+          import json, sys
           from pathlib import Path
-
-          payload = json.loads(Path('/tmp/nexus-health.json').read_text())
-          expected = os.environ['NEXUS_VERSION']
-          actual = str(payload.get('nexus_version', ''))
-          if not payload.get('ok') or actual != expected:
-              raise SystemExit(f'Production verification failed: expected {expected}, got {actual}, ok={payload.get("ok")}')
-          manifest = json.loads(Path('/tmp/nexus-scout-manifest.json').read_text())
-          if not manifest.get('version'):
-              raise SystemExit('Scout release manifest has no version')
-          workbench = json.loads(Path('/tmp/workbench-build.json').read_text())
-          if not str(workbench.get('version') or '').strip():
-              raise SystemExit('Workbench BUILD.json has no version')
-          print(f'Production Nexus is healthy at version {actual}')
+          expected, health_path, wb_path = sys.argv[1:]
+          payload = json.loads(Path(health_path).read_text())
+          actual = str(payload.get("nexus_version", ""))
+          if not payload.get("ok") or actual != expected:
+              raise SystemExit(f"Production verification failed: expected {expected}, got {actual}, ok={payload.get('ok')}")
+          workbench = json.loads(Path(wb_path).read_text())
+          if not str(workbench.get("version") or "").strip():
+              raise SystemExit("Workbench BUILD.json has no version")
+          print(f"Production Nexus is healthy at version {actual} (Workbench {workbench['version']})")
           PY
+          REMOTE
 
       - name: Verify public endpoints from GitHub runner
         run: |
           set -euo pipefail
-          for url in "$MINO_NEXUS_HEALTH_URL" "$MINO_SCOUT_MANIFEST_URL" "$MINO_WORKBENCH_URL"; do
-            curl --fail --silent --show-error --retry 8 --retry-all-errors --retry-delay 5 \
-              --max-time 20 "$url" > /dev/null
-            echo "Reachable from GitHub runner: $url"
-          done
-          curl --fail --silent --show-error --retry 8 --retry-all-errors --retry-delay 5 \
-            --max-time 20 --request OPTIONS \
-            --header "Origin: $MINO_WORKBENCH_PUBLIC_URL" \
-            --header 'Access-Control-Request-Method: GET' \
-            --dump-header /tmp/nexus-cors.headers \
-            "$MINO_NEXUS_PUBLIC_URL/health" > /dev/null
-          tr -d '\r' < /tmp/nexus-cors.headers | grep -Fxi "access-control-allow-origin: $MINO_WORKBENCH_PUBLIC_URL"
-          echo 'Verified Workbench CORS through the public HTTPS Nexus entry'
+          check_url() {
+            curl --fail --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
+              --max-time 20 "$1" > /dev/null
+            echo "Reachable from GitHub runner: $1"
+          }
+          check_cors() {
+            curl --fail --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
+              --max-time 20 --request OPTIONS \
+              --header "Origin: $MINO_WORKBENCH_PUBLIC_URL" \
+              --header 'Access-Control-Request-Method: GET' \
+              --dump-header /tmp/nexus-cors.headers \
+              "$MINO_NEXUS_PUBLIC_URL/health" > /dev/null
+            tr -d '\r' < /tmp/nexus-cors.headers | grep -Fxi "access-control-allow-origin: $MINO_WORKBENCH_PUBLIC_URL"
+            echo 'Verified Workbench CORS through the public HTTPS Nexus entry'
+          }
+          check_url "$MINO_NEXUS_HEALTH_URL" &
+          p1=$!
+          check_url "$MINO_WORKBENCH_URL" &
+          p2=$!
+          check_cors &
+          p3=$!
+          wait "$p1" "$p2" "$p3"

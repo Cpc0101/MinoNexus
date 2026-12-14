@@ -164,32 +164,6 @@ class EventPolicyReviewBody(BaseModel):
     replacement: dict[str, Any] = Field(default_factory=dict)
 
 
-@router.get("/{project_id}/event-policies/migration-preview")
-def event_policy_preview(project_id: str, sess: dict = Depends(current_session)):
-    from mino_nexus.api.deps import require_packs_writer
-    from mino_nexus.casework.event_policy_review import inventory
-    from mino_nexus.core.secret_redaction import sanitize
-    require_packs_writer(sess)
-    _project(project_id)
-    return ok(sanitize({'items': inventory()}))
-
-
-@router.post("/{project_id}/event-policies/migration-apply")
-def event_policy_apply(project_id: str, body: EventPolicyReviewBody, sess: dict = Depends(current_session)):
-    from mino_nexus.api.deps import require_packs_writer
-    from mino_nexus.casework.event_policy_review import apply
-    from mino_nexus.platform.identity import require_user_id
-    require_packs_writer(sess)
-    _project(project_id)
-    try:
-        values = body.model_dump()
-        return ok(apply(**values, actor=require_user_id()))
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail={"reason_code": "policy_admin_required"}) from exc
-    except ValueError as exc:
-        raise _case_error(exc) from exc
-
-
 @router.post("/{project_id}/resource-key/preview")
 def preview_resource_key(project_id: str, body: ResourceKeyPreviewBody, _sess: dict = Depends(current_session)):
     _project(project_id)

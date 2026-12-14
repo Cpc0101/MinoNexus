@@ -8,15 +8,26 @@ from pathlib import Path
 from weakref import WeakSet
 from typing import Iterator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DisconnectionError
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 from sqlalchemy.pool import QueuePool
 
 from mino_nexus.core.paths import data_dir
 
+
+def _resolve_database_url() -> str:
+    raw = (os.environ.get("MINO_DATABASE_URL") or os.environ.get("DATABASE_URL") or "").strip()
+    if raw:
+        if raw.startswith("postgres://"):
+            return "postgresql://" + raw[len("postgres://"):]
+        return raw
+    return f"sqlite:///{data_dir() / 'mino.db'}"
+
+
 DB_PATH = data_dir() / "mino.db"
-SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
+SQLALCHEMY_DATABASE_URL = _resolve_database_url()
 
 
 POOL_SIZE = 32
@@ -44,7 +55,35 @@ def _set_sqlite_connection(dbapi_connection, connection_record):
 _BUSY_TIMEOUT_ON_RETURN = "mino_busy_timeout_on_return"
 
 
+def is_sqlite(bind=None) -> bool:
+    target = bind if bind is not None else engine
+    if isinstance(target, Session):
+        target = target.get_bind()
+    dialect = getattr(target, "dialect", None)
+    return getattr(dialect, "name", "") == "sqlite"
+
+
+def database_backend(bind=None) -> str:
+    target = bind if bind is not None else engine
+    if isinstance(target, Session):
+        target = target.get_bind()
+    dialect = getattr(target, "dialect", None)
+    return str(getattr(dialect, "name", "") or "unknown")
+
+
+def begin_write(db: Session) -> None:
+    if is_sqlite(db):
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def table_columns(db_or_conn, table_name: str) -> set[str]:
+    conn = db_or_conn.connection() if isinstance(db_or_conn, Session) else db_or_conn
+    return {col["name"] for col in inspect(conn).get_columns(table_name)}
+
+
 def override_sqlite_busy_timeout(connection, milliseconds: int) -> None:
+    if not is_sqlite(connection):
+        return
     if type(milliseconds) is not int or not 0 <= milliseconds <= 2147483647:
         raise ValueError("sqlite_busy_timeout_invalid")
     info = connection.info
@@ -77,28 +116,33 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork)
 
 
-def _build_engine(*, pool_size=None, max_overflow=None, pool_timeout=None):
-    url = f"sqlite:///{data_dir() / 'mino.db'}"
-    from mino_nexus.core.sqlite_writer_observation import configured_factory
-    arguments = {"check_same_thread": False, "timeout": SQLITE_BUSY_TIMEOUT_MS / 1000.0}
-    try:
-        factory = configured_factory()
-    except Exception:
-        factory = None
-    if factory is not None:
-        arguments["factory"] = factory
-    eng = create_engine(
-        url,
-        connect_args=arguments,
+def _build_engine(*, pool_size=None, max_overflow=None, pool_timeout=None, url: str | None = None):
+    target_url = url or _resolve_database_url()
+    sqlite_mode = make_url(target_url).get_backend_name() == "sqlite"
+    kwargs = dict(
         poolclass=QueuePool,
         pool_size=POOL_SIZE if pool_size is None else pool_size,
         max_overflow=POOL_MAX_OVERFLOW if max_overflow is None else max_overflow,
         pool_timeout=POOL_TIMEOUT_SEC if pool_timeout is None else pool_timeout,
         pool_use_lifo=True,
     )
-    event.listen(eng, "connect", _set_sqlite_connection)
-    event.listen(eng, "checkout", _guard_sqlite_process)
-    event.listen(eng, "reset", _restore_sqlite_busy_timeout)
+    if sqlite_mode:
+        from mino_nexus.core.sqlite_writer_observation import configured_factory
+        arguments = {"check_same_thread": False, "timeout": SQLITE_BUSY_TIMEOUT_MS / 1000.0}
+        try:
+            factory = configured_factory()
+        except Exception:
+            factory = None
+        if factory is not None:
+            arguments["factory"] = factory
+        kwargs["connect_args"] = arguments
+    else:
+        kwargs["pool_pre_ping"] = True
+    eng = create_engine(target_url, **kwargs)
+    if sqlite_mode:
+        event.listen(eng, "connect", _set_sqlite_connection)
+        event.listen(eng, "checkout", _guard_sqlite_process)
+        event.listen(eng, "reset", _restore_sqlite_busy_timeout)
     _ENGINES.add(eng)
     return eng
 
@@ -112,10 +156,16 @@ engine = _build_engine()
 
 def _build_auth_reader():
     reader = _build_engine(pool_size=4, max_overflow=4, pool_timeout=3.0)
-    @event.listens_for(reader, "connect")
-    def read_only(connection, _):
-        with closing(connection.cursor()) as cursor:
-            cursor.execute("PRAGMA query_only=ON")
+    if is_sqlite(reader):
+        @event.listens_for(reader, "connect")
+        def read_only(connection, _):
+            with closing(connection.cursor()) as cursor:
+                cursor.execute("PRAGMA query_only=ON")
+    else:
+        @event.listens_for(reader, "connect")
+        def read_only_external(connection, _):
+            with closing(connection.cursor()) as cursor:
+                cursor.execute("SET default_transaction_read_only = on")
     return reader
 
 
@@ -160,7 +210,7 @@ def session_scope(*, immediate: bool = False) -> Iterator[Session]:
         db = SessionLocal()
         try:
             if immediate:
-                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                begin_write(db)
             yield db
             require_callback_current()
             db.commit()
@@ -177,12 +227,15 @@ _schema_lock = threading.Lock()
 def ensure_store_schema(ready: set[str], migrate) -> None:
     ensure_db()
     with _schema_lock:
-        path = Path(engine.url.database or ":memory:").resolve()
-        try:
-            stat = path.stat()
-            key = f"{path}:{id(engine.pool)}:{stat.st_dev}:{stat.st_ino}"
-        except FileNotFoundError:
-            key = None
+        if is_sqlite(engine):
+            path = Path(engine.url.database or ":memory:").resolve()
+            try:
+                stat = path.stat()
+                key = f"{path}:{id(engine.pool)}:{stat.st_dev}:{stat.st_ino}"
+            except FileNotFoundError:
+                key = None
+        else:
+            key = f"{engine.url.render_as_string(hide_password=True)}:{id(engine.pool)}"
         if key in ready:
             return
         with session_scope(immediate=True) as db:
@@ -226,9 +279,14 @@ def _initialize_db() -> None:
 
 
 def checkpoint_wal():
+    if not is_sqlite(engine):
+        return True
+    db_file = engine.url.database
+    if not db_file or db_file == ":memory:":
+        return True
     import sqlite3
 
-    with closing(sqlite3.connect(DB_PATH, timeout=WAL_CHECKPOINT_TIMEOUT_SEC)) as db:
+    with closing(sqlite3.connect(db_file, timeout=WAL_CHECKPOINT_TIMEOUT_SEC)) as db:
         return db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
 
 
@@ -274,7 +332,7 @@ def rebind_sqlite_to_data_dir() -> None:
         except Exception:
             pass
         DB_PATH = data_dir() / "mino.db"
-        SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
+        SQLALCHEMY_DATABASE_URL = _resolve_database_url()
         engine = _build_engine()
         auth_reader = _build_auth_reader()
         SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

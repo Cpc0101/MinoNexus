@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Annotated
 
@@ -110,6 +111,21 @@ def create_run(body: FabricRunCreateRequest, request: Request, sess: dict = Depe
     return ok({"run": run})
 
 
+class FabricCaseResultsRequest(BaseModel):
+    app_id: str
+    case_ids: list[str] = Field(default_factory=list)
+    history_limit: int = Field(default=10, ge=1, le=50)
+
+
+@router.post("/case-results")
+def case_results(body: FabricCaseResultsRequest, sess: dict = Depends(current_session)):
+    app = project_store.find_app(body.app_id)
+    if not app or not str(app.get("project_id") or "").strip():
+        raise HTTPException(404, detail="App not found")
+    require_project_read(str(app["project_id"]).strip(), sess)
+    return ok({"items": fabric_run_store.last_case_results(body.app_id, body.case_ids)})
+
+
 @router.get("/runs")
 def list_runs(
     project_id: str | None = None,
@@ -123,6 +139,65 @@ def list_runs(
 def get_run(request: Request, run: dict = Depends(_owned_run)):
     artifacts = artifact_store.list_artifacts(run["run_id"])
     return ok({"run": {**run, "artifacts": [_artifact_response(request, artifact) for artifact in artifacts]}})
+
+
+class FabricJobCallbackRequest(BaseModel):
+    job_id: str | None = None
+    status: str
+    exit_code: int | None = None
+    stdout_tail: str | None = None
+    stdout: str | None = None
+    receipt: dict | None = None
+    error_message: str | None = None
+
+
+_MAX_CALLBACK_BODY_BYTES = 2 * 1024 * 1024
+
+
+@router.post("/runs/{run_id}/callback", name="fabric_run_callback")
+async def job_callback(
+    run_id: str,
+    request: Request,
+    authorization: str = Header(default=""),
+    x_fabric_signature: str = Header(default=""),
+    x_fabric_timestamp: str = Header(default=""),
+):
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > _MAX_CALLBACK_BODY_BYTES:
+                raise HTTPException(413, detail="Callback payload exceeds 2 MiB limit")
+        except ValueError:
+            pass
+    raw_body = await request.body()
+    if len(raw_body) > _MAX_CALLBACK_BODY_BYTES:
+        raise HTTPException(413, detail="Callback payload exceeds 2 MiB limit")
+    authed = False
+    if authorization.strip().lower().startswith("bearer "):
+        authed = await asyncio.to_thread(
+            fabric_run_store.verify_callback_token, run_id, bearer(authorization),
+        )
+    if not authed and x_fabric_signature:
+        authed = fabric_dispatch.verify_callback_signature(raw_body, x_fabric_signature, x_fabric_timestamp)
+    if not authed:
+        raise HTTPException(
+            401,
+            detail="Invalid Fabric callback credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        body = FabricJobCallbackRequest.model_validate_json(raw_body)
+    except Exception as exc:
+        raise HTTPException(400, detail=f"Invalid callback payload: {exc}") from exc
+    try:
+        result = await asyncio.to_thread(fabric_dispatch.handle_job_callback, run_id, body.model_dump())
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except fabric_dispatch.RunConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc)) from exc
+    return ok(result)
 
 
 @router.post("/runs/{run_id}/cancel")

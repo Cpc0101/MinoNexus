@@ -13,15 +13,17 @@ concurrency:
 
 env:
   CNB_REPOSITORY: MinoNexusCI/mino-nexus-ci
+  CNB_BUILD_POLL_SECONDS: '5'
 
 jobs:
-  validate:
+  build:
     runs-on: ubuntu-22.04
     outputs:
       version: ${{ steps.version.outputs.version }}
       image_tag: ${{ steps.version.outputs.image_tag }}
     steps:
       - uses: actions/checkout@v5
+
       - name: Validate tag version
         id: version
         run: |
@@ -38,17 +40,11 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "image_tag=$version-$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
-  build:
-    needs: validate
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v5
-
       - name: Trigger CNB image build
         env:
           CNB_API_TOKEN: ${{ secrets.CNB_API_TOKEN }}
-          VERSION: ${{ needs.validate.outputs.version }}
-          IMAGE_TAG: ${{ needs.validate.outputs.image_tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          IMAGE_TAG: ${{ steps.version.outputs.image_tag }}
         run: |
           set -euo pipefail
           test -n "$CNB_API_TOKEN" || { echo 'Missing repository secret CNB_API_TOKEN' >&2; exit 1; }
@@ -91,8 +87,8 @@ jobs:
 
       - name: Record immutable image without restarting production
         env:
-          VERSION: ${{ needs.validate.outputs.version }}
-          IMAGE_TAG: ${{ needs.validate.outputs.image_tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          IMAGE_TAG: ${{ steps.version.outputs.image_tag }}
         run: |
           {
             echo "Nexus $VERSION image: hkccr.ccs.tencentyun.com/mino/mino-nexus:$IMAGE_TAG"

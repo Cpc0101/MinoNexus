@@ -29,5 +29,4 @@ chat_jobs:
 - conductor
 tools:
 - case.list
-- task.list
-- session.list
+- fabric.runs.list

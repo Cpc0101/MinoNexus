@@ -36,13 +36,11 @@ def bind(owner, task_id, requirement_id, app_id, platform, environment):
 
 
 def board(owner, project_id):
-    from mino_nexus.casework.run_store import to_task_json
     with execution_user(owner):
         requirements = list_project_requirements(project_id)
         apps = {a['id']: a for a in project_store.list_apps(project_id)}
         with session_scope() as db:
             agents = db.query(AgentTask).filter_by(owner_user_id=owner, project_id=project_id).all()
-            runs = db.query(AppRegressionRun).filter(AppRegressionRun.owner_user_id == owner, AppRegressionRun.app_id.in_(list(apps)), AppRegressionRun.payload['requirement_id'].as_string().in_([r['id'] for r in requirements])).all()
             nodes = {}
             for req in requirements:
                 nodes[req['id']] = {}
@@ -63,15 +61,6 @@ def board(owner, project_id):
                         'reported_status': task['reported_status'], 'lifecycle_status': task['lifecycle_status'],
                         'runtime_status': task['runtime_status'], 'task_outcome': task['task_outcome'],
                         'updated_at': task['updated_at'], 'board_url': task['board_url']})
-            for run in runs:
-                doc = run.payload or {}
-                entry = node({'requirement_id': doc.get('requirement_id'), 'app_id': doc.get('app_id'),
-                              'platform': doc.get('platform'), 'environment': doc.get('env_profile')})
-                if entry is not None:
-                    task = to_task_json(doc, include_cases=False, db=db)
-                    entry['tasks'].append({'kind': 'execution', 'task_id': task['task_id'], 'title': task.get('title') or task['task_id'],
-                        'status': task['result_status'], 'phase_label': '编写与调试' if task['execution_kind'] == 'debug' else '正式测试',
-                        'updated_at': task.get('finished_at') or task.get('started_at'), 'board_url': task['report_url']})
             for req in requirements:
                 req['target_nodes'] = list(nodes[req['id']].values())
                 covered = {(n['app_id'], n.get('platform') or '') for n in req['target_nodes']}

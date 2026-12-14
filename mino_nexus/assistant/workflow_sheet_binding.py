@@ -10,7 +10,6 @@ from mino_nexus.models.agent_task import AgentTask
 from mino_nexus.models.agent_workflow import AgentWorkflow
 from mino_nexus.models.case_source import CaseSource
 from mino_nexus.models.case_source_snapshot import CaseSourceSnapshot
-from mino_nexus.models.run import AppRegressionRun
 from mino_nexus.models.workflow_sheet_writeback import WorkflowSheetWriteback
 
 
@@ -33,7 +32,6 @@ def _task(db, owner, task_id, state):
 
 
 def _settled(db, owner, state, task):
-    from mino_nexus.casework.task_snapshot import snapshot
     if (state.get('testing_control') or {}).get('status', 'running') != 'running':
         raise ValueError('sheet_output_workflow_not_running')
     if any(not a.get('outcome') for a in state.get('attempts', [])):
@@ -55,18 +53,14 @@ def _settled(db, owner, state, task):
     refs.update(a['task_id'] for a in state.get('attempts', []) if a.get('task_id'))
     refs.update(link.get('task_id') or link.get('id') for link in task.state.get('links', [])
                 if link.get('kind') in {'execution', 'debug'} and link.get('relation', 'scope') == 'scope')
+    from mino_nexus.casework import fabric_run_store
     for task_id in refs:
-        run = db.get(AppRegressionRun, task_id)
-        if not run or run.owner_user_id != owner or not isinstance(run.payload, dict):
+        run = fabric_run_store.get_run(task_id)
+        if not run or run.get('owner_user_id') != owner:
             raise ValueError('sheet_output_execution_state_unavailable')
-        doc = run.payload
-        if doc.get('run_id') != task_id or doc.get('project_id') != state.get('project_id'):
+        if run.get('project_id') and state.get('project_id') and run.get('project_id') != state.get('project_id'):
             raise ValueError('sheet_output_execution_scope_mismatch')
-        view = snapshot(doc, view='summary')
-        if view['resource_isolated']:
-            raise ValueError('sheet_output_unknown_write')
-        if (run.status in {'running', 'pending', 'queued', 'cancel_requested'}
-                or view['execution_pending'] or view.get('sessions_open')):
+        if run.get('status') not in {'passed', 'failed', 'timed_out', 'cancelled'}:
             raise ValueError('sheet_output_execution_in_progress')
 
 

@@ -39,10 +39,10 @@ RECONCILIATION_TABLES = ("run_reconciliation", "allure_report_work")
 QUALITY_TABLES = ('product_features', 'project_requirements', 'requirement_revisions',
     'document_revisions', 'requirement_documents', 'case_revisions', 'case_source_snapshots',
     'knowledge_revisions', 'quality_baselines', 'quality_baseline_cases',
-    'quality_context_packs', 'quality_context_reads', 'quality_evaluations', 'workflow_reports', 'workflow_wakes', 'workflow_sheet_writebacks', 'task_sheet_results',
+    'quality_context_packs', 'quality_context_reads', 'quality_evaluations', 'workflow_reports', 'workflow_wakes', 'workflow_sheet_writebacks',
     'quality_standards', 'quality_standard_defaults', 'quality_artifacts', 'native_deliveries')
 
-ADDITIVE_TABLES = NAV_ENTRY_TABLES + NAV_CASE_TABLES + CASE_SCRIPT_TABLES + OAUTH_TABLES + ("scout_record_index", "project_members", "agent_workflows", "agent_tasks", "agent_task_events") + ACCOUNT_DATA_TABLES + WEB_AUTH_TABLES + ASSET_TABLES + DEFECT_TABLES + QUALITY_TABLES + RECONCILIATION_TABLES
+ADDITIVE_TABLES = NAV_ENTRY_TABLES + NAV_CASE_TABLES + CASE_SCRIPT_TABLES + OAUTH_TABLES + ("project_members", "agent_workflows", "agent_tasks", "agent_task_events") + ACCOUNT_DATA_TABLES + WEB_AUTH_TABLES + ASSET_TABLES + QUALITY_TABLES
 
 RETIRED_TABLES = (
     "m_case_run_trace",
@@ -134,7 +134,7 @@ def apply_additive_migrations(engine: Engine, metadata) -> None:
                 )
             conn.exec_driver_sql(f"PRAGMA user_version = {SCHEMA_VERSION}")
             version = SCHEMA_VERSION
-        for name in ASSET_TABLES + DEFECT_TABLES + QUALITY_TABLES + RECONCILIATION_TABLES + ("oauth_refresh_rotations",):
+        for name in ASSET_TABLES + QUALITY_TABLES + ("oauth_refresh_rotations",):
             metadata.tables[name].create(bind=conn, checkfirst=True)
         missing = [name for name in ADDITIVE_TABLES if name not in inspect(conn).get_table_names()]
         if missing:
